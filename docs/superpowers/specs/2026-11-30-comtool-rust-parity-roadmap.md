@@ -74,7 +74,8 @@ M1 已交付串口 + SSH 终端核心（VT 仿真 / 256 色 + truecolor / 回滚
 ### 2.8 其他
 
 - Tab 多会话：打开/关闭/切换/状态保留、Reconnect now（M1 ✓）
-- 侧栏：User sessions（保存会话 + 设备描述）+ 新建会话入口
+- 侧栏「User sessions」：单一列表按类型分组（串口/SSH），会话项 = 名称 + 参数副标题（串口 `115200 8N1`、SSH `user@host:port`），`+` 新建，右键 Remove session（确认框，如「Remove this serial session? COM210」）
+- 新建会话对话框：按类型分表单（Serial: Port 下拉/Baudrate/Databytes/Parity/Stopbits/Flow control/rts·dtr；SSH: Host/Port/User/Key file/Password/Remember password；Telnet: Host/Port/User/Alias/Password；TCP: Host/Port；Local），串口实时枚举只出现在该对话框 Port 下拉
 - 关于对话框（About COMTool 菜单项）
 
 ## 3. 里程碑分解
@@ -90,7 +91,7 @@ M1 已交付串口 + SSH 终端核心（VT 仿真 / 256 色 + truecolor / 回滚
 6. Telnet 会话（客户端）
 7. TCP 会话
 8. Local terminal 会话（Windows ConPTY / Linux PTY）
-9. 会话模型统一：侧栏单一「会话」列表（保存会话）+「检测到的串口」仅作快速新建入口，消除当前双列表并列
+9. 会话模型统一（侧栏对齐 C#「User sessions」：按类型分组 + 名称/参数副标题 + 右键 Remove session 确认框 + 新建对话框按类型表单；实时端口枚举只留在新建对话框 Port 下拉，移除侧栏「检测到的串口」独立列表）
 
 依赖：M1。
 
