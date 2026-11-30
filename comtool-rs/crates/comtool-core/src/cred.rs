@@ -127,3 +127,33 @@ fn protect_op(data: &[u8], unprotect: bool) -> Result<Vec<u8>, CredError> {
 fn protect_op(_data: &[u8], _unprotect: bool) -> Result<Vec<u8>, CredError> {
     Err(CredError::NotSupported)
 }
+
+/// SSH 会话明文密码解析（T8）。
+/// Windows：DPAPI 解密（与 C# 版双向兼容）；
+/// 非 Windows：本机无 DPAPI，passwd_enc 按明文原样使用（仅开发环境）。
+pub fn resolve_session_password(s: &crate::SshSession) -> Result<String, CredError> {
+    if s.passwd_enc.trim().is_empty() {
+        return Ok(String::new());
+    }
+    if cfg!(windows) {
+        decrypt_password(&s.passwd_enc)
+    } else {
+        Ok(s.passwd_enc.clone())
+    }
+}
+
+/// 明文密码写入会话 passwd_enc 字段（T8）。
+/// Windows：DPAPI 加密；非 Windows：明文存储（仅开发环境，勿将
+/// Linux 下生成的配置带到 Windows 使用）。
+pub fn store_session_password(s: &mut crate::SshSession, plain: &str) -> Result<(), CredError> {
+    if plain.trim().is_empty() {
+        s.passwd_enc = String::new();
+        return Ok(());
+    }
+    if cfg!(windows) {
+        s.passwd_enc = encrypt_password(plain)?;
+    } else {
+        s.passwd_enc = plain.to_string();
+    }
+    Ok(())
+}

@@ -1,12 +1,328 @@
-//! SSH 连接接口占位（T7 实现）。
+//! SSH 连接（T7 / M1.4）：russh 0.65 客户端，后台线程 + tokio current-thread runtime。
 //!
-//! M1.2 先保留与 `open_serial` 对称的入口，让 app 壳的 SSH 会话按钮
-//! 走统一数据面；T7 用 russh 实现（tokio 任务 → mpsc → Conn）。
+//! 架构与串口（T5）同构：
+//! - 独立线程持有 tokio runtime：connect → 认证（密码优先，失败试私钥）
+//!   → channel_open_session → request_pty(xterm-256color) → request_shell；
+//! - 读循环：命令队列（20ms 轮询）+ `channel.wait()` → `ChannelMsg::Data` → mpsc → UI；
+//! - 写：`tx()` 经命令队列 → `channel.data_bytes`；
+//! - 尺寸：`resize()` 经命令队列 → `channel.window_change`；
+//! - 断连：`Eof`/`Close`/`wait()=None` 或写失败 → status=Closed("ssh: …")，
+//!   mpsc sender drop → UI 侧 rx Disconnected（与串口同语义）。
+//!
+//! 认证：config 中 passwd_enc 为 DPAPI 加密（T2），open_ssh 内解密；
+//! 私钥走 `keys::load_secret_key`（ssh_key 0.7，OpenSSH PEM）。
+//! check_server_key 接受任意主机密钥（M1 不做主机指纹持久化，T11 前无 known_hosts）。
 
-use comtool_core::{AppError, SshSession};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 
-use crate::conn::Conn;
+use comtool_core::{decrypt_password, AppError, SshSession};
+use russh::keys::{load_secret_key, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh::{client, ChannelMsg};
 
-pub fn open_ssh(_s: &SshSession) -> Result<Box<dyn Conn>, AppError> {
-    Err(AppError::Other("SSH 连接将在 T7 实现（russh）".into()))
+use crate::conn::{Conn, ConnStatus};
+
+const ST_CONNECTING: u8 = 0;
+const ST_OPEN: u8 = 1;
+const ST_CLOSED: u8 = 2;
+
+/// 初始 pty 尺寸（与 comtool-app 的 DEFAULT_COLS/ROWS 一致，UI 首帧会按窗口 resize）。
+const DEFAULT_COLS: u32 = 119;
+const DEFAULT_ROWS: u32 = 37;
+const TERM: &str = "xterm-256color";
+/// 命令轮询间隔：命令队列空时用 timeout 唤醒，保证按键低延迟（人类速度足够）。
+const CMD_POLL_MS: u64 = 20;
+
+enum Cmd {
+    Data(Vec<u8>),
+    Resize(u16, u16),
+    Stop,
+}
+
+pub struct SshConn {
+    cmd_tx: Option<mpsc::Sender<Cmd>>,
+    status: Arc<AtomicU8>,
+    close_msg: Arc<Mutex<String>>,
+    rx: mpsc::Receiver<Vec<u8>>,
+}
+
+impl SshConn {
+    /// 幂等：发 Stop 命令并置 Closed（close 重复调用安全）。
+    fn stop(&mut self) {
+        if let Some(tx) = self.cmd_tx.as_ref() {
+            let _ = tx.send(Cmd::Stop);
+        }
+        self.cmd_tx = None;
+        if self.status.load(Ordering::SeqCst) == ST_OPEN {
+            *self.close_msg.lock().unwrap() = "closed".to_string();
+            self.status.store(ST_CLOSED, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Conn for SshConn {
+    fn kind(&self) -> &'static str {
+        "ssh"
+    }
+
+    fn rx(&self) -> &mpsc::Receiver<Vec<u8>> {
+        &self.rx
+    }
+
+    fn tx(&self, bytes: &[u8]) {
+        if self.status.load(Ordering::SeqCst) != ST_OPEN {
+            return; // 非 Open 静默丢弃，与串口同语义
+        }
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(Cmd::Data(bytes.to_vec()));
+        }
+    }
+
+    fn resize(&self, cols: u16, rows: u16) {
+        if self.status.load(Ordering::SeqCst) != ST_OPEN {
+            return;
+        }
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(Cmd::Resize(cols, rows));
+        }
+    }
+
+    fn status(&self) -> ConnStatus {
+        match self.status.load(Ordering::SeqCst) {
+            ST_OPEN => ConnStatus::Open,
+            ST_CLOSED => ConnStatus::Closed(self.close_msg.lock().unwrap().clone()),
+            _ => ConnStatus::Connecting,
+        }
+    }
+
+    fn close(&mut self) {
+        self.stop();
+    }
+}
+
+/// russh 客户端 handler：接受任意主机密钥（M1 范围，T11 验收前不持久化指纹）。
+#[derive(Default)]
+struct SshHandler;
+
+impl client::Handler for SshHandler {
+    type Error = russh::Error;
+
+    async fn check_server_key(
+        &mut self,
+        _server_public_key: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        Ok(true)
+    }
+}
+
+fn close_if_open(status: &Arc<AtomicU8>, msg: &Arc<Mutex<String>>, m: &str) {
+    if status.load(Ordering::SeqCst) == ST_OPEN {
+        *msg.lock().unwrap() = m.to_string();
+        status.store(ST_CLOSED, Ordering::SeqCst);
+    }
+}
+
+/// 连接 + 认证 + session/pty/shell + 读循环。全程在独立线程的 tokio runtime 内。
+async fn run_session(
+    host: String,
+    port: u16,
+    user: String,
+    passwd: String,
+    key_path: String,
+    channel_cmd: mpsc::Receiver<Cmd>,
+    out_tx: mpsc::Sender<Vec<u8>>,
+    status: &Arc<AtomicU8>,
+    msg: &Arc<Mutex<String>>,
+) {
+    let config = Arc::new(client::Config::default());
+
+    let mut handle = match client::connect(config, (host.as_str(), port), SshHandler).await {
+        Ok(h) => h,
+        Err(e) => {
+            close_if_open(status, msg, &format!("ssh: connect failed: {e}"));
+            return;
+        }
+    };
+
+    // 认证：密码优先，失败或未提供 → 尝试私钥
+    let mut ok = false;
+    if !passwd.is_empty() {
+        match handle.authenticate_password(&user, &passwd).await {
+            Ok(r) => ok = r.success(),
+            Err(e) => eprintln!("ssh password auth error: {e}"),
+        }
+    }
+    if !ok && !key_path.is_empty() {
+        match load_secret_key(&key_path, None) {
+            Ok(pk) => {
+                // RSA 才需要签名 hash；ed25519 时 PrivateKeyWithHashAlg 内部置 None
+                let hash = handle
+                    .best_supported_rsa_hash()
+                    .await
+                    .ok()
+                    .flatten()
+                    .flatten();
+                match handle
+                    .authenticate_publickey(&user, PrivateKeyWithHashAlg::new(Arc::new(pk), hash))
+                    .await
+                {
+                    Ok(r) => ok = r.success(),
+                    Err(e) => eprintln!("ssh key auth error: {e}"),
+                }
+            }
+            Err(e) => {
+                close_if_open(status, msg, &format!("ssh: load key failed: {e}"));
+                return;
+            }
+        }
+    }
+    if !ok {
+        close_if_open(status, msg, "ssh: authentication failed");
+        return;
+    }
+
+    let mut channel = match handle.channel_open_session().await {
+        Ok(c) => c,
+        Err(e) => {
+            close_if_open(status, msg, &format!("ssh: open session failed: {e}"));
+            return;
+        }
+    };
+
+    if let Err(e) = channel
+        .request_pty(true, TERM, DEFAULT_COLS, DEFAULT_ROWS, 0, 0, &[])
+        .await
+    {
+        close_if_open(status, msg, &format!("ssh: pty request failed: {e}"));
+        return;
+    }
+    if let Err(e) = channel.request_shell(true).await {
+        close_if_open(status, msg, &format!("ssh: shell request failed: {e}"));
+        return;
+    }
+
+    status.store(ST_OPEN, Ordering::SeqCst);
+
+    // 读循环：轮询命令队列（发送/resize/停止）+ 等通道数据
+    loop {
+        let mut keep_going = true;
+        while let Ok(cmd) = channel_cmd.try_recv() {
+            match cmd {
+                Cmd::Data(b) => {
+                    if channel.data_bytes(b).await.is_err() {
+                        close_if_open(status, msg, "ssh: write failed (channel closed)");
+                        keep_going = false;
+                        break;
+                    }
+                }
+                Cmd::Resize(cols, rows) => {
+                    if let Err(e) = channel
+                        .window_change(cols as u32, rows as u32, 0, 0)
+                        .await
+                    {
+                        eprintln!("ssh window_change failed: {e}");
+                    }
+                }
+                Cmd::Stop => {
+                    keep_going = false;
+                    break;
+                }
+            }
+        }
+        if !keep_going {
+            break;
+        }
+
+        match tokio::time::timeout(
+            Duration::from_millis(CMD_POLL_MS),
+            channel.wait(),
+        )
+        .await
+        {
+            Err(_) => continue, // 超时：回到循环检查命令/stop
+            Ok(None) => {
+                close_if_open(status, msg, "ssh: connection closed by peer");
+                break;
+            }
+            Ok(Some(m)) => match m {
+                ChannelMsg::Data { data } => {
+                    if out_tx.send(data.to_vec()).is_err() {
+                        break; // UI 已关闭
+                    }
+                }
+                ChannelMsg::Eof => {
+                    close_if_open(status, msg, "ssh: EOF from remote");
+                    break;
+                }
+                ChannelMsg::Close => {
+                    close_if_open(status, msg, "ssh: channel closed");
+                    break;
+                }
+                _ => {}
+            },
+        }
+    }
+    // out_tx 随作用域 drop → UI 侧 rx Disconnected
+}
+
+/// 打开 SSH 连接（非阻塞）。返回后立即可用；Open/Closed 状态经 `status()` 轮询。
+pub fn open_ssh(s: &SshSession) -> Result<Box<dyn Conn>, AppError> {
+    if s.host.trim().is_empty() {
+        return Err(AppError::Other("ssh: empty host".into()));
+    }
+    if s.user.trim().is_empty() {
+        return Err(AppError::Other("ssh: empty user".into()));
+    }
+
+    let passwd = if s.passwd_enc.trim().is_empty() {
+        String::new()
+    } else {
+        decrypt_password(&s.passwd_enc).map_err(|e| {
+            AppError::Other(format!("ssh: 密码解密失败（非 DPAPI 加密或跨机器？）: {e:?}"))
+        })?
+    };
+
+    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>();
+    let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>();
+    let status = Arc::new(AtomicU8::new(ST_CONNECTING));
+    let msg = Arc::new(Mutex::new(String::new()));
+
+    let host = s.host.clone();
+    let port = s.port;
+    let user = s.user.clone();
+    let key_path = s.ssh_key.clone();
+    let p2 = passwd.clone();
+    let st = Arc::clone(&status);
+    let msg2 = Arc::clone(&msg);
+
+    thread::Builder::new()
+        .name("ssh-io".into())
+        .spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            match rt {
+                Ok(rt) => {
+                    rt.block_on(run_session(
+                        host, port, user, p2, key_path, cmd_rx, out_tx, &st, &msg2,
+                    ));
+                }
+                Err(e) => {
+                    *msg2.lock().unwrap() = format!("ssh runtime init failed: {e}");
+                    st.store(ST_CLOSED, Ordering::SeqCst);
+                }
+            }
+            // runtime 随作用域 drop → 连接关闭
+        })
+        .map_err(|e| AppError::Other(format!("spawn ssh-io thread failed: {e}")))?;
+
+    Ok(Box::new(SshConn {
+        cmd_tx: Some(cmd_tx),
+        status,
+        close_msg: msg,
+        rx: out_rx,
+    }))
 }
