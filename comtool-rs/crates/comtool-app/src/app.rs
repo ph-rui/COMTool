@@ -19,6 +19,8 @@ use crate::sidebar::{ConnState, SessionKind};
 use crate::tabs::Tab;
 
 const SCROLLBACK: u32 = 10000;
+/// 对话框输入框统一宽度（C# ConnectionSettingsWindow 字段列 155px，取 200 便于读长主机名）。
+const FIELD_W: f32 = 200.0;
 const DEFAULT_COLS: u16 = 119;
 const DEFAULT_ROWS: u16 = 37;
 
@@ -735,26 +737,33 @@ impl ComtoolApp {
                             ui.horizontal(|ui| {
                                 ui.label("Port");
                                 if !port_options.is_empty() {
-                                    let mut idx = self.dialog.port_index.min(port_options.len() - 1);
-                                    let before = idx;
+                                    // 选中项由 port 文本决定；未选中时按钮留空（C# PortCombo
+                                    // 初始 SelectedIndex=-1，不预选），避免"下拉显示 COMxx 但
+                                    // 文本框为空"的错位。
+                                    let sel = port_options
+                                        .iter()
+                                        .position(|(_, p)| p == &self.dialog.port);
+                                    let btn_text =
+                                        sel.map(|i| port_options[i].0.clone()).unwrap_or_default();
+                                    let mut chosen = None;
                                     egui::ComboBox::from_id_salt("port_combo")
-                                        .selected_text(if self.dialog.port.trim().is_empty() {
-                                            "No serial ports".into()
-                                        } else {
-                                            self.dialog.port.clone()
-                                        })
-                                        .show_index(
-                                            ui,
-                                            &mut idx,
-                                            port_options.len(),
-                                            |i| port_options[i].0.clone(),
-                                        );
-                                    if idx != before {
-                                        self.dialog.port = port_options[idx].1.clone();
-                                        self.dialog.port_index = idx;
+                                        .selected_text(btn_text)
+                                        .show_ui(ui, |ui| {
+                                            for (i, (disp, _)) in port_options.iter().enumerate() {
+                                                if ui.selectable_label(sel == Some(i), disp).clicked() {
+                                                    chosen = Some(i);
+                                                }
+                                            }
+                                        });
+                                    if let Some(i) = chosen {
+                                        self.dialog.port = port_options[i].1.clone();
+                                        self.dialog.port_index = i;
                                     }
                                 }
-                                ui.text_edit_singleline(&mut self.dialog.port);
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.dialog.port)
+                                        .desired_width(FIELD_W),
+                                );
                             });
                             ui.horizontal(|ui| {
                                 ui.label("Baudrate");
@@ -799,29 +808,30 @@ impl ComtoolApp {
                         DialogMode::Ssh => {
                             ui.horizontal(|ui| {
                                 ui.label("Host");
-                                ui.text_edit_singleline(&mut self.dialog.host);
+                                ui.add(egui::TextEdit::singleline(&mut self.dialog.host).desired_width(FIELD_W));
                             });
                             ui.horizontal(|ui| {
                                 ui.label("Port");
-                                ui.text_edit_singleline(&mut self.dialog.ssh_port);
+                                ui.add(egui::TextEdit::singleline(&mut self.dialog.ssh_port).desired_width(FIELD_W));
                             });
                             ui.horizontal(|ui| {
                                 ui.label("User");
-                                ui.text_edit_singleline(&mut self.dialog.user);
+                                ui.add(egui::TextEdit::singleline(&mut self.dialog.user).desired_width(FIELD_W));
                             });
                             ui.horizontal(|ui| {
                                 ui.label("Alias");
-                                ui.text_edit_singleline(&mut self.dialog.alias);
+                                ui.add(egui::TextEdit::singleline(&mut self.dialog.alias).desired_width(FIELD_W));
                             });
                             ui.horizontal(|ui| {
                                 ui.label("Key file");
-                                ui.add(egui::TextEdit::singleline(&mut self.dialog.keyfile));
+                                ui.add(egui::TextEdit::singleline(&mut self.dialog.keyfile).desired_width(FIELD_W));
                             });
                             ui.horizontal(|ui| {
                                 ui.label("Password");
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.dialog.password)
-                                        .password(true),
+                                        .password(true)
+                                        .desired_width(FIELD_W),
                                 );
                             });
                             ui.checkbox(

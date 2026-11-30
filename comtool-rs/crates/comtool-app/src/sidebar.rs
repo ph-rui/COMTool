@@ -187,16 +187,14 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                         });
                     })
                     .response;
-                    // 行整体可点（打开会话）；右键弹 打开/编辑/移除 菜单（popup memory 跨帧自管理）
-                    let row_resp = ui.interact(
-                        row_resp.rect,
-                        row_resp.id,
-                        egui::Sense::hover() | egui::Sense::click(),
-                    );
+                    // 行整体可点（打开会话）；右键弹 打开/编辑/移除 菜单。
+                    // 注意：container_context_menu 在 egui 0.37 该路径不弹（实测），
+                    // 用 Response::interact + context_menu。
+                    let row_resp = row_resp.interact(egui::Sense::click());
                     if row_resp.clicked() {
                         app.open_session(kind, &id);
                     }
-                    row_resp.container_context_menu(|ui| {
+                    row_resp.context_menu(|ui| {
                         if ui.button("打开").clicked() {
                             app.open_session(kind, &id);
                             ui.close();
