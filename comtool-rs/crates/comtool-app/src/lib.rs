@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod selftest_raw4;
+pub mod servers_ui;
 pub mod sidebar;
 pub mod smoke;
 pub mod tabs;
