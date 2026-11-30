@@ -10,10 +10,12 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 pub mod ftp;
+pub mod http;
 pub mod pathguard;
 pub mod tftp;
 
 pub use ftp::{FtpConfig, FtpServer};
+pub use http::{HttpConfig, HttpFileServer};
 pub use pathguard::{has_parent_segment, join_under_root, JoinMode};
 pub use tftp::{TftpConfig, TftpServer};
 
