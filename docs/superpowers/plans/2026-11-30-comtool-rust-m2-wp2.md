@@ -858,7 +858,7 @@ python3 tools/vm-rust-deploy.py selftest
 
 - [ ] **Step 5: 回填本 plan 并提交**
 
-在对应 Step 后加〔实际〕：构建耗时、测试通过数、三项协议验证结果、截图文件名、发现的问题与修复、已知偏离（窗口为应用内浮层、无浏览按钮、图标为文本、6 行占位）。
+在对应 Step 后加〔实际〕：构建耗时、测试通过数、三项协议验证结果、截图文件名、发现的问题与修复、已知偏离（最终清单见文末「实施回填」）。
 
 ```bash
 git add docs/superpowers/plans/2026-11-30-comtool-rust-m2-wp2.md
@@ -870,9 +870,9 @@ git push origin feature/rust-port
 
 ## 已知偏离（本 WP 结束时需在回填中重申）
 
-1. 侧栏轨道图标用 `☰`/`⚙` 文本，C# 用 FontAwesome；Macros 与 SSH 浏览器轨道项未实现（M4 / WP5）。
+1. 侧栏轨道图标用 `≡`/`⚙` 文本（无 FontAwesome），C# 用字体图标；Macros 与 SSH 浏览器轨道项未实现（M4 / WP5）。
 2. 9 行中 SSH/Telnet/NFS/VNC/Cron/Iperf 为占位：可选中、可看到 C# 面板标题，启动写占位日志（SSH/Telnet/Cron/Iperf 为 `暂未实现（M3）`，NFS/VNC 为 C# 原文长句）；C# v0.01 这 6 行有真实引擎（NFS/VNC 为占位）。M3 补齐。
-3. 非 Windows 平台日志时间戳为 UTC；Windows（交付目标）为本地时间；非 Windows 平台无文件夹选择按钮（rfd 仅 Windows 目标引入）。
+3. 非 Windows 平台日志时间戳为 UTC；Windows（交付目标）为本地时间；非 Windows 平台 `浏览…` 按钮点击后提示不可用（rfd 仅 Windows 目标引入）。
 4. FTP `useUtf8`、`promptOnConnect` 与 C# 引擎一样只持久化、不消费；FTP 列表固定 ASCII（同 C#）。
 5. FTP `STOR` 在父目录不存在时直接回 `550 Path not allowed.`；C# 是先建立数据连接再写失败。客户端可见结果均为失败，未纳入测试。
 6. 应用启动仍默认建一个「终端 1」tab（M1 遗留，WP3 处理）。
@@ -881,3 +881,62 @@ git push origin feature/rust-port
 
 - Task 1 独立；Task 2 依赖 Task 1（app 依赖 servers 前需 workspace 成员）；Task 3/4/5 依赖 Task 2，可并行（不同文件）；Task 6 依赖 3/4/5；Task 7 依赖 6；Task 8 依赖 7。
 - 每个 Task 结束提交一次；T8 推送前跑 `cargo test --workspace` 与 VM 构建。
+
+## 实施回填（2026-12-01）
+
+### 提交
+
+| 提交 | 内容 |
+|---|---|
+| `afbe289` | Task 1：`comtool-core` 显式建模 `servers.{http,tftp,ftp}`，未知段/未知键原样保留 |
+| `3914657` | Task 2：新建 `comtool-servers`（`ServerHost`/`LogQueue`/`pathguard`） |
+| `d3ec30a` | Task 3：TFTP（RRQ/WRQ、512 字节块、1 s 超时重传 3 次、0 字节收尾块） |
+| `89e53d7` | Task 4：FTP（匿名登录、PASV、LIST/NLST/RETR/STOR/SIZE/MKD/RMD/DELE） |
+| `5dc4964` | Task 5：HTTP（GET/HEAD、目录列表、301/403/404/405/500、MIME、百分号解码） |
+| `33fd707` | Task 6：`servers_ui.rs` 宿主状态机与集成测试 |
+| `f352a0e` | Task 7：`Servers management` 窗口、三面板、倒计时、日志，侧栏工具入口 |
+| `177e593` | 修复：测试二进制显式链接 `crypt32`；TFTP 端口释放重试 |
+| `31083db` | 修复：侧栏图标字形；截图脚本置顶独立窗口 |
+
+### Task 1–7 实测
+
+- `cargo test --workspace`（Linux）：全绿；`comtool-servers` 32 个测试（TFTP 8、FTP 9、HTTP 9、路径守卫 6）。
+- VM（Windows Server 2019）`cargo test --release -p comtool-servers`：32 passed；`-p comtool-core --test server_settings`：4 passed；`-p comtool-app --lib servers_ui`：4 passed；`--test servers_ui`：3 passed。
+- VM 构建：`cargo build --release` 1 分 37 秒，exe 21,550,080 字节，部署到 `C:\Users\zhangrui\COMTool-Rust\`。
+
+### Task 8 实测
+
+临时配置目录 `D:\Users\zhangrui\srvcfg`，根目录 `D:\Users\zhangrui\srvroot`（`hello.txt`、`sub\a.txt`、`secret.txt`），端口 HTTP 18080 / FTP 2121 / TFTP 16969，运行时限关闭。应用以 `COMTOOL_RS_DEMO_SERVERS=http`、`COMTOOL_RS_DEMO_SERVERS_START=http,ftp,tftp` 启动。
+
+回环检查 20 项全部通过（脚本 `verify-servers.ps1`，日志 `D:\Users\zhangrui\srv-verify.log`）：
+
+- HTTP 12 项：`/hello.txt` 200 且正文与 Content-Type 正确；`/` 200 且列出 `sub` 与 `hello.txt`；`/sub` 301；`/../secret.txt` 403 且正文不含文件内容；`/%2e%2e/secret.txt` 403；`/nope.txt` 404。
+- FTP 3 项：匿名下载 `hello.txt` 内容一致；`LIST` 含 `sub` 与 `hello.txt`。
+- TFTP 5 项：RRQ 下载字节一致；WRQ 上传 `up.txt` 后磁盘内容一致（含块 0/块 1 ACK）。
+
+配置写回：关闭窗口保存后 `srvcfg\config.json` 中三个端口与根目录均为设定值。真实 C# 配置 `%APPDATA%\COMTool-Avalonia\config.json` 全程未被改写（操作前后 SHA-256 均为 `77F3D7757AD41E3039A1FA648E3E0DF6DD1C3D3B4F14854B408C1C83517F22A6`，备份文件未启用还原）。
+
+截图（`/tmp/opencode/vm-rust-artifacts/`，1024×768 全屏）：
+
+- `win-servers-http.png`：主窗口与 `Servers management` 子窗口同屏；子窗口带自己的标题栏与最小化/最大化/关闭按钮，HTTP 行选中，输出为 `GET /hello.txt 200`、`GET / 200`、`GET /sub 301`、`GET /../secret.txt 403`、`GET /%2e%2e/secret.txt 403`、`GET /nope.txt 404`。
+- `win-servers-tftp.png`：TFTP 行选中，输出为 `TFTP server started`、`Download: hello.txt (22 bytes)`、`Upload: up.txt (21 bytes)`。
+
+独立顶层窗口的判定：`EnumWindows` 按进程 ID 与标题 `Servers management` 能找到独立 HWND，`GetWindowRect`/`SetWindowPos` 可单独移动，截图可见独立标题栏。`show_viewport_immediate` 不可用时退化为内嵌面板的代码路径保留，未在本次验证中触发。
+
+### 发现的问题与修复
+
+1. egui 0.37 没有 `SelectableLabel`：改用 `egui::Button::selected(bool)`。
+2. `comtool-core` 测试二进制未链接 `crypt32`（库构建时由其他依赖间接引入，测试构建没有）：`extern` 块加 `#[link(name = "crypt32")]`。
+3. Windows 上关闭 TFTP UDP 端点后端口释放有延迟，`stop_releases_port` 偶发 10048：断言前重试绑定最多 1 s。
+4. `☰`（U+2630）在默认字体下渲染为缺字方框：改用 `≡`（U+2261，Hack/Ubuntu 均覆盖）。
+5. 首次截图子窗口被主窗口遮挡：`SetWindowPos` 去掉 `SWP_NOZORDER`，并先 `SetForegroundWindow`。
+6. 验证脚本用 `TcpClient` 读 HTTP 响应时，服务器直接关闭套接字导致 `IOException`：脚本按流结束处理（服务器行为不变）。
+
+### 已知偏离（收尾确认）
+
+- 侧栏轨道图标为文本 `≡`/`⚙`，非 FontAwesome。
+- 9 行中 SSH/Telnet/NFS/VNC/Cron/Iperf 为占位，启动写 `暂未实现（M3）`（NFS/VNC 为 C# 原文长句）；M3 补齐。
+- FTP `useUtf8`/`promptOnConnect` 只持久化不消费；列表固定 ASCII（同 C#）。
+- FTP `STOR` 在父目录不存在时直接回 `550 Path not allowed.`。
+- 非 Windows 平台无系统文件夹选择（`浏览…` 提示不可用）。
+- 应用启动仍默认建「终端 1」tab（WP3 处理）。
