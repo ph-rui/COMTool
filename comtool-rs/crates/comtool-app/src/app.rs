@@ -10,9 +10,12 @@
 //!   Tab::pump_rx 直接消费 conn.rx()。
 
 use comtool_conn::{ConnStatus, list_serial_ports, open_serial, open_ssh};
-use comtool_core::{resolve_session_password, store_session_password, AppConfig, SshSession};
+use comtool_core::{
+    resolve_session_password, store_session_password, AppConfig, SerialSession, SshSession,
+};
 use comtool_term::FontSet;
 
+use crate::sidebar::{ConnState, SessionKind};
 use crate::tabs::Tab;
 
 const SCROLLBACK: u32 = 10000;
@@ -220,27 +223,22 @@ impl ComtoolApp {
         }
     }
 
-    /// 按串口会话参数连接新 tab；失败则建 tab 并记录错误状态。
-    pub fn open_serial_session(&mut self, port: String, baud: u32) {
-        let title = format!("串口 {}", port);
-        let idx = {
-            let id = self.next_id;
-            self.next_id += 1;
-            let idx = self.tabs.len();
-            self.tabs.push(Tab::new(id, &title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK));
-            idx
+    /// 按串口会话连接新 tab（M2-WP1：整会话入参，标题 = port，对齐 C# `Title = session.Port`）；
+    /// 失败则建 tab 并记录错误状态。
+    pub fn open_serial_session(&mut self, s: &SerialSession) {
+        let port = if s.port.trim().is_empty() {
+            s.serial.port.trim().to_string()
+        } else {
+            s.port.trim().to_string()
         };
-        match open_serial(&comtool_core::SerialParams {
-            port: port.clone(),
-            baudrate: baud,
-            bytesize: 8,
-            parity: "None".into(),
-            stopbits: "1".into(),
-            flowcontrol: "None".into(),
-            rts: false,
-            dtr: false,
-            extra: Default::default(),
-        }) {
+        let title = port.clone();
+        let id = self.next_id;
+        self.next_id += 1;
+        let idx = self.tabs.len();
+        let mut tab = Tab::new(id, &title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK);
+        tab.session_id = Some(comtool_core::normalize_port_name(&port));
+        self.tabs.push(tab);
+        match open_serial(&s.serial) {
             Ok(conn) => {
                 let tab = &mut self.tabs[idx];
                 tab.conn = Some(conn);
@@ -271,17 +269,15 @@ impl ComtoolApp {
         self.do_open_ssh_conn(s);
     }
 
-    /// 建 tab 并发起 SSH 连接（失败记录在 tab 状态）。
+    /// 建 tab 并发起 SSH 连接（失败记录在 tab 状态）。标题 = 显示名（alias 或 host，C# 对齐）。
     pub fn do_open_ssh_conn(&mut self, s: &SshSession) {
-        let title = if s.alias.is_empty() {
-            format!("SSH {}@{}", s.user, s.host)
-        } else {
-            s.alias.clone()
-        };
+        let title = comtool_core::ssh_display_name(s);
         let id = self.next_id;
         self.next_id += 1;
         let idx = self.tabs.len();
-        self.tabs.push(Tab::new(id, &title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK));
+        let mut tab = Tab::new(id, &title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK);
+        tab.session_id = Some(s.key.clone());
+        self.tabs.push(tab);
         match open_ssh(s) {
             Ok(conn) => {
                 let tab = &mut self.tabs[idx];
@@ -311,6 +307,100 @@ impl ComtoolApp {
             self.active = self.tabs.len() - 1;
         } else if idx < self.active {
             self.active -= 1;
+        }
+    }
+
+    /// (M2-WP1) 每会话连接状态（供侧栏状态点）：无 session_id 的本地空 tab 不入列。
+    pub fn tab_states(&self) -> Vec<(String, ConnState)> {
+        self.tabs
+            .iter()
+            .filter_map(|t| {
+                let id = t.session_id.as_ref()?;
+                let st = match &t.status {
+                    ConnStatus::Open => ConnState::Open,
+                    ConnStatus::Connecting => ConnState::Connecting,
+                    ConnStatus::Closed(_) => ConnState::Idle,
+                };
+                Some((id.clone(), st))
+            })
+            .collect()
+    }
+
+    /// (M2-WP1) 关闭某会话的全部 tab（倒序移除，避免下标漂移）。
+    pub fn close_tabs_for_session(&mut self, id: &str) {
+        let idxs: Vec<usize> = (0..self.tabs.len())
+            .filter(|&i| self.tabs[i].session_id.as_deref() == Some(id))
+            .collect();
+        for &i in idxs.iter().rev() {
+            self.close_tab(i);
+        }
+    }
+
+    /// (M2-WP1) 移除会话：连带关 tab → 删 config → 写盘。返回是否命中。
+    pub fn remove_session(&mut self, kind: SessionKind, id: &str) -> bool {
+        self.close_tabs_for_session(id);
+        let ok = match kind {
+            SessionKind::Serial => comtool_core::remove_serial_session(&mut self.cfg, id),
+            SessionKind::Ssh => comtool_core::remove_ssh_session(&mut self.cfg, id),
+        };
+        if ok {
+            self.save_config();
+        }
+        ok
+    }
+
+    /// (M2-WP1) 侧栏点击打开会话：每次点击开新 tab 新连接（C# 语义）。
+    pub fn open_session(&mut self, kind: SessionKind, id: &str) {
+        match kind {
+            SessionKind::Serial => {
+                if let Some(s) = self
+                    .cfg
+                    .serial_sessions
+                    .iter()
+                    .find(|s| comtool_core::normalize_port_name(&s.port) == id)
+                {
+                    let s = s.clone();
+                    self.open_serial_session(&s);
+                }
+            }
+            SessionKind::Ssh => {
+                if let Some(s) = self.cfg.ssh_sessions.iter().find(|s| s.key == id) {
+                    let s = s.clone();
+                    self.open_ssh_session(&s);
+                }
+            }
+        }
+    }
+
+    /// (M2-WP1) 编辑会话：预填新建对话框（T5 补全 Serial 高级参数与 SSH alias/key/密码字段）。
+    pub fn edit_session(&mut self, kind: SessionKind, id: &str) {
+        match kind {
+            SessionKind::Serial => {
+                if let Some(s) = self
+                    .cfg
+                    .serial_sessions
+                    .iter()
+                    .find(|s| comtool_core::normalize_port_name(&s.port) == id)
+                {
+                    let s = s.clone();
+                    self.dialog = NewTabDialog::default();
+                    self.dialog.mode = DialogMode::Serial;
+                    self.dialog.port = s.port.clone();
+                    self.dialog.baud = s.serial.baudrate;
+                    self.dialog_open = true;
+                }
+            }
+            SessionKind::Ssh => {
+                if let Some(s) = self.cfg.ssh_sessions.iter().find(|s| s.key == id) {
+                    let s = s.clone();
+                    self.dialog = NewTabDialog::default();
+                    self.dialog.mode = DialogMode::Ssh;
+                    self.dialog.host = s.host.clone();
+                    self.dialog.ssh_port = s.port.to_string();
+                    self.dialog.user = s.user.clone();
+                    self.dialog_open = true;
+                }
+            }
         }
     }
 
@@ -345,8 +435,18 @@ impl ComtoolApp {
                         ..Default::default()
                     };
                     self.add_serial_session(&params);
-                    // M2-WP1 T3：open_serial_session 改为接收整个会话
-                    self.open_serial_session(port, d.baud);
+                    if let Some(s) = self
+                        .cfg
+                        .serial_sessions
+                        .iter()
+                        .find(|s| {
+                            comtool_core::normalize_port_name(&s.port)
+                                == comtool_core::normalize_port_name(&port)
+                        })
+                    {
+                        let s = s.clone();
+                        self.open_serial_session(&s);
+                    }
                 }
             }
             DialogMode::Ssh => {
@@ -577,4 +677,108 @@ pub fn create_app(config_path: Option<std::path::PathBuf>) -> Result<ComtoolApp,
     let cfg = AppConfig::load(&path).map_err(|e| format!("config load: {e}"))?;
     let fonts = FontSet::load_system().map_err(|e| format!("fonts: {e}"))?;
     Ok(ComtoolApp::new(cfg, fonts, path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// headless 构造：fixture config（1 串口 RK3588 + 1 SSH rk3588）+ 系统字体。
+    fn test_app() -> (ComtoolApp, std::path::PathBuf) {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "comtool-app-t3-{}-{}",
+            std::process::id(),
+            n
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        std::fs::write(
+            &path,
+            r#"{
+  "serialSessions": [
+    { "port": "/dev/ttyUSB0", "name": "RK3588",
+      "serial": { "port": "/dev/ttyUSB0", "baudrate": 115200, "bytesize": 8,
+                  "parity": "None", "stopbits": "1", "flowcontrol": "None",
+                  "rts": false, "dtr": true } }
+  ],
+  "sshSessions": [
+    { "key": "root@10.0.0.5:22", "host": "10.0.0.5", "port": 22,
+      "user": "root", "alias": "rk3588" }
+  ]
+}"#,
+        )
+        .unwrap();
+        let cfg = AppConfig::load(&path).unwrap();
+        let fonts = comtool_term::FontSet::load_system().expect("字体加载失败");
+        (ComtoolApp::new(cfg, fonts, path.clone()), path)
+    }
+
+    #[test]
+    fn tab_states_maps_session_id() {
+        let (mut app, _p) = test_app();
+        assert!(app.tab_states().is_empty(), "本地空 tab 无 session_id，不入列");
+        app.tabs[0].session_id = Some("/dev/ttyusb0".into());
+        app.tabs[0].status = ConnStatus::Open;
+        app.new_tab_plain("t2");
+        app.tabs[1].session_id = Some("root@10.0.0.5:22".into());
+        app.tabs[1].status = ConnStatus::Connecting;
+        assert_eq!(
+            app.tab_states(),
+            vec![
+                ("/dev/ttyusb0".to_string(), ConnState::Open),
+                ("root@10.0.0.5:22".to_string(), ConnState::Connecting),
+            ]
+        );
+    }
+
+    #[test]
+    fn close_tabs_for_session() {
+        let (mut app, _p) = test_app();
+        app.tabs[0].session_id = Some("/dev/ttyusb0".into());
+        app.tabs[0].status = ConnStatus::Open;
+        app.new_tab_plain("t2");
+        app.tabs[1].session_id = Some("root@10.0.0.5:22".into());
+        app.new_tab_plain("t3");
+        app.close_tabs_for_session("/dev/ttyusb0");
+        assert_eq!(app.tabs.len(), 2);
+        assert!(app.tabs.iter().all(|t| t.session_id.as_deref() != Some("/dev/ttyusb0")));
+        assert!(app.active < app.tabs.len(), "active 指向有效 tab");
+        app.close_tabs_for_session("root@10.0.0.5:22");
+        assert_eq!(app.tabs.len(), 1);
+        // 关掉最后一个 tab → 兜底建本地空 tab
+        app.tabs[0].session_id = Some("x".into());
+        app.close_tabs_for_session("x");
+        assert_eq!(app.tabs.len(), 1);
+        assert!(app.tabs[0].session_id.is_none());
+    }
+
+    #[test]
+    fn remove_session_updates_cfg_and_tabs() {
+        let (mut app, path) = test_app();
+        app.tabs[0].session_id = Some("/dev/ttyusb0".into());
+        app.tabs[0].status = ConnStatus::Open;
+        assert!(app.remove_session(SessionKind::Serial, "/dev/ttyusb0"));
+        assert!(app.cfg.serial_sessions.is_empty());
+        assert_eq!(app.tabs.len(), 1, "会话 tab 连带关闭，剩本地空 tab");
+        assert!(app.remove_session(SessionKind::Ssh, "root@10.0.0.5:22"));
+        assert!(app.cfg.ssh_sessions.is_empty());
+        assert!(!app.remove_session(SessionKind::Serial, "/dev/ttyusb0"), "二次移除不命中");
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(raw["serialSessions"].as_array().unwrap().len(), 0);
+        assert_eq!(raw["sshSessions"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn open_serial_session_sets_id_and_title() {
+        let (mut app, _p) = test_app();
+        let s = app.cfg.serial_sessions[0].clone();
+        app.open_serial_session(&s);
+        let t = app.tabs.last().unwrap();
+        assert_eq!(t.session_id.as_deref(), Some("/dev/ttyusb0"), "归一小写");
+        assert_eq!(t.title, "/dev/ttyUSB0", "C#：串口 tab 标题 = port");
+    }
 }

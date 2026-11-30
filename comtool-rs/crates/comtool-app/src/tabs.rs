@@ -36,6 +36,9 @@ impl Selection {
 pub struct Tab {
     pub id: u64,
     pub title: String,
+    /// 所属会话 id（M2-WP1）：串口 = 归一 port（小写），SSH = `user@host:port` key；
+    /// 本地空 tab 为 None。侧栏状态映射 / 移除会话连带关 tab 都按此字段。
+    pub session_id: Option<String>,
     /// 终端仿真核心（grid + 光标 + 历史）。
     pub term: Term,
     /// CJK ink 居中偏移缓存。
@@ -53,6 +56,7 @@ impl Tab {
         Tab {
             id,
             title: title.to_string(),
+            session_id: None,
             term: Term::new(cols, rows, scrollback),
             off: CjkOffset::new(),
             sel: None,

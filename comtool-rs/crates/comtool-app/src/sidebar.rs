@@ -156,7 +156,7 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                                     .find(|s| session::normalize_port_name(&s.port) == id)
                                 {
                                     let s = s.clone();
-                                    app.open_serial_session(s.port.clone(), s.serial.baudrate);
+                                    app.open_serial_session(&s);
                                 }
                             }
                             SessionKind::Ssh => {
@@ -269,5 +269,20 @@ mod tests {
         ];
         let secs = build_sections(&cfg, &[], &states);
         assert_eq!(secs[0].rows[0].state, ConnState::Open, "Open 优先于 Connecting");
+    }
+
+    #[test]
+    fn section_order_and_ids() {
+        let mut cfg = AppConfig::default();
+        cfg.serial_sessions = vec![ssp("COM2", 9600, "")];
+        cfg.ssh_sessions = vec![ssh("10.0.0.1", "root", "")];
+        let secs = build_sections(&cfg, &[], &[]);
+        assert_eq!(secs.len(), 2);
+        assert_eq!(secs[0].title, "串口", "组序固定：串口在前");
+        assert_eq!(secs[1].title, "SSH");
+        assert_eq!(secs[0].rows[0].id, "com2", "串口 id = 归一 port");
+        assert_eq!(secs[1].rows[0].id, "root@10.0.0.1:22", "SSH id = key");
+        assert_eq!(secs[0].rows[0].kind, SessionKind::Serial);
+        assert_eq!(secs[1].rows[0].kind, SessionKind::Ssh);
     }
 }
