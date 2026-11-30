@@ -1,7 +1,12 @@
-//! comtool-core：配置/会话模型、凭据（DPAPI）、公共类型。
-//!
-//! 与 C# 版 `COMTool.Core` 对应；config.json 双向兼容
-//! （`%APPDATA%\COMTool-Avalonia\config.json`，未知字段原样保留）。
+//! comtool-core：配置/凭据/公共错误类型（与 C# 版 config.json 双向兼容）。
+
+pub mod config;
+pub mod cred;
+pub mod error;
+
+pub use config::{AppConfig, SerialParams, SerialSession, SshSession};
+pub use cred::{decrypt_password, encrypt_password, CredError};
+pub use error::{AppError, Result};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -9,6 +14,6 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 mod tests {
     #[test]
     fn version_smoke() {
-        assert!(!VERSION.is_empty());
+        assert!(!crate::VERSION.is_empty());
     }
 }

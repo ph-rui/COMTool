@@ -1,0 +1,283 @@
+{
+    "version": 3,
+    "skin": "light",
+    "locale": "en",
+    "encoding": "UTF-8",
+    "skipVersion": null,
+    "connId": "serial",
+    "pluginsInfo": null,
+    "activeItem": null,
+    "currItem": null,
+    "serialSessions": [
+        {
+            "port": "COM99",
+            "name": "COM99",
+            "serial": {
+                "port": "COM99",
+                "baudrate": 115200,
+                "bytesize": 8,
+                "parity": "None",
+                "stopbits": "1",
+                "flowcontrol": "None",
+                "rts": false,
+                "dtr": false
+            },
+            "updated": 1792488739
+        },
+        {
+            "port": "COM84",
+            "name": "COM84",
+            "serial": {
+                "port": "COM84",
+                "baudrate": 1500000,
+                "bytesize": 8,
+                "parity": "None",
+                "stopbits": "1",
+                "flowcontrol": "None",
+                "rts": false,
+                "dtr": false
+            },
+            "updated": 1794992388
+        },
+        {
+            "port": "COM194",
+            "name": "COM194",
+            "serial": {
+                "port": "COM194",
+                "baudrate": 1500000,
+                "bytesize": 8,
+                "parity": "None",
+                "stopbits": "1",
+                "flowcontrol": "None",
+                "rts": false,
+                "dtr": false
+            },
+            "updated": 1795057028
+        },
+        {
+            "port": "COM195",
+            "name": "COM195",
+            "serial": {
+                "port": "COM195",
+                "baudrate": 1500000,
+                "bytesize": 8,
+                "parity": "None",
+                "stopbits": "1",
+                "flowcontrol": "None",
+                "rts": false,
+                "dtr": false
+            },
+            "updated": 1795140540
+        },
+        {
+            "port": "COM196",
+            "name": "COM196",
+            "serial": {
+                "port": "COM196",
+                "baudrate": 115200,
+                "bytesize": 8,
+                "parity": "None",
+                "stopbits": "1",
+                "flowcontrol": "None",
+                "rts": false,
+                "dtr": false
+            },
+            "updated": 1795413350
+        },
+        {
+            "port": "COM197",
+            "name": "COM197",
+            "serial": {
+                "port": "COM197",
+                "baudrate": 115200,
+                "bytesize": 8,
+                "parity": "None",
+                "stopbits": "1",
+                "flowcontrol": "None",
+                "rts": false,
+                "dtr": false
+            },
+            "updated": 1795423908
+        },
+        {
+            "port": "COM200",
+            "name": "COM200",
+            "serial": {
+                "port": "COM200",
+                "baudrate": 115200,
+                "bytesize": 8,
+                "parity": "None",
+                "stopbits": "1",
+                "flowcontrol": "None",
+                "rts": false,
+                "dtr": false
+            },
+            "updated": 1795424796
+        },
+        {
+            "port": "COM202",
+            "name": "COM202",
+            "serial": {
+                "port": "COM202",
+                "baudrate": 115200,
+                "bytesize": 8,
+                "parity": "None",
+                "stopbits": "1",
+                "flowcontrol": "None",
+                "rts": false,
+                "dtr": false
+            },
+            "updated": 1795497631
+        },
+        {
+            "port": "COM210",
+            "name": "COM210",
+            "serial": {
+                "port": "COM210",
+                "baudrate": 115200,
+                "bytesize": 8,
+                "parity": "None",
+                "stopbits": "1",
+                "flowcontrol": "None",
+                "rts": false,
+                "dtr": false
+            },
+            "updated": 1795673121
+        }
+    ],
+    "serialSessionsMigrated": false,
+    "sshSessions": [
+        {
+            "key": "zlgmcu@172.16.66.48:22",
+            "host": "172.16.66.48",
+            "port": 22,
+            "user": "zlgmcu",
+            "alias": "",
+            "ssh_key": "",
+            "passwd_enc": "QVRFU1RfRFBBUElfQkxPQg==",
+            "monitor": true,
+            "updated": 1792422569
+        }
+    ],
+    "sshSessionsMigrated": false,
+    "telnetSessions": [],
+    "tcpSessions": [],
+    "sessionSidebar": {
+        "visible": false,
+        "width": 360
+    },
+    "servers": {
+        "http": {
+            "port": 80,
+            "rootDirectory": "",
+            "allowDirectoryListing": true,
+            "enableRuntimeLimit": true,
+            "runtimeSeconds": 3600
+        },
+        "tftp": {
+            "port": 69,
+            "rootDirectory": "",
+            "showDownloadInfo": true,
+            "showUploadInfo": true,
+            "enableRuntimeLimit": true,
+            "runtimeSeconds": 3600
+        },
+        "ftp": {
+            "port": 21,
+            "rootDirectory": "",
+            "username": "",
+            "password": "",
+            "allowAnonymous": true,
+            "useUtf8": false,
+            "promptOnConnect": true,
+            "enableRuntimeLimit": true,
+            "runtimeSeconds": 3600
+        },
+        "ssh": {
+            "port": 22,
+            "rootDirectory": "",
+            "enableRuntimeLimit": true,
+            "runtimeSeconds": 3600
+        },
+        "telnet": {
+            "port": 23,
+            "password": "",
+            "promptOnConnect": true,
+            "enableRuntimeLimit": true,
+            "runtimeSeconds": 3600
+        },
+        "nfs": {
+            "port": 2049,
+            "rootDirectory": "",
+            "enableRuntimeLimit": true,
+            "runtimeSeconds": 3600
+        },
+        "vnc": {
+            "port": 5900,
+            "password": "",
+            "httpPort": 5800,
+            "enableRuntimeLimit": true,
+            "runtimeSeconds": 3600
+        },
+        "cron": {
+            "cronExpression": "*/5 * * * *",
+            "command": "",
+            "startWithApp": false,
+            "enableRuntimeLimit": true,
+            "runtimeSeconds": 3600
+        },
+        "iperf": {
+            "port": 5201,
+            "enableRuntimeLimit": true,
+            "runtimeSeconds": 3600
+        }
+    },
+    "macros": [],
+    "networkScan": {
+        "octet1": "192",
+        "octet2": "168",
+        "octet3": "90",
+        "from": "1",
+        "to": "254"
+    },
+    "portScan": {
+        "ip": "127.0.0.1",
+        "from": "1",
+        "to": "65535"
+    },
+    "remoteMonitor": {
+        "show_host": true,
+        "show_cpu": true,
+        "show_ram": true,
+        "show_net_up": true,
+        "show_net_down": true,
+        "show_uptime": true,
+        "show_partitions": true
+    },
+    "window": {
+        "width": 1024,
+        "height": 716,
+        "maximized": true
+    },
+    "terminal": {
+        "fontSizeRevision": 2,
+        "fontSize": 14.5,
+        "fontFamily": "Consolas",
+        "implicitCrInLf": false,
+        "implicitLfInCr": false,
+        "syntaxHighlight": "error_warning"
+    },
+    "items": [],
+    "recentSessions": [
+        {
+            "kind": "Ssh",
+            "id": "zlgmcu@172.16.66.48:22",
+            "at": 1792768342776
+        },
+        {
+            "kind": "Telnet",
+            "id": "telnet:root@192.168.1.12:23",
+            "at": 1792768328456
+        }
+    ]
+}
