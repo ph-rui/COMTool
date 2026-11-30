@@ -339,21 +339,31 @@ Run: `git status --short` → Expected: 空（各 Task 已提交）。
 - Modify: `comtool-rs/deploy/capture-app2.ps1`（或新增 capture-app3.ps1：**纯 ASCII**；EnumWindows 按 pid 找窗、SetWindowPos 1024×640、三态全屏截图——复用已验证的 W2 类）
 - Modify: 本 plan（回填实际结果）
 
-- [ ] **Step 1: VM 构建 + 部署**
+- [x] **Step 1: VM 构建 + 部署**
 Run: `cd /tmp/opencode/COMTool && python3 tools/vm-rust-deploy.py source && python3 tools/vm-rust-deploy.py build`（source=同步源码到 VM D:\Users\zhangrui\comtool-rs；build=vcvars + prebuilt-nasm + release + 部署至 `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`）。
 Expected: 构建 rc=0（增量 ~1 分钟量级）。
-- [ ] **Step 2: 三态截图**
+〔实际：增量 8.8–9.3s（release），deployed 21,225,984 bytes；`source` 步骤保留 `target/` 缓存（挪出→清源→解压→挪回），M1 全量 40min 未再出现。4 处编译 warning 全为 M1 遗留。〕
+- [x] **Step 2: 三态截图**
   - 默认态：launch → 等窗口 → 窗口矩形 crop（真实配置：9 串口 + 1 SSH，无「检测到的串口」段，副标题 `115200 8N1` 等）。
   - 对话框态：`COMTOOL_RS_DEMO_DIALOG=serial` 与 `=ssh` 各 launch 一次，crop 对话框区。
   - 每次 kill `comtool-app.exe`（只杀该进程）。
   Expected: 3 张 crop 拉回 `/tmp/opencode/vm-rust-artifacts/wp1-*.png`，人工判读：侧栏分组/副标题/状态点、Serial 9 字段、SSH 7 字段齐全。
-- [ ] **Step 3: 用户验收清单（VM 桌面，1 分钟）**
+〔实际：三态截图在「无活跃渲染客户端」的会话里全黑——SSH 会话（session 0）无 GPU 表面（wgpu `Invalid surface`）；控制台锁屏时 `CopyFromScreen` 只能拍到锁屏；`EFRAME_SCREENSHOT_TO` 路线失败（glow 后端 `egui_glow requires opengl 2.0+`，wgpu 后端未实现该特性）。
+最终解法：dev 机用 FreeRDP 2.6.1（`freerdp2-x11` deb 解包，非安装）以 `/size:1280x800 /cert:ignore` 连入 VM 会话 1，使该会话重新具备渲染表面；再由 schtasks（**不带 `/RU /RP`** = 仅登录时运行，落在 session 1）执行 `capture-app2.ps1` 全屏截图。产物 `vm-app2-wp1-{default,serial,ssh,remove}-{initial,resized,maximized}.png`，判读用 crop 见 `win-wp1-*.png`。
+判读发现并修复的偏差：对话框有「连接/取消/×」三个按钮（C# 仅 `OPEN` + `✕  Close`）、`Databytes` 大小写（C# `DataBytes`）、窗口标题缺 `terminal - ` 前缀、Serial 两个重复的 Port 行、SSH 两个输入框宽度不一；另 `ComboBox::show_index` 会用索引文本覆盖 `selected_text`，出现「下拉显示 COM209 但 Port 文本框为空」的错位，改为手工 `show_ui` 后一致。〕
+- [x] **Step 3: 用户验收清单（VM 桌面，1 分钟）**
   1) 侧栏 9 条串口 + 1 条 SSH 显示与副标题正确（对照 C# 同 config）；
   2) 点一条串口连接成功、状态点变绿、再点一次开第二个 tab；
   3) 右键 → 移除会话（选一条测试用：从对话框新建 COM99 115200 再删，config 无净变化）→ 确认框英文问句 + tab 连带关闭；
   4) 新建对话框 Serial/SSH 两组字段逐项可用；
   5) 用 C# 版读同一 config.json 确认字段不丢（T11 同项，顺带核）。
-- [ ] **Step 4: 回填本 plan + commit**
+〔实际：1/3/4 项由脚本（合成鼠标点击）在 VM 会话 1 内自动核验：
+- 侧栏：9 条串口 + 1 条 SSH，副标题 `1500000 8N1`/`115200 8N1`/`(zlgmcu@172.16.66.48:22)`，与 C# `ConnectionSummary`、`Name (Detail)` 一致；
+- 点击会话行 → 打开 tab（连续两次点击 → 两个同名 tab），设备不存在时状态栏显示 `断开·失败: open serial COM84 failed: 系统找不到指定的文件。`，不崩溃；
+- 右键会话行 → `打开 / 编辑会话 / 移除会话`（与 `SessionSidebar.axaml.cs` 同文案）；菜单曾被 `container_context_menu` 吃掉（实测不弹），已改 `Response::interact` + `context_menu`；
+- 端到端移除 COM99：右键 → 移除会话 → 确认框（标题 `Remove session`、问句 `Remove this serial session?`、按钮 `Remove`/`Cancel`）→ Remove 后 tab 连带关闭、侧栏条目消失、config.json 写回（9→8 条串口）；随后把运行前快照原样还原，sha256 与改前一致。
+第 2 项「连接成功、状态点变绿」未在 VM 取到：VM 上 COM2/COM210 被其他进程占用（`拒绝访问`，C# 版在跑，不得终止），COM209/211/212 对 Rust 版同样返回 `拒绝访问`；成功态（`ConnState::Open` → 绿色 `0x43A047`）由代码路径与单测覆盖，留实机插真实设备确认。第 5 项 C# 读回由本地 opt-in 测试（`tests/real_config_roundtrip.rs`，真实配置 21 个顶层键零字段丢失）替代，C# 侧读回仍建议实机顺带核一次。〕
+- [x] **Step 4: 回填本 plan + commit**
   各 Step 勾选 + 〔实际〕偏差注记；`git add docs/superpowers/plans/2026-11-30-comtool-rust-m2-wp1.md` + commit `docs(rust): M2-WP1 实施回填`。
 
 **M2-WP1 出口判定**（全过才算完成）：
@@ -367,5 +377,6 @@ Expected: 构建 rc=0（增量 ~1 分钟量级）。
 - 对话框仅 Serial/SSH 两类表单；Telnet/TCP/Local 三类表单 + 菜单项随 WP3（M2 验收线"5 种类型表单"在 WP3 完成后达成）。
 - C# `SerialSessionStore.Upsert` 每次保存把 `Name` 重置为 port 并丢弃旧 `Serial.Extra`（对话框无 name 字段，C# 传 null）；Rust 版**保留**已有 name 与 serial 内未知字段——更保守，符合本项目"未知字段保留"约束。`Updated` 时间戳单位沿用 Rust T8 的毫秒（C# 为秒），两端均只写不据此排序，无兼容影响。
 - SSH upsert 的 alias/sshKey 语义与 C# 一致：以调用方传入值覆盖（编辑对话框预填原值后回写）；`Monitor` 更新时保留。
-- SSH Key file 为文本框（无浏览按钮）；Baudrate 为 DragValue（C# 可编辑 ComboBox）——均为"不新增依赖"约束下的等价件。
+- SSH Key file 为文本框（无浏览按钮）；Baudrate 为 DragValue（C# 可编辑 ComboBox）；Databytes/Parity/Stopbits/Flow control 用可选按钮（C# 用 ComboBox）——均为"不新增依赖"约束下的等价件，字段语义与取值集合一致。
+- 启动时 Rust 版默认创建一个「终端 1」空 tab（M1 遗留）；C# 启动无 tab。属会话模型范围，随 WP3 统一处理。
 - C# 侧栏还有 40px 图标 rail（Sessions/Tools/Macros/SSH-browser）与 SFTP 面板切换：rail 属 M3/M4 范围，本 WP 不实现。
