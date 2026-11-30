@@ -302,7 +302,7 @@ pub fn validate_ssh(host: &str, _port: &str, user: &str) -> Option<String> // ho
 #[test] fn next_passwd_enc_remember_true_stores()          // 非 Windows: next_passwd_enc("", true, "np") == "np"（明文）；Windows: base64 非空且 decrypt_password 回 "np"
 #[test] fn next_passwd_enc_empty_password_keeps_existing() // remember=true 但密码空（仅密钥认证）→ 返回 existing 不变
 ```
-实现：`fn next_passwd_enc(existing: &str, remember: bool, password: &str) -> String`（app.rs 私有）：`remember && !password.trim().is_empty()` → `encrypt_password(password)` 成功取密文、失败沿用 existing；否则原样返回 existing。`do_connect` SSH 分支：从 cfg 取该 key 现有 `passwd_enc`（新建会话为 ""）→ `next_passwd_enc` → 传入 `add_ssh_session`；`remember=false 且密码非空` 时连接用内存克隆（`store_session_password` 仅内存、不 save_config）。
+实现：`fn next_passwd_enc(existing: &str, remember: bool, password: &str) -> String`（app.rs 私有关联函数，T2 随 `add_ssh_session` 薄封装引入）：`remember && !password.trim().is_empty()` → 经**临时 `SshSession` 调 `comtool_core::store_session_password`** 得新值（平台语义与 T8 一致：Windows DPAPI / 非 Windows 明文），失败沿用 existing；否则原样返回 existing。`do_connect` SSH 分支：从 cfg 取该 key 现有 `passwd_enc`（新建会话为 ""）→ `next_passwd_enc` → 传入 `add_ssh_session`；`remember=false 且密码非空` 时连接用内存克隆（`store_session_password` 仅内存、不 save_config）。
 
 - [ ] **Step 2: 跑测试确认失败**
 Run: `cargo test -p comtool-app validate_` → Expected: FAIL（函数不存在）。
@@ -364,5 +364,7 @@ Expected: 构建 rc=0（增量 ~1 分钟量级）。
 
 **已知偏离（记录，不阻塞）**：
 - 对话框仅 Serial/SSH 两类表单；Telnet/TCP/Local 三类表单 + 菜单项随 WP3（M2 验收线"5 种类型表单"在 WP3 完成后达成）。
+- C# `SerialSessionStore.Upsert` 每次保存把 `Name` 重置为 port 并丢弃旧 `Serial.Extra`（对话框无 name 字段，C# 传 null）；Rust 版**保留**已有 name 与 serial 内未知字段——更保守，符合本项目"未知字段保留"约束。`Updated` 时间戳单位沿用 Rust T8 的毫秒（C# 为秒），两端均只写不据此排序，无兼容影响。
+- SSH upsert 的 alias/sshKey 语义与 C# 一致：以调用方传入值覆盖（编辑对话框预填原值后回写）；`Monitor` 更新时保留。
 - SSH Key file 为文本框（无浏览按钮）；Baudrate 为 DragValue（C# 可编辑 ComboBox）——均为"不新增依赖"约束下的等价件。
 - C# 侧栏还有 40px 图标 rail（Sessions/Tools/Macros/SSH-browser）与 SFTP 面板切换：rail 属 M3/M4 范围，本 WP 不实现。

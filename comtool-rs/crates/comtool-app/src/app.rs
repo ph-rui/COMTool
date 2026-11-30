@@ -10,7 +10,7 @@
 //!   Tab::pump_rx 直接消费 conn.rx()。
 
 use comtool_conn::{ConnStatus, list_serial_ports, open_serial, open_ssh};
-use comtool_core::{resolve_session_password, store_session_password, AppConfig, SerialSession, SshSession};
+use comtool_core::{resolve_session_password, store_session_password, AppConfig, SshSession};
 use comtool_term::FontSet;
 
 use crate::tabs::Tab;
@@ -150,99 +150,74 @@ impl ComtoolApp {
             .unwrap_or(0)
     }
 
-    /// 新增/更新串口会话并写盘（按 port 去重，同名会话更新波特率）。
-    pub fn add_serial_session(&mut self, port: &str, baud: u32) -> Option<usize> {
-        let port = port.trim();
-        if port.is_empty() {
-            return None;
-        }
-        let now = Self::now_ms();
-        if let Some(s) = self.cfg.serial_sessions.iter_mut().find(|s| s.serial.port == port) {
-            s.serial.baudrate = baud;
-            if s.name.is_empty() {
-                s.name = port.to_string();
-            }
-            s.updated = now;
-        } else {
-            self.cfg.serial_sessions.push(SerialSession {
-                port: port.to_string(),
-                name: port.to_string(),
-                serial: comtool_core::SerialParams {
-                    port: port.to_string(),
-                    baudrate: baud,
-                    bytesize: 8,
-                    parity: "None".into(),
-                    stopbits: "1".into(),
-                    flowcontrol: "None".into(),
-                    rts: false,
-                    dtr: false,
-                    extra: Default::default(),
-                },
-                updated: now,
-                extra: Default::default(),
-            });
-        }
+    /// 新增/更新串口会话并写盘（M2-WP1：委托 core::session::upsert_serial_session，
+    /// 按归一 port 去重；未知字段经 extra 保留）。
+    pub fn add_serial_session(&mut self, params: &comtool_core::SerialParams) -> Option<usize> {
+        let idx = comtool_core::upsert_serial_session(&mut self.cfg, params)?;
         self.save_config();
-        self.cfg
-            .serial_sessions
-            .iter()
-            .position(|s| s.serial.port == port)
+        Some(idx)
     }
 
-    /// 新增/更新 SSH 会话并写盘（T8）。key 规则与 C# SshSessionRules.Key 一致：
-    /// `user@host:port`（host 小写归一），同一 key 会话更新而非重复添加。
-    /// password 非空时按平台加密存入 passwd_enc（Windows DPAPI / Linux 明文）。
+    /// 新增/更新 SSH 会话并写盘（M2-WP1：委托 core::session::upsert_ssh_session）。
+    /// remember_password 且密码非空 → 加密存入 passwd_enc（失败沿用旧值）；
+    /// 否则 passwd_enc 不变。
     pub fn add_ssh_session(
         &mut self,
         host: &str,
         port: u16,
         user: &str,
+        alias: &str,
+        keyfile: &str,
+        remember_password: bool,
         password: &str,
     ) -> Option<SshSession> {
-        let host = host.trim();
-        let user = user.trim();
-        if host.is_empty() || user.is_empty() {
-            return None;
-        }
-        let port = if (1..=65535).contains(&port) {
-            port
-        } else {
-            22
-        };
-        let key = format!("{user}@{}:{}", host.to_lowercase(), port);
-        let now = Self::now_ms();
-        let sess = match self.cfg.ssh_sessions.iter().position(|s| s.key == key) {
-            Some(i) => {
-                let s = &mut self.cfg.ssh_sessions[i];
-                s.host = host.to_string();
-                s.port = port;
-                s.user = user.to_string();
-                if !password.trim().is_empty() {
-                    let _ = store_session_password(s, password);
-                }
-                s.updated = now;
-                s.clone()
-            }
-            None => {
-                let mut s = SshSession {
-                    key,
-                    host: host.to_string(),
-                    port,
-                    user: user.to_string(),
-                    alias: String::new(),
-                    ssh_key: String::new(),
-                    passwd_enc: String::new(),
-                    monitor: false,
-                    updated: now,
-                    extra: Default::default(),
-                };
-                let _ = store_session_password(&mut s, password);
-                self.cfg.ssh_sessions.push(s.clone());
-                s
-            }
-        };
+        let existing_enc = self
+            .cfg
+            .ssh_sessions
+            .iter()
+            .find(|s| {
+                s.key
+                    == comtool_core::ssh_key(user, host, comtool_core::normalize_ssh_port(port))
+            })
+            .map(|s| s.passwd_enc.clone())
+            .unwrap_or_default();
+        let enc = Self::next_passwd_enc(&existing_enc, remember_password, password);
+        let idx = comtool_core::upsert_ssh_session(
+            &mut self.cfg,
+            host,
+            port,
+            user,
+            alias,
+            keyfile,
+            &enc,
+        )?;
         self.save_config();
-        Some(sess)
+        Some(self.cfg.ssh_sessions[idx].clone())
+    }
+
+    /// 下一次写盘的 passwd_enc（T5 单测直接打此函数）：
+    /// remember 且密码非空 → 新密码（复用 T8 凭据语义：Windows DPAPI / 非 Windows 明文，
+    /// 失败沿用旧值）；否则沿用旧值。
+    fn next_passwd_enc(existing: &str, remember_password: bool, password: &str) -> String {
+        if !(remember_password && !password.trim().is_empty()) {
+            return existing.to_string();
+        }
+        let mut tmp = SshSession {
+            key: String::new(),
+            host: String::new(),
+            port: 22,
+            user: String::new(),
+            alias: String::new(),
+            ssh_key: String::new(),
+            passwd_enc: String::new(),
+            monitor: false,
+            updated: 0,
+            extra: Default::default(),
+        };
+        match comtool_core::store_session_password(&mut tmp, password) {
+            Ok(()) => tmp.passwd_enc,
+            Err(_) => existing.to_string(),
+        }
     }
 
     /// 按串口会话参数连接新 tab；失败则建 tab 并记录错误状态。
@@ -357,22 +332,29 @@ impl ComtoolApp {
         out
     }
 
-    /// 对话框「连接」按钮的处理（T8：先保存会话到 config，再连接）。
+    /// 对话框「连接」按钮的处理（T8：先保存会话到 config，再连接；M2-WP1：完整参数落盘）。
     pub fn do_connect(&mut self) {
         let d = std::mem::replace(&mut self.dialog, NewTabDialog::default());
         match d.mode {
             DialogMode::Serial => {
                 let port = d.port;
-                let baud = d.baud;
                 if !port.trim().is_empty() {
-                    self.add_serial_session(&port, baud);
-                    self.open_serial_session(port, baud);
+                    let params = comtool_core::SerialParams {
+                        port: port.clone(),
+                        baudrate: d.baud,
+                        ..Default::default()
+                    };
+                    self.add_serial_session(&params);
+                    // M2-WP1 T3：open_serial_session 改为接收整个会话
+                    self.open_serial_session(port, d.baud);
                 }
             }
             DialogMode::Ssh => {
                 let port = d.ssh_port.trim().parse::<u16>().unwrap_or(22);
                 if !d.host.trim().is_empty() && !d.user.trim().is_empty() {
-                    if let Some(sess) = self.add_ssh_session(&d.host, port, &d.user, &d.password) {
+                    if let Some(sess) =
+                        self.add_ssh_session(&d.host, port, &d.user, "", "", true, &d.password)
+                    {
                         self.open_ssh_session(&sess);
                     }
                 }

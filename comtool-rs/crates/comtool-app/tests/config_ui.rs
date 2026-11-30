@@ -47,7 +47,7 @@ fn save_ssh_session_preserves_extra() {
 
     // 新增一个 SSH 会话（密码：非 Windows 下明文存入 passwd_enc）
     let added = app
-        .add_ssh_session("10.0.0.9", 22, "zhangrui", "s3cret")
+        .add_ssh_session("10.0.0.9", 22, "zhangrui", "", "", true, "s3cret")
         .expect("add_ssh_session 失败");
     assert!(!added.passwd_enc.is_empty(), "密码应已存入 passwd_enc");
     assert_eq!(added.key, "zhangrui@10.0.0.9:22", "key 规则 user@host:port（host 小写）");
@@ -68,8 +68,11 @@ fn save_ssh_session_preserves_extra() {
 fn save_ssh_session_upsert_by_key() {
     let (mut app, path) = app_from_fixture("ssh_upsert");
 
-    // 同 key 会话（root@10.0.0.5:22）更新而非重复添加
-    let updated = app.add_ssh_session("10.0.0.5", 22, "root", "newpass").unwrap();
+    // 同 key 会话（root@10.0.0.5:22）更新而非重复添加。
+    // alias 传原值 "rk3588"：对齐 C# 对话框行为（编辑时预填原 alias 再回写）。
+    let updated = app
+        .add_ssh_session("10.0.0.5", 22, "root", "rk3588", "", true, "newpass")
+        .unwrap();
     assert_eq!(updated.key, "root@10.0.0.5:22");
     assert_eq!(app.cfg.ssh_sessions.len(), 1, "同 key 应更新而非新增");
 
@@ -86,8 +89,18 @@ fn save_serial_session_dedup_by_port() {
     let (mut app, path) = app_from_fixture("serial_dedup");
 
     // 已存端口 → 更新波特率；新端口 → 追加
-    app.add_serial_session("/dev/ttyUSB0", 921600).unwrap();
-    app.add_serial_session("/dev/ttyUSB1", 57600).unwrap();
+    app.add_serial_session(&comtool_core::SerialParams {
+        port: "/dev/ttyUSB0".into(),
+        baudrate: 921600,
+        ..Default::default()
+    })
+    .unwrap();
+    app.add_serial_session(&comtool_core::SerialParams {
+        port: "/dev/ttyUSB1".into(),
+        baudrate: 57600,
+        ..Default::default()
+    })
+    .unwrap();
     assert_eq!(app.cfg.serial_sessions.len(), 2);
 
     let raw: serde_json::Value =
