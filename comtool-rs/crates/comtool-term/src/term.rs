@@ -1,0 +1,222 @@
+//! alacritty_terminal 封装：单一路径数据面（write → grid → 可见区快照）。
+//!
+//! 不引入 C# 库那种「帧快照池 + 代际 + 行缓存共享」双数据源：
+//! 渲染层每帧直接读当前 grid（见 visible_lines），无快照、无失效问题。
+
+use alacritty_terminal::event::VoidListener;
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::color::Colors;
+use alacritty_terminal::term::{Config, Term as AlacTerm};
+use alacritty_terminal::vte::ansi::{Color, CursorShape, Processor};
+
+/// 视口尺寸（alacritty `term::test::TermSize` 属测试辅助模块，此处自建）。
+#[derive(Clone, Copy)]
+struct ViewSize {
+    cols: usize,
+    rows: usize,
+}
+
+impl Dimensions for ViewSize {
+    fn total_lines(&self) -> usize {
+        self.rows
+    }
+    fn screen_lines(&self) -> usize {
+        self.rows
+    }
+    fn columns(&self) -> usize {
+        self.cols
+    }
+}
+
+/// 可见区单个格子。width：2=宽字符，1=窄字符，0=宽字符占位格（不绘制）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellInfo {
+    pub ch: char,
+    pub width: u8,
+    pub fg: u32,
+    pub bg: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CursorState {
+    pub col: u16,
+    pub row: u16,
+    pub visible: bool,
+}
+
+pub struct Term {
+    term: AlacTerm<VoidListener>,
+    parser: Processor,
+    cols: u16,
+    rows: u16,
+}
+
+// ---- 颜色解析（内置 xterm-256color 标准调色板） ----
+
+const ANSI16: [u32; 16] = [
+    0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xc0c0c0,
+    0x808080, 0xff0000, 0x00ff00, 0xffff00, 0x0000ff, 0xff00ff, 0x00ffff, 0xffffff,
+];
+
+fn xterm256(i: u8) -> u32 {
+    let i = i as usize;
+    if i < 16 {
+        return ANSI16[i];
+    }
+    if i < 232 {
+        let n = i - 16;
+        let comp = |x: usize| if x == 0 { 0u32 } else { 55 + 40 * x as u32 };
+        (comp(n / 36) << 16) | (comp((n / 6) % 6) << 8) | comp(n % 6)
+    } else {
+        let g = 8 + 10 * (i - 232);
+        g as u32 * 0x010101
+    }
+}
+
+fn rgb_u32(r: u8, g: u8, b: u8) -> u32 {
+    u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)
+}
+
+fn default_named(idx: usize) -> u32 {
+    match idx {
+        0..=15 => ANSI16[idx],
+        256 => 0xcccccc, // Foreground（xterm 默认前景）
+        257 => 0x000000, // Background
+        258 => 0xc0c0c0, // Cursor
+        259..=266 => ANSI16[idx - 259] & 0x7f7f7f, // dim 变体近似
+        267 => 0xffffff, // bright foreground
+        _ => 0x000000,   // 268 dim background 等
+    }
+}
+
+fn resolve_color(c: Color, colors: &Colors) -> u32 {
+    match c {
+        Color::Spec(rgb) => rgb_u32(rgb.r, rgb.g, rgb.b),
+        Color::Indexed(i) => xterm256(i),
+        Color::Named(n) => {
+            let idx = n as usize;
+            if let Some(rgb) = colors[idx] {
+                rgb_u32(rgb.r, rgb.g, rgb.b)
+            } else {
+                default_named(idx)
+            }
+        }
+    }
+}
+
+impl Term {
+    pub fn new(cols: u16, rows: u16, scrollback: u32) -> Self {
+        assert!(cols > 0 && rows > 0, "cols/rows must be > 0");
+        let config = Config {
+            scrolling_history: scrollback as usize,
+            ..Default::default()
+        };
+        let size = ViewSize {
+            cols: cols as usize,
+            rows: rows as usize,
+        };
+        let term = AlacTerm::new(config, &size, VoidListener);
+        let parser = Processor::new();
+        Self {
+            term,
+            parser,
+            cols,
+            rows,
+        }
+    }
+
+    /// 写入终端字节流（VTE 解析进 grid）。唯一数据入口。
+    pub fn write(&mut self, bytes: &[u8]) {
+        self.parser.advance(&mut self.term, bytes);
+    }
+
+    pub fn resize(&mut self, cols: u16, rows: u16) {
+        if cols == 0 || rows == 0 {
+            return;
+        }
+        if (cols, rows) == (self.cols, self.rows) {
+            return;
+        }
+        self.cols = cols;
+        self.rows = rows;
+        self.term.resize(ViewSize {
+            cols: cols as usize,
+            rows: rows as usize,
+        });
+    }
+
+    /// 滚动回滚：正值=向上（看历史），负值=向下，Scroll::Bottom 语义由库内钳位。
+    pub fn scroll(&mut self, lines: i32) {
+        self.term.scroll_display(Scroll::Delta(lines));
+    }
+
+    pub fn size(&self) -> (u16, u16) {
+        (self.cols, self.rows)
+    }
+
+    /// 当前视口可见区逐格快照（顶行起、逐行逐列）。
+    pub fn visible_lines(&self) -> Vec<Vec<CellInfo>> {
+        let grid = self.term.grid();
+        let mut out: Vec<Vec<CellInfo>> = Vec::new();
+        let mut cur: Vec<CellInfo> = Vec::new();
+        for e in grid.display_iter() {
+            if e.point.column.0 == 0 && !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            let c = e.cell;
+            let width = if c.flags.contains(Flags::WIDE_CHAR) {
+                2
+            } else if c.flags.contains(Flags::WIDE_CHAR_SPACER)
+                || c.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
+            {
+                0
+            } else {
+                1
+            };
+            cur.push(CellInfo {
+                ch: c.c,
+                width,
+                fg: resolve_color(c.fg, &self.term.colors()),
+                bg: resolve_color(c.bg, &self.term.colors()),
+            });
+        }
+        if !cur.is_empty() {
+            out.push(cur);
+        }
+        out
+    }
+
+    /// 可见区文本（宽字符占位格跳过，行尾空白去掉）——golden 比对用。
+    pub fn visible_text(&self) -> Vec<String> {
+        self.visible_lines()
+            .iter()
+            .map(|row| {
+                let mut s: String = row
+                    .iter()
+                    .filter(|c| c.width > 0)
+                    .map(|c| c.ch)
+                    .collect();
+                while s.ends_with(' ') {
+                    s.pop();
+                }
+                s
+            })
+            .collect()
+    }
+
+    pub fn cursor(&self) -> CursorState {
+        let content = self.term.renderable_content();
+        let off = self.term.grid().display_offset() as i32;
+        let row = content.cursor.point.line.0 + off;
+        let col = content.cursor.point.column.0 as i32;
+        let visible = content.cursor.shape != CursorShape::Hidden
+            && (0..self.rows as i32).contains(&row)
+            && (0..self.cols as i32).contains(&col);
+        CursorState {
+            col: col.clamp(0, (self.cols - 1) as i32) as u16,
+            row: row.clamp(0, (self.rows - 1) as i32) as u16,
+            visible,
+        }
+    }
+}
