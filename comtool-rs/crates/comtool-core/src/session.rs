@@ -1,0 +1,479 @@
+//! 会话显示规则与 config 操作（对齐 C# 版 SerialSessionRules / SshSessionRules / *SessionStore）。
+//!
+//! 纯逻辑、无平台依赖：密码加密由调用方完成（`comtool_core::cred`），
+//! 本模块只按值存取 `passwd_enc`。
+
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::iter::Peekable;
+use std::str::Chars;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::config::{AppConfig, SerialParams, SerialSession, SshSession};
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 端口名归一：trim + 小写（仅用于去重/查找键；存储值保持原大小写）。
+pub fn normalize_port_name(port: &str) -> String {
+    port.trim().to_lowercase()
+}
+
+/// SSH 端口归一：1..=65535 保留，越界回落 22（C# `SshSessionRules.NormalizePort`）。
+pub fn normalize_ssh_port(port: u16) -> u16 {
+    if (1..=65535).contains(&port) {
+        port
+    } else {
+        22
+    }
+}
+
+/// SSH 会话 key：`user@host:port`（host 小写归一，C# `SshSessionRules.Key`）。
+pub fn ssh_key(user: &str, host: &str, port: u16) -> String {
+    format!(
+        "{}@{}:{}",
+        user.trim(),
+        host.trim().to_lowercase(),
+        normalize_ssh_port(port)
+    )
+}
+
+/// 串口参数摘要：`115200 8N1` / `460800 7E2 · RTS/CTS`（C# `ConnectionSummary`）。
+/// baud≤0→115200、bytesize∉5..=8→8、stopbits 空→"1"；
+/// flowcontrol 非空且 ≠None（不区分大小写）时追加 ` · {原值}`。
+pub fn serial_connection_summary(p: &SerialParams) -> String {
+    let baud = if p.baudrate > 0 { p.baudrate } else { 115200 };
+    let bytes = if (5..=8).contains(&p.bytesize) { p.bytesize } else { 8 };
+    let parity = match p.parity.trim().to_lowercase().as_str() {
+        "" | "none" => "N",
+        "even" => "E",
+        "odd" => "O",
+        "mark" => "M",
+        "space" => "S",
+        _ => "?",
+    };
+    let stop = p.stopbits.trim();
+    let stop = if stop.is_empty() { "1" } else { stop };
+    let mut out = format!("{baud} {bytes}{parity}{stop}");
+    let flow = p.flowcontrol.trim();
+    if !flow.is_empty() && flow.to_lowercase() != "none" {
+        out.push_str(" · ");
+        out.push_str(flow);
+    }
+    out
+}
+
+/// 串口会话行 detail：自定义名（trim 非空且 ≠port，不区分大小写）优先，
+/// 否则取实时端口枚举中的描述；皆无 → None（C# LoadSessions 的 detail 选择）。
+pub fn serial_detail(name: &str, port: &str, live_ports: &[(String, String)]) -> Option<String> {
+    let name = name.trim();
+    if !name.is_empty() && !name.eq_ignore_ascii_case(port.trim()) {
+        return Some(name.to_string());
+    }
+    for (p, desc) in live_ports {
+        if p.eq_ignore_ascii_case(port.trim()) {
+            let desc = desc.trim();
+            if desc.is_empty() {
+                return None;
+            }
+            return Some(desc.to_string());
+        }
+    }
+    None
+}
+
+/// 串口行首行标题：`COM99 (detail)` 或裸 `COM99`（C# `SessionItem.RowTitle`）。
+pub fn serial_row_title(port: &str, detail: Option<&str>) -> String {
+    match detail.map(str::trim) {
+        Some(d) if !d.is_empty() && !d.eq_ignore_ascii_case(port.trim()) => {
+            format!("{port} ({d})")
+        }
+        _ => port.trim().to_string(),
+    }
+}
+
+/// SSH 显示名：alias 非空取 alias，否则 host（C# `DisplayName`）。
+pub fn ssh_display_name(s: &SshSession) -> String {
+    let alias = s.alias.trim();
+    if alias.is_empty() {
+        s.host.trim().to_string()
+    } else {
+        alias.to_string()
+    }
+}
+
+/// SSH detail：`user@host:port`（C# `Detail`）。
+pub fn ssh_detail(s: &SshSession) -> String {
+    format!("{}@{}:{}", s.user.trim(), s.host.trim(), s.port)
+}
+
+/// SSH 行首行标题：`lab (root@192.168.1.10:22)`；name 与 detail 相同时只出 name
+/// （C# `SessionItem.RowTitle`）。
+pub fn ssh_row_title(s: &SshSession) -> String {
+    let name = ssh_display_name(s);
+    let detail = ssh_detail(s);
+    if name.eq_ignore_ascii_case(&detail) {
+        name
+    } else {
+        format!("{name} ({detail})")
+    }
+}
+
+/// 自然序比较：数字段按数值比较（`COM2` < `COM10`），非数字段按字符比较。
+pub fn natural_cmp(a: &str, b: &str) -> Ordering {
+    let mut ia: Peekable<Chars> = a.chars().peekable();
+    let mut ib: Peekable<Chars> = b.chars().peekable();
+    loop {
+        match (ia.next(), ib.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) => {
+                if x.is_ascii_digit() && y.is_ascii_digit() {
+                    let na = read_num(&mut ia, x);
+                    let nb = read_num(&mut ib, y);
+                    match na.cmp(&nb) {
+                        Ordering::Equal => {}
+                        other => return other,
+                    }
+                } else if x != y {
+                    return x.cmp(&y);
+                }
+            }
+        }
+    }
+}
+
+fn read_num(p: &mut Peekable<Chars>, first: char) -> u64 {
+    let mut n: u64 = first.to_digit(10).expect("digit") as u64;
+    while let Some(&c) = p.peek() {
+        if c.is_ascii_digit() {
+            n = n.saturating_mul(10) + c.to_digit(10).expect("digit") as u64;
+            p.next();
+        } else {
+            break;
+        }
+    }
+    n
+}
+
+/// 新增/更新串口会话（按归一 port 去重，C# `SerialSessionStore.Upsert` 语义）。
+/// 命中时保留旧 `serial.extra`（未知字段不丢）；`name` 为空时置 port。
+/// 返回下标；port 空 → None。
+pub fn upsert_serial_session(cfg: &mut AppConfig, params: &SerialParams) -> Option<usize> {
+    let port = params.port.trim();
+    if port.is_empty() {
+        return None;
+    }
+    let key = normalize_port_name(port);
+    let now = now_ms();
+    if let Some(pos) = cfg
+        .serial_sessions
+        .iter()
+        .position(|s| normalize_port_name(&s.port) == key)
+    {
+        let s = &mut cfg.serial_sessions[pos];
+        let mut np = params.clone();
+        np.extra = std::mem::take(&mut s.serial.extra);
+        s.serial = np;
+        s.port = port.to_string();
+        if s.name.trim().is_empty() {
+            s.name = port.to_string();
+        }
+        s.updated = now;
+        Some(pos)
+    } else {
+        let s = SerialSession {
+            port: port.to_string(),
+            name: port.to_string(),
+            serial: params.clone(),
+            updated: now,
+            extra: HashMap::new(),
+        };
+        cfg.serial_sessions.push(s);
+        Some(cfg.serial_sessions.len() - 1)
+    }
+}
+
+/// 按 port（大小写不敏感）移除串口会话。返回是否命中。
+pub fn remove_serial_session(cfg: &mut AppConfig, port: &str) -> bool {
+    let key = normalize_port_name(port);
+    if let Some(pos) = cfg
+        .serial_sessions
+        .iter()
+        .position(|s| normalize_port_name(&s.port) == key)
+    {
+        cfg.serial_sessions.remove(pos);
+        true
+    } else {
+        false
+    }
+}
+
+/// 新增/更新 SSH 会话（按 key=`user@host:port` 去重，C# `SshSessionStore.Upsert` 语义）。
+/// `passwd_enc` 由调用方按 remember 语义算好后原样传入（core 不做加密）。
+/// 返回下标；host/user 空 → None。
+pub fn upsert_ssh_session(
+    cfg: &mut AppConfig,
+    host: &str,
+    port: u16,
+    user: &str,
+    alias: &str,
+    keyfile: &str,
+    passwd_enc: &str,
+) -> Option<usize> {
+    let host = host.trim();
+    let user = user.trim();
+    if host.is_empty() || user.is_empty() {
+        return None;
+    }
+    let port = normalize_ssh_port(port);
+    let key = ssh_key(user, host, port);
+    let now = now_ms();
+    if let Some(pos) = cfg.ssh_sessions.iter().position(|s| s.key == key) {
+        let s = &mut cfg.ssh_sessions[pos];
+        s.host = host.to_string();
+        s.port = port;
+        s.user = user.to_string();
+        s.alias = alias.trim().to_string();
+        s.ssh_key = keyfile.trim().to_string();
+        s.passwd_enc = passwd_enc.to_string();
+        s.updated = now;
+        Some(pos)
+    } else {
+        let s = SshSession {
+            key,
+            host: host.to_string(),
+            port,
+            user: user.to_string(),
+            alias: alias.trim().to_string(),
+            ssh_key: keyfile.trim().to_string(),
+            passwd_enc: passwd_enc.to_string(),
+            monitor: false,
+            updated: now,
+            extra: HashMap::new(),
+        };
+        cfg.ssh_sessions.push(s);
+        Some(cfg.ssh_sessions.len() - 1)
+    }
+}
+
+/// 按 key 精确移除 SSH 会话。返回是否命中。
+pub fn remove_ssh_session(cfg: &mut AppConfig, key: &str) -> bool {
+    if let Some(pos) = cfg.ssh_sessions.iter().position(|s| s.key == key) {
+        cfg.ssh_sessions.remove(pos);
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{AppConfig, SerialParams, SshSession};
+    use std::cmp::Ordering;
+
+    fn sp(port: &str, baud: u32, bytes: u8, parity: &str, stop: &str, flow: &str) -> SerialParams {
+        SerialParams {
+            port: port.into(),
+            baudrate: baud,
+            bytesize: bytes,
+            parity: parity.into(),
+            stopbits: stop.into(),
+            flowcontrol: flow.into(),
+            rts: false,
+            dtr: false,
+            extra: Default::default(),
+        }
+    }
+
+    fn ss(key: &str, host: &str, port: u16, user: &str, alias: &str) -> SshSession {
+        SshSession {
+            key: key.into(),
+            host: host.into(),
+            port,
+            user: user.into(),
+            alias: alias.into(),
+            ssh_key: String::new(),
+            passwd_enc: String::new(),
+            monitor: false,
+            updated: 0,
+            extra: Default::default(),
+        }
+    }
+
+    #[test]
+    fn summary_default() {
+        assert_eq!(
+            serial_connection_summary(&sp("COM99", 115200, 8, "None", "1", "None")),
+            "115200 8N1"
+        );
+    }
+
+    #[test]
+    fn summary_full_flow() {
+        assert_eq!(
+            serial_connection_summary(&sp("COM99", 460800, 7, "Even", "2", "RTS/CTS")),
+            "460800 7E2 · RTS/CTS"
+        );
+        assert_eq!(
+            serial_connection_summary(&sp("COM99", 115200, 8, "None", "1", "DSR/DTR")),
+            "115200 8N1 · DSR/DTR"
+        );
+    }
+
+    #[test]
+    fn summary_fallbacks() {
+        // baud≤0 → 115200；bytesize∉5..=8 → 8；parity 映射 Mark→M、未知→?；stopbits 空 → 1
+        assert_eq!(serial_connection_summary(&sp("c", 0, 8, "None", "1", "None")), "115200 8N1");
+        assert_eq!(serial_connection_summary(&sp("c", 9600, 4, "None", "1", "None")), "9600 8N1");
+        assert_eq!(serial_connection_summary(&sp("c", 9600, 8, "Mark", "1", "None")), "9600 8M1");
+        assert_eq!(serial_connection_summary(&sp("c", 9600, 8, "weird", "1", "None")), "9600 8?1");
+        assert_eq!(serial_connection_summary(&sp("c", 9600, 8, "None", "", "None")), "9600 8N1");
+    }
+
+    #[test]
+    fn detail_and_row_title() {
+        // 自定义名（≠port，不区分大小写）优先
+        assert_eq!(serial_detail("my-board", "COM99", &[]), Some("my-board".into()));
+        assert_eq!(serial_detail("com99", "COM99", &[]), None, "name==port 回落");
+        // 实时端口描述（port 大小写不同也应命中）
+        let live = vec![("COM99".to_string(), "USB-SERIAL CH340".to_string())];
+        assert_eq!(serial_detail("", "com99", &live), Some("USB-SERIAL CH340".into()));
+        assert_eq!(serial_detail("", "COM1", &live), None);
+        // 描述为空 → None
+        let live2 = vec![("COM1".to_string(), "  ".to_string())];
+        assert_eq!(serial_detail("", "COM1", &live2), None);
+        // RowTitle
+        assert_eq!(serial_row_title("COM99", None), "COM99");
+        assert_eq!(serial_row_title("COM99", Some("")), "COM99");
+        assert_eq!(
+            serial_row_title("COM99", Some("USB-SERIAL CH340")),
+            "COM99 (USB-SERIAL CH340)"
+        );
+    }
+
+    #[test]
+    fn ssh_rules() {
+        assert_eq!(ssh_key("root", "Example.com", 2222), "root@example.com:2222");
+        assert_eq!(normalize_ssh_port(0), 22, "0 越界回落 22");
+        assert_eq!(normalize_ssh_port(65535), 65535, "边界内保留");
+        assert_eq!(normalize_ssh_port(2222), 2222);
+        assert_eq!(ssh_display_name(&ss("k", "192.168.1.10", 22, "root", "lab")), "lab");
+        assert_eq!(ssh_display_name(&ss("k", "192.168.1.10", 22, "root", "  ")), "192.168.1.10");
+        assert_eq!(ssh_detail(&ss("k", "192.168.1.10", 22, "root", "lab")), "root@192.168.1.10:22");
+        assert_eq!(
+            ssh_row_title(&ss("k", "192.168.1.10", 22, "root", "lab")),
+            "lab (root@192.168.1.10:22)"
+        );
+        // alias 与 detail 相同（不区分大小写）→ 只出 name
+        let s = ss("k", "192.168.1.10", 22, "root", "ROOT@192.168.1.10:22");
+        assert_eq!(ssh_row_title(&s), "ROOT@192.168.1.10:22");
+    }
+
+    #[test]
+    fn natural_order() {
+        assert_eq!(natural_cmp("COM2", "COM10"), Ordering::Less);
+        assert_eq!(natural_cmp("COM4210", "COM4211"), Ordering::Less);
+        assert_eq!(natural_cmp("COM10", "COM9"), Ordering::Greater);
+        assert_eq!(natural_cmp("a10b", "a9b"), Ordering::Greater, "数字段 10 > 9");
+        assert_eq!(natural_cmp("COM99", "COM99"), Ordering::Equal);
+        assert_eq!(natural_cmp("COM9", "COM9A"), Ordering::Less);
+    }
+
+    #[test]
+    fn upsert_serial() {
+        let mut cfg = AppConfig::default();
+        let i0 = upsert_serial_session(&mut cfg, &sp("COM99", 115200, 8, "None", "1", "None")).unwrap();
+        assert_eq!(i0, 0);
+        assert_eq!(cfg.serial_sessions.len(), 1);
+        assert_eq!(cfg.serial_sessions[0].name, "COM99");
+        assert!(cfg.serial_sessions[0].updated > 0);
+        // 大小写不敏感去重：二次 upsert 不新增，更新波特率
+        let i1 = upsert_serial_session(&mut cfg, &sp("com99", 57600, 8, "None", "1", "None")).unwrap();
+        assert_eq!(i1, 0);
+        assert_eq!(cfg.serial_sessions.len(), 1);
+        assert_eq!(cfg.serial_sessions[0].serial.baudrate, 57600);
+        // 旧参数内未知字段保留
+        cfg.serial_sessions[0]
+            .serial
+            .extra
+            .insert("customField".into(), serde_json::json!(7));
+        upsert_serial_session(&mut cfg, &sp("COM99", 9600, 8, "None", "1", "None")).unwrap();
+        assert_eq!(
+            cfg.serial_sessions[0].serial.extra.get("customField"),
+            Some(&serde_json::json!(7))
+        );
+        // name 为空 → 置 port
+        cfg.serial_sessions[0].name.clear();
+        upsert_serial_session(&mut cfg, &sp("COM99", 9600, 8, "None", "1", "None")).unwrap();
+        assert_eq!(cfg.serial_sessions[0].name, "COM99");
+        // 空 port → None
+        assert!(upsert_serial_session(&mut cfg, &sp("  ", 9600, 8, "None", "1", "None")).is_none());
+        assert_eq!(cfg.serial_sessions.len(), 1);
+    }
+
+    #[test]
+    fn upsert_ssh() {
+        let mut cfg = AppConfig::default();
+        let i0 = upsert_ssh_session(&mut cfg, "10.0.0.5", 22, "root", "rk", "", "enc1").unwrap();
+        assert_eq!(i0, 0);
+        assert_eq!(cfg.ssh_sessions[0].key, "root@10.0.0.5:22");
+        // 同 key 更新（alias/ssh_key/passwd_enc 更新，数量不变）
+        let i1 = upsert_ssh_session(&mut cfg, "10.0.0.5", 22, "root", "rk2", "/k.pem", "enc2").unwrap();
+        assert_eq!(i1, 0);
+        assert_eq!(cfg.ssh_sessions.len(), 1);
+        assert_eq!(cfg.ssh_sessions[0].alias, "rk2");
+        assert_eq!(cfg.ssh_sessions[0].ssh_key, "/k.pem");
+        assert_eq!(cfg.ssh_sessions[0].passwd_enc, "enc2");
+        // port 越界归 22 → 与 22 同 key
+        let i2 = upsert_ssh_session(&mut cfg, "10.0.0.5", 0, "root", "rk3", "", "enc3").unwrap();
+        assert_eq!(i2, 0);
+        assert_eq!(cfg.ssh_sessions.len(), 1);
+        assert_eq!(cfg.ssh_sessions[0].alias, "rk3");
+        assert_eq!(cfg.ssh_sessions[0].passwd_enc, "enc3");
+        // host/user 空 → None
+        assert!(upsert_ssh_session(&mut cfg, "  ", 22, "root", "", "", "").is_none());
+        assert!(upsert_ssh_session(&mut cfg, "h", 22, " ", "", "", "").is_none());
+        // 不同 key → 新增
+        let i3 = upsert_ssh_session(&mut cfg, "10.0.0.9", 2222, "zhangrui", "", "", "").unwrap();
+        assert_eq!(i3, 1);
+        assert_eq!(cfg.ssh_sessions.len(), 2);
+    }
+
+    #[test]
+    fn remove_and_roundtrip() {
+        let mut cfg = AppConfig::default();
+        upsert_serial_session(&mut cfg, &sp("COM99", 115200, 8, "None", "1", "None")).unwrap();
+        upsert_ssh_session(&mut cfg, "10.0.0.5", 22, "root", "", "", "").unwrap();
+        assert!(remove_serial_session(&mut cfg, "com99"), "大小写不敏感命中");
+        assert!(!remove_serial_session(&mut cfg, "com1"));
+        assert!(remove_ssh_session(&mut cfg, "root@10.0.0.5:22"));
+        assert!(!remove_ssh_session(&mut cfg, "root@10.0.0.5:22"));
+        assert!(cfg.serial_sessions.is_empty());
+        assert!(cfg.ssh_sessions.is_empty());
+
+        // 圆转：未知顶层字段（模拟 C# 版 telnetSessions）+ 新增会话，save → load 全保留
+        let dir = std::env::temp_dir().join(format!("comtool-session-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        cfg.extra.insert("telnetSessions".into(), serde_json::json!([{"host": "1.2.3.4"}]));
+        cfg.extra.insert("legacyFlag".into(), serde_json::json!(42));
+        upsert_serial_session(&mut cfg, &sp("COM2", 9600, 8, "None", "1", "None")).unwrap();
+        upsert_ssh_session(&mut cfg, "10.0.0.9", 22, "zhangrui", "", "", "enc").unwrap();
+        cfg.save(&path).unwrap();
+        let loaded = AppConfig::load(&path).unwrap();
+        assert_eq!(loaded.extra.get("legacyFlag"), Some(&serde_json::json!(42)));
+        assert!(loaded.extra.get("telnetSessions").is_some());
+        assert_eq!(loaded.serial_sessions.len(), 1);
+        assert_eq!(loaded.ssh_sessions.len(), 1);
+        assert_eq!(loaded.ssh_sessions[0].passwd_enc, "enc");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

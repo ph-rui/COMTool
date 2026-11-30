@@ -75,7 +75,7 @@ pub fn remove_ssh_session(cfg: &mut AppConfig, key: &str) -> bool
 #[test] fn summary_fallbacks()      // baud=0→115200；bytesize=4→8；parity="Mark"→M；parity="weird"→?
 #[test] fn detail_and_row_title()   // name≠port→Some(name)；name==port+live [("COM99","USB-CH340")]→Some(desc)（port 大小写不同 "com99" 也命中）；无→None；row_title 有/无 detail 两种
 #[test] fn ssh_rules()              // ssh_key("root","Example.com",2222)=="root@example.com:2222"；normalize_ssh_port(0)==22、(70000)==22；display alias 优先；detail；row_title="lab (root@192.168.1.10:22)"，alias==detail 时只出 name
-#[test] fn natural_order()          // "COM2"<"COM10"；"COM4210"<"COM4211"；"COM10">"COM9"；"a10b"<"a9b"
+#[test] fn natural_order()          // "COM2"<"COM10"；"COM4210"<"COM4211"；"COM10">"COM9"；"a10b">"a9b"（数字段 10>9）
 #[test] fn upsert_serial()          // 新建 idx；"com99" 二次 upsert 不新增且更新 baud；原 serial.extra 的 "customField" 保留；name 空→port
 #[test] fn upsert_ssh()             // 新建；同 key 更新（alias/ssh_key/passwd_enc 更新，len 不变）；port 越界归 22 后与 22 同 key；passwd_enc 原样写入
 #[test] fn remove_and_roundtrip()   // remove 命中/未命中；cfg 含顶层未知字段 "telnetSessions":[...] + "legacyFlag":42 → upsert×2 → save(tempdir) → load → 未知字段与值全在、会话数正确
