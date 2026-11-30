@@ -10,3 +10,6 @@ russh = { workspace = true }
 serialport = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
