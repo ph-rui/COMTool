@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 comtool-conn = { workspace = true }
+comtool-servers = { workspace = true }
 comtool-core = { workspace = true }
 comtool-term = { workspace = true }
 eframe = { workspace = true }

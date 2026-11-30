@@ -4,6 +4,7 @@ members = [
     "crates/comtool-core",
     "crates/comtool-term",
     "crates/comtool-conn",
+    "crates/comtool-servers",
     "crates/comtool-app",
 ]
 
@@ -31,6 +32,7 @@ ttf-parser = "0.25"
 comtool-core = { path = "crates/comtool-core" }
 comtool-term = { path = "crates/comtool-term" }
 comtool-conn = { path = "crates/comtool-conn" }
+comtool-servers = { path = "crates/comtool-servers" }
 
 [profile.release]
 opt-level = 3
