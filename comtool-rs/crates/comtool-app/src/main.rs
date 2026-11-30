@@ -11,7 +11,10 @@ use eframe::egui;
 
 fn main() {
     if std::env::args().any(|a| a == "--selftest-smoke") {
-        std::process::exit(smoke::run());
+        std::process::exit(comtool_app::smoke::run());
+    }
+    if std::env::args().any(|a| a == "--selftest-replay-raw4") {
+        std::process::exit(comtool_app::selftest_raw4::run());
     }
 
     // T8：--config <path> 指定配置文件（默认 ~/.config/comtool-avalonia/config.json）。

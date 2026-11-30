@@ -174,3 +174,181 @@ pub fn raw4_bytes() -> Vec<u8> {
     dec.read_to_end(&mut out).expect("raw4 zlib decompress");
     out
 }
+
+/// 全量回放 raw4 流到终端（T9）。按 chunk 分片写入，节奏由调用方控制。
+pub fn replay_raw4(term: &mut crate::term::Term, chunk: usize) {
+    let d = raw4_bytes();
+    for c in d.chunks(chunk.max(1)) {
+        term.write(c);
+    }
+}
+
+// ─────────────────────────── 像素判据（T9，spec §4.1） ───────────────────────────
+//
+// 逐行测量（网格分类 + ink 法，与 C# r77 自检同构）：
+// - 列分类由终端网格判定（宽字符/宽字符续位格 = CJK 列，制表线/块元素 = 边框列
+//   剔除，空格跳过，其余窄字符 = 拉丁列）——纯像素高度法在真实 TUI 屏上会误判
+//   （带 descender 的 Q/p/g 墨高可达 CJK 档，细制表线墨高不足 0.9×行高），
+//   故偏离 plan 的纯像素分类，ink 顶/底位置仍逐列取像素；
+// - ink 阈值 lum > 102；
+// - CJK 顶/底、拉丁升部顶取各列中位数（单列异常被滤掉）；
+// - 顶差 = CJK 顶 − 拉丁升部顶；底差 = CJK 底 − 基线；中心偏差 = CJK ink 中心 − 行中心；
+// - Aligned ⟺ |中心偏差| ≤ 1.5px 且 底差 ∈ [2.0, 4.5]（底差窗口按 VM 雅黑几何标定）；
+// - Native  ⟺ 底差 ≥ +4.5 且 顶差 ≥ +2；
+// - 无 CJK 列 = NoCjk；有 CJK 但无拉丁参照（纯表格标签行）= Uncertain（判据不可评）。
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CjkState {
+    NoCjk,
+    Aligned,
+    Native,
+    Uncertain,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RowMetric {
+    pub row: u16,
+    pub cjk_top: f32,
+    pub cjk_bot: f32,
+    pub lat_top: f32,
+    pub lat_base: f32,
+    pub top_diff: f32,
+    pub bot_diff: f32,
+    pub center_off: f32,
+    pub state: CjkState,
+}
+
+const INK_LUM: f32 = 102.0;
+const CENTER_TOL: f32 = 1.5;
+const BOT_LO: f32 = 2.0;
+const BOT_HI: f32 = 4.5;
+const NATIVE_BOT: f32 = 4.5;
+const NATIVE_TOP: f32 = 2.0;
+
+/// 制表线（Box Drawing U+2500-257F）与块元素（Block Elements U+2580-259F，▀ 等）。
+fn is_box_or_block(ch: char) -> bool {
+    (0x2500..=0x259F).contains(&(ch as u32))
+}
+
+fn luma(r: u8, g: u8, b: u8) -> f32 {
+    0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32
+}
+
+fn median(v: &[f32]) -> f32 {
+    let mut s = v.to_vec();
+    s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    s[s.len() / 2]
+}
+
+/// 逐行测量末屏图像，返回每行 CJK 对齐指标（T9 像素门）。
+/// cells = Term::visible_lines()，用于列类型判定；ink 位置仍取像素。
+pub fn measure_rows(
+    img: &image::RgbaImage,
+    cells: &[Vec<crate::term::CellInfo>],
+    cols: u16,
+    char_w: f32,
+    char_h: f32,
+    baseline_px: f32,
+) -> Vec<RowMetric> {
+    let (w, h) = (img.width() as i64, img.height() as i64);
+    let rows = ((h as f32) / char_h).floor() as u16;
+    let mut out: Vec<RowMetric> = Vec::with_capacity(rows as usize);
+    for r in 0..rows {
+        let y0 = (r as f32 * char_h).floor() as i64;
+        let y1 = (((r + 1) as f32) * char_h).ceil().min(h as f32) as i64;
+        let mut cjk_tops: Vec<f32> = Vec::new();
+        let mut cjk_bots: Vec<f32> = Vec::new();
+        let mut lat_tops: Vec<f32> = Vec::new();
+        for c in 0..cols {
+            let cell = cells.get(r as usize).and_then(|row| row.get(c as usize));
+            let kind = match cell {
+                None => None,
+                Some(cl) if cl.ch == ' ' => None,
+                Some(cl) if is_box_or_block(cl.ch) => None,
+                Some(cl) if cl.width == 2 || cl.width == 0 => Some("cjk"),
+                Some(_) => Some("lat"),
+            };
+            let Some(kind) = kind else { continue };
+            let x0 = (c as f32 * char_w).floor().max(0f32) as i64;
+            let x1 = (((c + 1) as f32) * char_w).ceil().min(w as f32) as i64;
+            let (mut top, mut bot) = (i64::MAX, i64::MIN);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let px = img.get_pixel(x as u32, y as u32);
+                    if luma(px[0], px[1], px[2]) > INK_LUM {
+                        if y < top {
+                            top = y;
+                        }
+                        if y > bot {
+                            bot = y;
+                        }
+                    }
+                }
+            }
+            if bot < top {
+                continue;
+            }
+            if kind == "cjk" {
+                cjk_tops.push((top - y0) as f32);
+                cjk_bots.push((bot - y0) as f32);
+            } else {
+                lat_tops.push((top - y0) as f32);
+            }
+        }
+        let row_center = char_h / 2.0;
+        if cjk_tops.is_empty() {
+            out.push(RowMetric {
+                row: r,
+                cjk_top: -1.0,
+                cjk_bot: -1.0,
+                lat_top: -1.0,
+                lat_base: baseline_px,
+                top_diff: 0.0,
+                bot_diff: 0.0,
+                center_off: 0.0,
+                state: CjkState::NoCjk,
+            });
+            continue;
+        }
+        let cjk_top = median(&cjk_tops);
+        let cjk_bot = median(&cjk_bots);
+        let center_off = (cjk_top + cjk_bot) / 2.0 - row_center;
+        if lat_tops.is_empty() {
+            // 无拉丁参照（纯 CJK/边框行）：判据不可评，仅报告居中偏差
+            out.push(RowMetric {
+                row: r,
+                cjk_top,
+                cjk_bot,
+                lat_top: -1.0,
+                lat_base: baseline_px,
+                top_diff: 0.0,
+                bot_diff: 0.0,
+                center_off,
+                state: CjkState::Uncertain,
+            });
+            continue;
+        }
+        let lat_top = median(&lat_tops);
+        let top_diff = cjk_top - lat_top;
+        let bot_diff = cjk_bot - baseline_px;
+        let state = if bot_diff >= NATIVE_BOT && top_diff >= NATIVE_TOP {
+            CjkState::Native
+        } else if center_off.abs() <= CENTER_TOL && (BOT_LO..=BOT_HI).contains(&bot_diff) {
+            CjkState::Aligned
+        } else {
+            CjkState::Uncertain
+        };
+        out.push(RowMetric {
+            row: r,
+            cjk_top,
+            cjk_bot,
+            lat_top,
+            lat_base: baseline_px,
+            top_diff,
+            bot_diff,
+            center_off,
+            state,
+        });
+    }
+    out
+}

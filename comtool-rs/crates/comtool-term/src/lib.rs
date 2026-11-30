@@ -18,7 +18,7 @@ pub use cjk::{ink_center_em, CjkOffset};
 pub use draw::{build_frame, rasterize, FrameDraw, GlyphDraw, RasterMetrics};
 pub use fontmap::{FontKey, FontMetrics, FontSet, DEFAULT_SIZE_PX};
 pub use keys::{key_to_bytes, Key, Modifiers};
-pub use selftest::{raw4_bytes, EXPECTED_LEN, SPLIT_AT};
+pub use selftest::{raw4_bytes, replay_raw4, measure_rows, CjkState, RowMetric, EXPECTED_LEN, SPLIT_AT};
 pub use term::{CellInfo, CursorState, Term};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
