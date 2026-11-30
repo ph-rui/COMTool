@@ -46,13 +46,27 @@ pub struct RemoveConfirm {
 
 pub struct NewTabDialog {
     pub mode: DialogMode,
+    // ── serial（C# SerialPanel 全字段）──
     pub port: String,
     pub port_index: usize,
     pub baud: u32,
+    pub bytesize: u8,
+    pub parity: String,
+    pub stopbits: String,
+    pub flowcontrol: String,
+    pub rts: bool,
+    pub dtr: bool,
+    // ── ssh（C# SshPanel 全字段）──
     pub host: String,
     pub ssh_port: String,
     pub user: String,
+    pub alias: String,
+    pub keyfile: String,
     pub password: String,
+    /// Remember password（C# 默认勾选）。false → 密码不写盘，仅本次连接用。
+    pub remember_password: bool,
+    /// 校验失败消息（非空时对话框保留并红字显示）。
+    pub error: Option<String>,
 }
 
 impl Default for NewTabDialog {
@@ -62,12 +76,45 @@ impl Default for NewTabDialog {
             port: String::new(),
             port_index: 0,
             baud: 115200,
+            bytesize: 8,
+            parity: "None".into(),
+            stopbits: "1".into(),
+            flowcontrol: "None".into(),
+            rts: false,
+            dtr: false,
             host: String::new(),
             ssh_port: "22".into(),
             user: String::new(),
+            alias: String::new(),
+            keyfile: String::new(),
             password: String::new(),
+            remember_password: true,
+            error: None,
         }
     }
+}
+
+/// 串口表单校验（C# OpenSerialAsync 报错文案原文）。
+pub fn validate_serial(port: &str, baud: u32) -> Option<String> {
+    if port.trim().is_empty() {
+        return Some("Port must not be empty.".into());
+    }
+    if baud == 0 {
+        return Some("Baudrate must be a positive integer.".into());
+    }
+    None
+}
+
+/// SSH 表单校验（C# OpenSshAsync 报错文案原文）。port 解析失败不在此报错，
+/// 连接时回落 22（C# NormalizePort 语义）。
+pub fn validate_ssh(host: &str, _port: &str, user: &str) -> Option<String> {
+    if host.trim().is_empty() {
+        return Some("Host must not be empty.".into());
+    }
+    if user.trim().is_empty() {
+        return Some("User must not be empty.".into());
+    }
+    None
 }
 
 pub struct ComtoolApp {
@@ -398,6 +445,12 @@ impl ComtoolApp {
                     self.dialog.mode = DialogMode::Serial;
                     self.dialog.port = s.port.clone();
                     self.dialog.baud = s.serial.baudrate;
+                    self.dialog.bytesize = s.serial.bytesize;
+                    self.dialog.parity = s.serial.parity.clone();
+                    self.dialog.stopbits = s.serial.stopbits.clone();
+                    self.dialog.flowcontrol = s.serial.flowcontrol.clone();
+                    self.dialog.rts = s.serial.rts;
+                    self.dialog.dtr = s.serial.dtr;
                     self.dialog_open = true;
                 }
             }
@@ -409,6 +462,11 @@ impl ComtoolApp {
                     self.dialog.host = s.host.clone();
                     self.dialog.ssh_port = s.port.to_string();
                     self.dialog.user = s.user.clone();
+                    self.dialog.alias = s.alias.clone();
+                    self.dialog.keyfile = s.ssh_key.clone();
+                    self.dialog.password =
+                        comtool_core::resolve_session_password(&s).unwrap_or_default();
+                    self.dialog.remember_password = true;
                     self.dialog_open = true;
                 }
             }
@@ -436,42 +494,81 @@ impl ComtoolApp {
     /// 对话框「连接」按钮的处理（T8：先保存会话到 config，再连接；M2-WP1：完整参数落盘）。
     pub fn do_connect(&mut self) {
         let d = std::mem::replace(&mut self.dialog, NewTabDialog::default());
-        match d.mode {
+        let result: Result<(), String> = match d.mode {
             DialogMode::Serial => {
-                let port = d.port;
-                if !port.trim().is_empty() {
+                if let Some(err) = validate_serial(&d.port, d.baud) {
+                    Err(err)
+                } else {
                     let params = comtool_core::SerialParams {
-                        port: port.clone(),
+                        port: d.port.clone(),
                         baudrate: d.baud,
-                        ..Default::default()
+                        bytesize: d.bytesize,
+                        parity: d.parity.clone(),
+                        stopbits: d.stopbits.clone(),
+                        flowcontrol: d.flowcontrol.clone(),
+                        rts: d.rts,
+                        dtr: d.dtr,
+                        extra: Default::default(),
                     };
                     self.add_serial_session(&params);
-                    if let Some(s) = self
+                    match self
                         .cfg
                         .serial_sessions
                         .iter()
                         .find(|s| {
                             comtool_core::normalize_port_name(&s.port)
-                                == comtool_core::normalize_port_name(&port)
+                                == comtool_core::normalize_port_name(&d.port)
                         })
                     {
-                        let s = s.clone();
-                        self.open_serial_session(&s);
+                        Some(s) => {
+                            let s = s.clone();
+                            self.open_serial_session(&s);
+                            Ok(())
+                        }
+                        None => Err("保存会话失败".into()),
                     }
                 }
             }
             DialogMode::Ssh => {
-                let port = d.ssh_port.trim().parse::<u16>().unwrap_or(22);
-                if !d.host.trim().is_empty() && !d.user.trim().is_empty() {
-                    if let Some(sess) =
-                        self.add_ssh_session(&d.host, port, &d.user, "", "", true, &d.password)
-                    {
-                        self.open_ssh_session(&sess);
+                if let Some(err) = validate_ssh(&d.host, &d.ssh_port, &d.user) {
+                    Err(err)
+                } else {
+                    let port = d.ssh_port.trim().parse::<u16>().unwrap_or(22);
+                    match self.add_ssh_session(
+                        &d.host,
+                        port,
+                        &d.user,
+                        &d.alias,
+                        &d.keyfile,
+                        d.remember_password,
+                        &d.password,
+                    ) {
+                        Some(sess) => {
+                            if d.remember_password || d.password.trim().is_empty() {
+                                // 已写盘（或未填密码）：直接用会话连接
+                                self.do_open_ssh_conn(&sess);
+                            } else {
+                                // 不记住：内存克隆携带一次性密码，不落盘
+                                let mut mem = sess;
+                                let _ = store_session_password(&mut mem, &d.password);
+                                self.do_open_ssh_conn(&mem);
+                            }
+                            Ok(())
+                        }
+                        None => Err("保存会话失败".into()),
                     }
                 }
             }
+        };
+        match result {
+            Ok(()) => self.dialog_open = false,
+            Err(msg) => {
+                // 校验失败：恢复表单、红字提示、对话框保持打开
+                self.dialog = d;
+                self.dialog.error = Some(msg);
+                self.dialog_open = true;
+            }
         }
-        self.dialog_open = false;
     }
 
     /// 每帧：pump 所有 tab 的 rx、同步状态；返回是否有内容变化（需重绘）。
@@ -567,58 +664,135 @@ impl ComtoolApp {
             ctx.request_repaint_after_secs(0.1);
         }
 
-        // ── 新建 tab 对话框 ──
+        // ── 新建/编辑会话对话框（M2-WP1 T5：字段与 C# ConnectionSettingsWindow 对齐）──
         if self.dialog_open {
             let port_options = self.port_options();
             let mut open = true;
-            egui::Window::new("新建标签页")
+            egui::Window::new("Connection settings")
                 .collapsible(false)
                 .resizable(false)
+                .min_size(egui::vec2(340.0, 0.0))
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(&ctx, |ui| {
                     ui.horizontal(|ui| {
-                        ui.radio_value(&mut self.dialog.mode, DialogMode::Serial, "串口");
+                        ui.radio_value(&mut self.dialog.mode, DialogMode::Serial, "Serial");
                         ui.radio_value(&mut self.dialog.mode, DialogMode::Ssh, "SSH");
                     });
                     ui.separator();
                     match self.dialog.mode {
                         DialogMode::Serial => {
-                            if port_options.is_empty() {
-                                ui.label("未检测到串口，可手动输入端口名");
-                                ui.text_edit_singleline(&mut self.dialog.port);
-                            } else {
+                            // Port：实时枚举下拉（选中才写回）+ 手动输入框（文本为准）
+                            if !port_options.is_empty() {
                                 let mut idx = self.dialog.port_index.min(port_options.len() - 1);
-                                egui::ComboBox::from_label("端口")
-                                    .selected_text(port_options[idx].0.clone())
-                                    .show_index(ui, &mut idx, port_options.len(), |i| port_options[i].0.clone());
-                                self.dialog.port_index = idx;
-                                self.dialog.port = port_options.get(idx).map(|o| o.1.clone()).unwrap_or_default();
+                                let before = idx;
+                                egui::ComboBox::from_label("Port")
+                                    .selected_text(if self.dialog.port.trim().is_empty() {
+                                        "选择端口".into()
+                                    } else {
+                                        self.dialog.port.clone()
+                                    })
+                                    .show_index(
+                                        ui,
+                                        &mut idx,
+                                        port_options.len(),
+                                        |i| port_options[i].0.clone(),
+                                    );
+                                if idx != before {
+                                    self.dialog.port = port_options[idx].1.clone();
+                                    self.dialog.port_index = idx;
+                                }
                             }
                             ui.horizontal(|ui| {
-                                ui.label("波特率");
-                                ui.add(egui::DragValue::new(&mut self.dialog.baud).range(1200..=921600));
+                                ui.label("Port");
+                                ui.text_edit_singleline(&mut self.dialog.port);
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Baudrate");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.dialog.baud)
+                                        .range(1..=2_000_000),
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Databytes");
+                                for b in [5u8, 6, 7, 8] {
+                                    ui.selectable_value(&mut self.dialog.bytesize, b, format!("{b}"));
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Parity");
+                                for p in ["None", "Odd", "Even", "Mark", "Space"] {
+                                    ui.selectable_value(&mut self.dialog.parity, p.to_string(), p);
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Stopbits");
+                                for s in ["1", "1.5", "2"] {
+                                    ui.selectable_value(&mut self.dialog.stopbits, s.to_string(), s);
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Flow control");
+                                for f in ["None", "XON/XOFF", "RTS/CTS", "DSR/DTR"] {
+                                    ui.selectable_value(
+                                        &mut self.dialog.flowcontrol,
+                                        f.to_string(),
+                                        f,
+                                    );
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut self.dialog.rts, "rts");
+                                ui.checkbox(&mut self.dialog.dtr, "dtr");
                             });
                         }
                         DialogMode::Ssh => {
-                            ui.label("主机");
-                            ui.text_edit_singleline(&mut self.dialog.host);
                             ui.horizontal(|ui| {
-                                ui.label("端口");
+                                ui.label("Host");
+                                ui.text_edit_singleline(&mut self.dialog.host);
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Port");
                                 ui.text_edit_singleline(&mut self.dialog.ssh_port);
-                                ui.label("用户");
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("User");
                                 ui.text_edit_singleline(&mut self.dialog.user);
                             });
-                            ui.label("密码");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.dialog.password)
-                                    .password(true)
-                                    .hint_text("空 = 仅密钥；未保存密码的会话连接时会弹框重输"),
+                            ui.horizontal(|ui| {
+                                ui.label("Alias");
+                                ui.text_edit_singleline(&mut self.dialog.alias);
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Key file");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.dialog.keyfile)
+                                        .hint_text("PEM 路径；空 = 仅密码认证"),
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Password");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.dialog.password)
+                                        .password(true)
+                                        .hint_text("空 = 仅密钥"),
+                                );
+                            });
+                            ui.checkbox(
+                                &mut self.dialog.remember_password,
+                                "Remember password",
                             );
                         }
+                    }
+                    if let Some(err) = &self.dialog.error {
+                        ui.label(egui::RichText::new(err).color(egui::Color32::from_rgb(
+                            200, 30, 30,
+                        )));
                     }
                     ui.separator();
                     ui.horizontal(|ui| {
                         if ui.button("连接").clicked() {
+                            self.dialog.error = None;
                             self.do_connect();
                         }
                         if ui.button("取消").clicked() || ui.button("×").clicked() {
@@ -630,7 +804,6 @@ impl ComtoolApp {
                 self.dialog_open = false;
             }
         }
-
         // ── SSH 密码重输（仅本次连接使用，不写盘，T8） ──
         if self.ssh_prompt.is_some() {
             let mut ok = false;
@@ -820,5 +993,44 @@ mod tests {
         let t = app.tabs.last().unwrap();
         assert_eq!(t.session_id.as_deref(), Some("/dev/ttyusb0"), "归一小写");
         assert_eq!(t.title, "/dev/ttyUSB0", "C#：串口 tab 标题 = port");
+    }
+
+    #[test]
+    fn validate_serial_errors() {
+        assert_eq!(validate_serial("", 115200).as_deref(), Some("Port must not be empty."));
+        assert_eq!(validate_serial("   ", 115200).as_deref(), Some("Port must not be empty."));
+        assert_eq!(
+            validate_serial("COM1", 0).as_deref(),
+            Some("Baudrate must be a positive integer.")
+        );
+        assert_eq!(validate_serial("COM1", 115200), None);
+    }
+
+    #[test]
+    fn validate_ssh_errors() {
+        assert_eq!(validate_ssh("", "22", "root").as_deref(), Some("Host must not be empty."));
+        assert_eq!(validate_ssh("10.0.0.1", "22", " ").as_deref(), Some("User must not be empty."));
+        assert_eq!(validate_ssh("10.0.0.1", "abc", "root"), None, "port 非法不报错，连接时回落 22");
+    }
+
+    #[test]
+    fn next_passwd_enc_remember_false_keeps_existing() {
+        assert_eq!(ComtoolApp::next_passwd_enc("ZXhwb3J0ZWQ=", false, "tmp"), "ZXhwb3J0ZWQ=");
+    }
+
+    #[test]
+    fn next_passwd_enc_remember_true_stores() {
+        let enc = ComtoolApp::next_passwd_enc("", true, "np");
+        if cfg!(windows) {
+            assert!(!enc.is_empty());
+            assert_eq!(comtool_core::decrypt_password(&enc).unwrap(), "np");
+        } else {
+            assert_eq!(enc, "np", "非 Windows 明文");
+        }
+    }
+
+    #[test]
+    fn next_passwd_enc_empty_password_keeps_existing() {
+        assert_eq!(ComtoolApp::next_passwd_enc("old", true, "  "), "old");
     }
 }
