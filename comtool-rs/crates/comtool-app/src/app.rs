@@ -132,6 +132,8 @@ pub struct ComtoolApp {
     pub ssh_prompt: Option<SshPrompt>,
     /// 移除会话确认框状态（M2-WP1 T4）；None = 未打开
     pub remove_confirm: Option<RemoveConfirm>,
+    /// 调试钩子已处理标记（COMTOOL_RS_DEMO_DIALOG，仅首帧生效，T7 截图验收用）
+    demo_dialog_done: bool,
 }
 
 impl ComtoolApp {
@@ -148,6 +150,7 @@ impl ComtoolApp {
             cfg_path,
             ssh_prompt: None,
             remove_confirm: None,
+            demo_dialog_done: false,
         };
         app.new_tab_plain("终端 1");
         app
@@ -202,13 +205,6 @@ impl ComtoolApp {
         if let Err(e) = self.cfg.save(&self.cfg_path) {
             eprintln!("config save failed: {e}");
         }
-    }
-
-    fn now_ms() -> i64 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0)
     }
 
     /// 新增/更新串口会话并写盘（M2-WP1：委托 core::session::upsert_serial_session，
@@ -604,6 +600,20 @@ impl ComtoolApp {
         let dirty = self.pump_all();
         if dirty {
             ctx.request_repaint();
+        }
+
+        // 调试钩子（T7 截图验收）：COMTOOL_RS_DEMO_DIALOG=serial|ssh 时首帧打开对应对话框。
+        if !self.demo_dialog_done {
+            self.demo_dialog_done = true;
+            if let Ok(kind) = std::env::var("COMTOOL_RS_DEMO_DIALOG") {
+                self.dialog = NewTabDialog::default();
+                self.dialog.mode = if kind == "ssh" {
+                    DialogMode::Ssh
+                } else {
+                    DialogMode::Serial
+                };
+                self.dialog_open = true;
+            }
         }
 
         // ── 顶部 tab 条 ──
