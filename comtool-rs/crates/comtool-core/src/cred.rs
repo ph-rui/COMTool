@@ -50,7 +50,8 @@ fn protect_op(data: &[u8], unprotect: bool) -> Result<Vec<u8>, CredError> {
 
     const CRYPTPROTECT_UI_FORBIDDEN: c_ulong = 0x1;
 
-    extern "system" {
+    // edition 2024: extern 块须显式 unsafe
+    unsafe extern "system" {
         fn CryptProtectData(
             data_in: *const Cryptoidata,
             data_descr: *mut c_char,
