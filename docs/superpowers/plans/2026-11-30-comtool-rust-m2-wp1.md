@@ -67,7 +67,7 @@ pub fn remove_ssh_session(cfg: &mut AppConfig, key: &str) -> bool
 - `upsert_ssh_session`：host/user trim 为空 → None；port 经 `normalize_ssh_port`；key=ssh_key。命中 → 更新 host/port/user/alias/ssh_key(passwd_enc 原样传入)/updated；未中 → push 新。`passwd_enc` 由调用方决定（core 不做加密，保持平台无关）。
 - `natural_cmp`：切分数字/非数字交替段，数字段按 u64 数值比、非数字段按字节比；前缀耗尽按长度。
 
-- [ ] **Step 1: 写失败测试**（`session.rs` 文件内 `#[cfg(test)] mod tests`，纯 assert，不碰磁盘）
+- [x] **Step 1: 写失败测试**（`session.rs` 文件内 `#[cfg(test)] mod tests`，纯 assert，不碰磁盘）
 
 ```rust
 #[test] fn summary_default()        // 全默认 → "115200 8N1"
@@ -81,17 +81,17 @@ pub fn remove_ssh_session(cfg: &mut AppConfig, key: &str) -> bool
 #[test] fn remove_and_roundtrip()   // remove 命中/未命中；cfg 含顶层未知字段 "telnetSessions":[...] + "legacyFlag":42 → upsert×2 → save(tempdir) → load → 未知字段与值全在、会话数正确
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 Run: `cargo test -p comtool-core session`（先 `export PATH="$HOME/.cargo/bin:$PATH"`）
 Expected: 编译失败 `session` 模块不存在。
 
-- [ ] **Step 3: 实现** `session.rs`（按上面签名与语义；`now_ms()` 私有辅助，与 app.rs 同款实现）；`lib.rs` 加 `pub mod session; pub use session::{...}`（re-export 全部 14 个 pub fn）。
+- [x] **Step 3: 实现** `session.rs`（按上面签名与语义；`now_ms()` 私有辅助，与 app.rs 同款实现）；`lib.rs` 加 `pub mod session; pub use session::{...}`（re-export 全部 14 个 pub fn）。
 
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 4: 跑测试确认通过**
 Run: `cargo test -p comtool-core`
 Expected: 全绿（含既有 cred/config 测试）。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 ```bash
 git add comtool-rs/crates/comtool-core
 git commit -m "feat(rust): M2-WP1 会话规则与 config 操作下沉 comtool-core/session.rs（C# 对齐）"
@@ -132,7 +132,7 @@ pub fn add_ssh_session(&mut self, host: &str, port: u16, user: &str, alias: &str
     -> Option<SshSession>   // remember&&密码非空 → encrypt_password 成功才写 enc，失败沿用旧值；否则沿用旧值；core::upsert_ssh_session + save_config；返回会话克隆
 ```
 
-- [ ] **Step 1: 写失败测试**（`sidebar.rs` 内 `#[cfg(test)] mod tests`，手写 `AppConfig`，不需字体）
+- [x] **Step 1: 写失败测试**（`sidebar.rs` 内 `#[cfg(test)] mod tests`，手写 `AppConfig`，不需字体）
 
 ```rust
 #[test] fn empty_cfg_no_sections()
@@ -142,19 +142,19 @@ pub fn add_ssh_session(&mut self, host: &str, port: u16, user: &str, alias: &str
 #[test] fn state_priority_and_hide_empty()       // 只有 ssh 配置 → 1 组；tab_states [("p1",Connecting),("p1",Open)] → Open；无匹配 → Idle
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 Run: `cargo test -p comtool-app build_sections` → Expected: FAIL（`build_sections` 未定义）。
 
-- [ ] **Step 3: 实现** `build_sections`；`draw_sidebar` 按新模型画行（仅 title+sub，无右键/状态点，T4 增强；「检测到的串口」段与「刷新」按钮本任务先移除——它们与新模型冲突，T4 不再涉及）。同步改：
+- [x] **Step 3: 实现** `build_sections`；`draw_sidebar` 按新模型画行（仅 title+sub，无右键/状态点，T4 增强；「检测到的串口」段与「刷新」按钮本任务先移除——它们与新模型冲突，T4 不再涉及）。同步改：
   - app.rs 两个 add_* 封装为新签名（内部调 core + save_config）；
   - **`do_connect` 调用点**（保持每次 commit 编译绿，仅适配签名，逻辑不动）：Serial 分支 `let params = SerialParams { port: d.port.clone(), baudrate: d.baud, ..Default::default() }; self.add_serial_session(&params);`（`open_serial_session` 此阶段仍为旧签名 `(port, baud)`，T3 再改）；Ssh 分支 `self.add_ssh_session(&d.host, port, &d.user, "", "", true, &d.password)`；
   - `tests/config_ui.rs` 三处调用改新签名（`add_ssh_session("10.0.0.9", 22, "zhangrui", "", "", true, "s3cret")` 等）；旧断言全部保留（key 规则、extra 保留、去重语义不变），`save_serial_session_dedup_by_port` 改传 `&SerialParams`（含 dtr=true 与 fixture 同参）。
 
-- [ ] **Step 4: 全量测试**
+- [x] **Step 4: 全量测试**
 Run: `cargo test -p comtool-app -p comtool-core`
 Expected: 全绿（旧 config_ui 测试新签名下仍通过 = 兼容语义未漂移）。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 ```bash
 git add comtool-rs/crates/comtool-app
 git commit -m "feat(rust): M2-WP1 侧栏模型构建器 build_sections（分组/自然序/状态映射）+ add_* 薄封装"
@@ -183,7 +183,7 @@ pub fn edit_session(&mut self, kind: SessionKind, id: &str)           // 预填 
 
 > 借用注意：`open_session` 里查 `self.cfg` 得到 `&SerialSession`/`&SshSession` 后必须先 `.clone()` 再调 `&mut self` 的 open_*（避免同帧双借用）；`do_connect` 的 Serial 分支在 T3 同步改为：upsert 后 `if let Some(s) = self.cfg.serial_sessions.iter().find(|s| normalize_port_name(&s.serial.port) == normalize_port_name(&d.port)) { self.open_serial_session(&s.clone()); }`。
 
-- [ ] **Step 1: 写失败测试**（`app.rs` 内 `#[cfg(test)] mod tests`，用 `tests/fixtures/config.json` + `FontSet::load_system()` 构造 `ComtoolApp`，helper 与 `tests/config_ui.rs::app_from_fixture` 同款但进程内 tempdir）
+- [x] **Step 1: 写失败测试**（`app.rs` 内 `#[cfg(test)] mod tests`，用 `tests/fixtures/config.json` + `FontSet::load_system()` 构造 `ComtoolApp`，helper 与 `tests/config_ui.rs::app_from_fixture` 同款但进程内 tempdir）
 
 ```rust
 #[test] fn tab_states_maps_session_id()      // 手建 Tab 设 session_id=Some("com99")/status → tab_states 含对应项；None 的 tab 不出现
@@ -192,16 +192,16 @@ pub fn edit_session(&mut self, kind: SessionKind, id: &str)           // 预填 
 #[test] fn open_serial_session_sets_id_and_title() // 用 fixture 会话（port=/dev/ttyUSB0, name=RK3588）open → tab.session_id==Some("/dev/ttyusb0")（归一小写）、title=="/dev/ttyUSB0"（C# 串口 tab 标题 = port）
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 Run: `cargo test -p comtool-app tab_states` → Expected: FAIL（方法不存在）。
 
-- [ ] **Step 3: 实现**（tabs.rs 字段 + Tab::new；app.rs 四方法 + open_* 两处赋值；`do_open_ssh_conn` 标题改 `ssh_display_name`（alias||host，替换现有 "SSH user@host" 格式））。
+- [x] **Step 3: 实现**（tabs.rs 字段 + Tab::new；app.rs 四方法 + open_* 两处赋值；`do_open_ssh_conn` 标题改 `ssh_display_name`（alias||host，替换现有 "SSH user@host" 格式））。
 
-- [ ] **Step 4: 全量测试 + Windows 交叉 check**
+- [x] **Step 4: 全量测试 + Windows 交叉 check**
 Run: `cargo test --workspace && cargo check --target x86_64-pc-windows-msvc`
-Expected: 全绿。
+Expected: 全绿。〔实际：dev 机无 MSVC 工具链，本地 Windows 交叉 check 在 aws-lc-sys C 交叉编译处失败；Windows 编译门改用 T7 VM 构建〕
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 ```bash
 git add comtool-rs/crates/comtool-app
 git commit -m "feat(rust): M2-WP1 Tab.session_id 与 打开/移除会话↔tab 联动"
@@ -236,14 +236,14 @@ UI 布局（egui 0.37 API）：
 - tab 条（app.rs ui()）：删「＋ 新建」按钮与 `ui.separator()` 中相应部分（状态标签保留右对齐）；空 tab 中央提示文案 → `点击左侧栏 ＋ 新建会话（串口 / SSH）`。
 - 状态点颜色常量（sidebar.rs）：`IDLE #90A4AE / CONNECTING #1565C0 / OPEN #43A047`。
 
-- [ ] **Step 1: 编译级验证（UI 无 headless 测试，先定好状态字段与调用关系）**
+- [x] **Step 1: 编译级验证（UI 无 headless 测试，先定好状态字段与调用关系）**
   按 Interfaces 给 `ComtoolApp` 加字段 + `RemoveConfirm`；`draw_sidebar` 写完整实现；app.rs 删 tab 条「＋ 新建」并改文案。
   Run: `cargo check -p comtool-app` → Expected: 无错（`app.ports` 仍被对话框使用，勿删字段）。
 
-- [ ] **Step 2: 全量测试不回归**
+- [x] **Step 2: 全量测试不回归**
 Run: `cargo test --workspace` → Expected: 全绿。
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 ```bash
 git add comtool-rs/crates/comtool-app
 git commit -m "feat(rust): M2-WP1 侧栏 UI（User sessions 分组/状态点/右键菜单/移除确认/＋入口）"
