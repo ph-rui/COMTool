@@ -32,6 +32,9 @@ fn load_fixture_fields() {
     assert_eq!(cfg.ssh_sessions[0].port, 22);
     assert_eq!(cfg.ssh_sessions[0].user, "zlgmcu");
     assert!(cfg.ssh_sessions[0].monitor);
+    assert_eq!(cfg.servers.http.port, 80);
+    assert_eq!(cfg.servers.tftp.port, 69);
+    assert_eq!(cfg.servers.ftp.port, 21);
 }
 
 #[test]
@@ -39,7 +42,7 @@ fn unknown_top_level_fields_preserved() {
     let cfg = AppConfig::load(&fixture_path()).unwrap();
     for key in [
         "skipVersion", "pluginsInfo", "activeItem", "currItem", "serialSessionsMigrated",
-        "sshSessionsMigrated", "telnetSessions", "tcpSessions", "sessionSidebar", "servers",
+        "sshSessionsMigrated", "telnetSessions", "tcpSessions", "sessionSidebar",
         "macros", "networkScan", "portScan", "remoteMonitor", "window", "terminal", "items",
         "recentSessions",
     ] {

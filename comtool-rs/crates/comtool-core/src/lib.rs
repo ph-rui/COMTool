@@ -5,7 +5,10 @@ pub mod cred;
 pub mod error;
 pub mod session;
 
-pub use config::{AppConfig, SerialParams, SerialSession, SshSession};
+pub use config::{
+    AppConfig, FtpServerSettings, HttpServerSettings, SerialParams, SerialSession, ServerSettings,
+    SshSession, TftpServerSettings,
+};
 pub use session::{
     natural_cmp, normalize_port_name, normalize_ssh_port, remove_serial_session, remove_ssh_session,
     serial_connection_summary, serial_detail, serial_row_title, ssh_detail, ssh_display_name,

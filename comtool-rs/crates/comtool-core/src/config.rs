@@ -54,6 +54,21 @@ fn def_flowcontrol() -> String {
 fn def_ssh_port() -> u16 {
     22
 }
+fn def_http_port() -> u16 {
+    80
+}
+fn def_tftp_port() -> u16 {
+    69
+}
+fn def_ftp_port() -> u16 {
+    21
+}
+fn def_true() -> bool {
+    true
+}
+fn def_runtime_seconds() -> u32 {
+    3600
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SerialParams {
@@ -134,6 +149,125 @@ pub struct SshSession {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HttpServerSettings {
+    #[serde(default = "def_http_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub root_directory: String,
+    #[serde(default = "def_true")]
+    pub allow_directory_listing: bool,
+    #[serde(default = "def_true")]
+    pub enable_runtime_limit: bool,
+    #[serde(default = "def_runtime_seconds")]
+    pub runtime_seconds: u32,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+impl Default for HttpServerSettings {
+    fn default() -> Self {
+        Self {
+            port: def_http_port(),
+            root_directory: String::new(),
+            allow_directory_listing: true,
+            enable_runtime_limit: true,
+            runtime_seconds: def_runtime_seconds(),
+            extra: HashMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TftpServerSettings {
+    #[serde(default = "def_tftp_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub root_directory: String,
+    #[serde(default = "def_true")]
+    pub show_download_info: bool,
+    #[serde(default = "def_true")]
+    pub show_upload_info: bool,
+    #[serde(default = "def_true")]
+    pub enable_runtime_limit: bool,
+    #[serde(default = "def_runtime_seconds")]
+    pub runtime_seconds: u32,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+impl Default for TftpServerSettings {
+    fn default() -> Self {
+        Self {
+            port: def_tftp_port(),
+            root_directory: String::new(),
+            show_download_info: true,
+            show_upload_info: true,
+            enable_runtime_limit: true,
+            runtime_seconds: def_runtime_seconds(),
+            extra: HashMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FtpServerSettings {
+    #[serde(default = "def_ftp_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub root_directory: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default = "def_true")]
+    pub allow_anonymous: bool,
+    #[serde(default)]
+    pub use_utf8: bool,
+    #[serde(default = "def_true")]
+    pub prompt_on_connect: bool,
+    #[serde(default = "def_true")]
+    pub enable_runtime_limit: bool,
+    #[serde(default = "def_runtime_seconds")]
+    pub runtime_seconds: u32,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+impl Default for FtpServerSettings {
+    fn default() -> Self {
+        Self {
+            port: def_ftp_port(),
+            root_directory: String::new(),
+            username: String::new(),
+            password: String::new(),
+            allow_anonymous: true,
+            use_utf8: false,
+            prompt_on_connect: true,
+            enable_runtime_limit: true,
+            runtime_seconds: def_runtime_seconds(),
+            extra: HashMap::new(),
+        }
+    }
+}
+
+/// `servers` 配置段：已知三类显式建模，其余服务器段（ssh/telnet/nfs/vnc/cron/iperf）
+/// 与未来新增段经 `extra` 原样保留。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ServerSettings {
+    #[serde(default)]
+    pub http: HttpServerSettings,
+    #[serde(default)]
+    pub tftp: TftpServerSettings,
+    #[serde(default)]
+    pub ftp: FtpServerSettings,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(rename = "version", default = "def_version")]
     pub version: u32,
@@ -149,6 +283,8 @@ pub struct AppConfig {
     pub serial_sessions: Vec<SerialSession>,
     #[serde(rename = "sshSessions", default)]
     pub ssh_sessions: Vec<SshSession>,
+    #[serde(default)]
+    pub servers: ServerSettings,
     /// 其余未知顶层字段原样保留（C# JsonExtensionData 对等语义）。
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
@@ -164,6 +300,7 @@ impl Default for AppConfig {
             conn_id: def_conn_id(),
             serial_sessions: Vec::new(),
             ssh_sessions: Vec::new(),
+            servers: ServerSettings::default(),
             extra: HashMap::new(),
         }
     }
