@@ -892,6 +892,7 @@ name = "comtool-conn"
 version = "0.1.0"
 dependencies = [
  "comtool-core",
+ "libc",
  "russh",
  "serialport",
  "thiserror 2.0.21",
@@ -902,6 +903,7 @@ dependencies = [
 name = "comtool-core"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

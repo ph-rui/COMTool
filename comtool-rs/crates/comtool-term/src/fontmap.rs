@@ -97,19 +97,19 @@ impl FontSet {
         db.load_system_fonts();
 
         let pick = |priorities: &[&str]| -> Option<(fontdb::FaceInfo, String)> {
-            db.faces().find(|info| {
-                priorities.iter().any(|want| {
+            for want in priorities {
+                if let Some(info) = db.faces().find(|info| {
                     info.families.iter().any(|(fam, _)| fam.eq_ignore_ascii_case(want))
-                })
-            })
-            .map(|info| {
-                let name = info
-                    .families
-                    .first()
-                    .map(|(f, _)| f.clone())
-                    .unwrap_or_else(|| priorities[0].to_string());
-                (info.clone(), name)
-            })
+                }) {
+                    let name = info
+                        .families
+                        .first()
+                        .map(|(f, _)| f.clone())
+                        .unwrap_or_else(|| want.to_string());
+                    return Some((info.clone(), name));
+                }
+            }
+            None
         };
 
         let mut set = Self::new_empty();
