@@ -293,7 +293,7 @@ pub fn validate_ssh(host: &str, _port: &str, user: &str) -> Option<String> // ho
   - Ssh：`port = dialog.ssh_port.parse().unwrap_or(22)`；`enc = if remember && 密码非空 { encrypt_password(密码).ok() } else { 已有会话的旧 enc（新建为 ""） }` → `add_ssh_session(host, port, user, &alias, &keyfile, remember, 密码)`；连接：`remember=false && 密码非空` → 取 cfg 会话克隆、`store_session_password(&mut 克隆, 密码)`（仅内存）→ `do_open_ssh_conn(&克隆)`；否则 `do_open_ssh_conn(&cfg 会话)`。
 - `edit_session`（T3 占位落地）：serial → 预填全部 9 字段（port/baud/bytesize/parity/stopbits/flowcontrol/rts/dtr + mode）；ssh → 预填 host/port/user/alias/keyfile + `remember_password=true` + `password = resolve_session_password(s).ok().unwrap_or_default()`。
 
-- [ ] **Step 1: 写失败测试**（app.rs `mod tests` 续）
+- [x] **Step 1: 写失败测试**（app.rs `mod tests` 续）
 
 ```rust
 #[test] fn validate_serial_errors()     // 空 port / baud=0 各返回对应 C# 原文；正常 → None
@@ -304,15 +304,15 @@ pub fn validate_ssh(host: &str, _port: &str, user: &str) -> Option<String> // ho
 ```
 实现：`fn next_passwd_enc(existing: &str, remember: bool, password: &str) -> String`（app.rs 私有关联函数，T2 随 `add_ssh_session` 薄封装引入）：`remember && !password.trim().is_empty()` → 经**临时 `SshSession` 调 `comtool_core::store_session_password`** 得新值（平台语义与 T8 一致：Windows DPAPI / 非 Windows 明文），失败沿用 existing；否则原样返回 existing。`do_connect` SSH 分支：从 cfg 取该 key 现有 `passwd_enc`（新建会话为 ""）→ `next_passwd_enc` → 传入 `add_ssh_session`；`remember=false 且密码非空` 时连接用内存克隆（`store_session_password` 仅内存、不 save_config）。
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 Run: `cargo test -p comtool-app validate_` → Expected: FAIL（函数不存在）。
 
-- [ ] **Step 3: 实现** `NewTabDialog` 扩字段（`Default` 同步：bytesize=8、parity="None"、stopbits="1"、flowcontrol="None"、remember=true）+ 2 校验函数 + `next_passwd_enc` + 对话框 UI + `do_connect` 重写 + `edit_session` 落地。
+- [x] **Step 3: 实现** `NewTabDialog` 扩字段（`Default` 同步：bytesize=8、parity="None"、stopbits="1"、flowcontrol="None"、remember=true）+ 2 校验函数 + `next_passwd_enc` + 对话框 UI + `do_connect` 重写 + `edit_session` 落地。
 
-- [ ] **Step 4: 全量测试 + Windows 交叉 check**
+- [x] **Step 4: 全量测试 + Windows 交叉 check**
 Run: `cargo test --workspace && cargo check --target x86_64-pc-windows-msvc` → Expected: 全绿。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 ```bash
 git add comtool-rs/crates/comtool-app
 git commit -m "feat(rust): M2-WP1 新建会话对话框完整表单（Serial 9 项 / SSH 7 项）+ 校验 + remember 语义"
@@ -322,11 +322,12 @@ git commit -m "feat(rust): M2-WP1 新建会话对话框完整表单（Serial 9 �
 
 ### Task 6: 回归 + 交叉编译 + 收尾提交
 
-- [ ] **Step 1: 全量测试**
+- [x] **Step 1: 全量测试**
 Run: `cargo test --workspace` → Expected: 全绿（遗留 M1 warning 允许存在，不新增）。
-- [ ] **Step 2: Windows 交叉 check**
+- [x] **Step 2: Windows 交叉 check**
 Run: `cargo check --target x86_64-pc-windows-msvc` → Expected: 无错（cfg(windows) 路径编译验证）。
-- [ ] **Step 3: 工作区干净确认**
+〔实际：rustc 更新使 Windows 目标缓存失效后，aws-lc-sys 需本地重编 C 依赖而 dev 机无 MSVC 工具链，全图交叉 check 不可行。拆分执行：`cargo check -p comtool-core -p comtool-term --target x86_64-pc-windows-msvc` 通过（DPAPI cfg(windows) 路径验证）；comtool-app 无 cfg(windows) 代码（grep 验证），其 Windows 编译门 = T7 VM 构建。〕
+- [x] **Step 3: 工作区干净确认**
 Run: `git status --short` → Expected: 空（各 Task 已提交）。
 
 ---
