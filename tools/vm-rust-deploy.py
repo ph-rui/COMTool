@@ -61,8 +61,9 @@ def main():
         for raw in stderr:
             err.append(raw.decode("gbk", "replace").rstrip())
         rc = chan.recv_exit_status()
-        if rc != 0 and err:
-            log("STDERR: " + " | ".join(err)[:800])
+        # 始终打印 stderr（PS -File 出错时退出码可能仍为 0，不能只看 rc）
+        if err:
+            log("STDERR: " + " | ".join(err)[:1500])
         return rc, "\n".join(out), "\n".join(err)
 
     def run_ps1(name, t=1800, keep=None, args=()):
@@ -153,8 +154,9 @@ def main():
         tag = ""
         if "-Tag" in args:
             tag = args[args.index("-Tag") + 1]
-        # capture-app2.ps1 只把输出写进 vm-app2-<tag>.log，stdout 通常为空
-        logname = "vm-app2-%s.log" % tag
+        prefix = "vm-app2-" + (tag + "-" if tag else "")
+        # capture-app2.ps1 只把输出写进 <prefix>log，stdout 通常为空
+        logname = prefix + "log"
         local_log = ""
         try:
             sftp.get("D:\\Users\\zhangrui\\" + logname, os.path.join(ART, logname))
@@ -168,19 +170,13 @@ def main():
             log("CAPTURE FAILED rc=%d" % rc)
             sys.exit(1)
         for state in ("initial", "resized", "maximized"):
-            remote = "D:\\Users\\zhangrui\\vm-app2-%s%s.png" % (tag, state)
-            local = os.path.join(ART, "vm-app2-%s%s.png" % (tag, state))
+            remote = "D:\\Users\\zhangrui\\" + prefix + state + ".png"
+            local = os.path.join(ART, prefix + state + ".png")
             try:
                 sftp.get(remote, local)
                 log("fetched %s" % os.path.basename(local))
             except Exception as e:
                 log("fetch %s failed: %s" % (remote, e))
-        try:
-            sftp.get("D:\\Users\\zhangrui\\vm-app2-%s.log" % tag,
-                     os.path.join(ART, "vm-app2-%s.log" % tag))
-            log("fetched vm-app2-%s.log" % tag)
-        except Exception:
-            pass
         log("capture OK")
 
     def fetch_logs():
