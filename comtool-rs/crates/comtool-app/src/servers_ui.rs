@@ -368,6 +368,11 @@ impl ServerManager {
         self.row_mut(kind).lines.clear();
     }
 
+    /// UI 侧提示行（带时间戳），例如配置保存失败。
+    pub fn log_notice(&mut self, kind: ServerKind, message: &str) {
+        self.row_mut(kind).push_message(message);
+    }
+
     pub fn any_running(&self) -> bool {
         self.rows.iter().any(|row| row.running)
     }

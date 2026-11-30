@@ -16,5 +16,9 @@ image = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# Windows 文件夹选择（M2-WP2：TFTP/FTP/HTTP 根目录「浏览…」）；MIT。
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.18", default-features = false }
+
 [dev-dependencies]
 serde_json = { workspace = true }

@@ -138,91 +138,149 @@ fn state_color(state: ConnState) -> egui::Color32 {
     }
 }
 
+/// 侧栏最左 40 px 轨道：会话列表 / 工具页。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SidebarTab {
+    #[default]
+    Sessions,
+    Tools,
+}
+
 pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     let tab_states = app.tab_states();
     let sections = build_sections(&app.cfg, &app.ports, &tab_states);
     egui::Panel::left("comtool_sidebar")
-        .default_size(220.0)
+        .default_size(260.0)
         .show(ui, |ui| {
-            // 头部：标题 + ＋ 新建（C# 侧栏头部 + flyout；Telnet/TCP/Local 条目随 WP3 补）
-            ui.horizontal(|ui| {
-                ui.heading("User sessions");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.menu_button("＋", |ui| {
-                        if ui.button("串口会话").clicked() {
-                            app.dialog = NewTabDialog::default();
-                            app.dialog.mode = DialogMode::Serial;
-                            app.dialog_open = true;
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(36.0, ui.available_height()),
+                    egui::Layout::top_down(egui::Align::Center),
+                    |ui| {
+                        if ui
+                            .add_sized(
+                                [32.0, 28.0],
+                                egui::Button::new("☰")
+                                    .selected(app.sidebar_tab == SidebarTab::Sessions),
+                            )
+                            .on_hover_text("会话（保存的会话列表）")
+                            .clicked()
+                        {
+                            app.sidebar_tab = SidebarTab::Sessions;
                         }
-                        if ui.button("SSH 会话").clicked() {
-                            app.dialog = NewTabDialog::default();
-                            app.dialog.mode = DialogMode::Ssh;
-                            app.dialog_open = true;
+                        if ui
+                            .add_sized(
+                                [32.0, 28.0],
+                                egui::Button::new("⚙")
+                                    .selected(app.sidebar_tab == SidebarTab::Tools),
+                            )
+                            .on_hover_text("工具（网络服务器/扫描仪）")
+                            .clicked()
+                        {
+                            app.sidebar_tab = SidebarTab::Tools;
                         }
-                    });
+                    },
+                );
+                ui.separator();
+                ui.vertical(|ui| match app.sidebar_tab {
+                    SidebarTab::Sessions => draw_sessions(app, ui, &sections),
+                    SidebarTab::Tools => draw_tools(app, ui),
                 });
             });
-            ui.separator();
-            for sec in &sections {
-                ui.strong(&sec.title);
-                for row in &sec.rows {
-                    let (kind, id, title, sub, state) = (
-                        row.kind,
-                        row.id.clone(),
-                        row.title.clone(),
-                        row.sub.clone(),
-                        row.state,
-                    );
-                    let detail = title.clone();
-                    let row_resp = ui.horizontal(|ui| {
-                        let (dot, _) =
-                            ui.allocate_exact_size(egui::vec2(10.0, 16.0), egui::Sense::hover());
-                        ui.painter().circle_filled(dot.center(), 3.5, state_color(state));
-                        ui.add_space(4.0);
-                        ui.vertical(|ui| {
-                            ui.label(&title);
-                            if let Some(sub) = &sub {
-                                ui.label(egui::RichText::new(sub).small().weak());
-                            }
-                        });
-                    })
-                    .response;
-                    // 行整体可点（打开会话）；右键弹 打开/编辑/移除 菜单。
-                    // 注意：container_context_menu 在 egui 0.37 该路径不弹（实测），
-                    // 用 Response::interact + context_menu。
-                    let row_resp = row_resp.interact(egui::Sense::click());
-                    if row_resp.clicked() {
-                        app.open_session(kind, &id);
-                    }
-                    row_resp.context_menu(|ui| {
-                        if ui.button("打开").clicked() {
-                            app.open_session(kind, &id);
-                            ui.close();
-                        }
-                        if ui.button("编辑会话").clicked() {
-                            app.edit_session(kind, &id);
-                            ui.close();
-                        }
-                        if ui.button("移除会话").clicked() {
-                            let question = match kind {
-                                SessionKind::Serial => "Remove this serial session?",
-                                SessionKind::Ssh => "Remove this SSH session?",
-                            };
-                            app.remove_confirm = Some(RemoveConfirm {
-                                kind,
-                                id: id.clone(),
-                                question: question.into(),
-                                detail,
-                            });
-                            ui.close();
-                        }
-                    });
-                }
-                ui.add_space(6.0);
-            }
         });
 }
 
+fn draw_sessions(app: &mut ComtoolApp, ui: &mut egui::Ui, sections: &[SidebarSection]) {
+    // 头部：标题 + ＋ 新建（C# 侧栏头部 + flyout；Telnet/TCP/Local 条目随 WP3 补）
+    ui.horizontal(|ui| {
+        ui.heading("User sessions");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.menu_button("＋", |ui| {
+                if ui.button("串口会话").clicked() {
+                    app.dialog = NewTabDialog::default();
+                    app.dialog.mode = DialogMode::Serial;
+                    app.dialog_open = true;
+                }
+                if ui.button("SSH 会话").clicked() {
+                    app.dialog = NewTabDialog::default();
+                    app.dialog.mode = DialogMode::Ssh;
+                    app.dialog_open = true;
+                }
+            });
+        });
+    });
+    ui.separator();
+    for sec in sections {
+        ui.strong(&sec.title);
+        for row in &sec.rows {
+            let (kind, id, title, sub, state) = (
+                row.kind,
+                row.id.clone(),
+                row.title.clone(),
+                row.sub.clone(),
+                row.state,
+            );
+            let detail = title.clone();
+            let row_resp = ui
+                .horizontal(|ui| {
+                    let (dot, _) =
+                        ui.allocate_exact_size(egui::vec2(10.0, 16.0), egui::Sense::hover());
+                    ui.painter()
+                        .circle_filled(dot.center(), 3.5, state_color(state));
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.label(&title);
+                        if let Some(sub) = &sub {
+                            ui.label(egui::RichText::new(sub).small().weak());
+                        }
+                    });
+                })
+                .response;
+            // 行整体可点（打开会话）；右键弹 打开/编辑/移除 菜单。
+            // 注意：container_context_menu 在 egui 0.37 该路径不弹（实测），
+            // 用 Response::interact + context_menu。
+            let row_resp = row_resp.interact(egui::Sense::click());
+            if row_resp.clicked() {
+                app.open_session(kind, &id);
+            }
+            row_resp.context_menu(|ui| {
+                if ui.button("打开").clicked() {
+                    app.open_session(kind, &id);
+                    ui.close();
+                }
+                if ui.button("编辑会话").clicked() {
+                    app.edit_session(kind, &id);
+                    ui.close();
+                }
+                if ui.button("移除会话").clicked() {
+                    let question = match kind {
+                        SessionKind::Serial => "Remove this serial session?",
+                        SessionKind::Ssh => "Remove this SSH session?",
+                    };
+                    app.remove_confirm = Some(RemoveConfirm {
+                        kind,
+                        id: id.clone(),
+                        question: question.into(),
+                        detail,
+                    });
+                    ui.close();
+                }
+            });
+        }
+        ui.add_space(6.0);
+    }
+}
+
+fn draw_tools(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+    ui.heading("工具");
+    ui.separator();
+    if ui
+        .add_sized([140.0, 26.0], egui::Button::new("网络服务器"))
+        .clicked()
+    {
+        app.servers_open = true;
+    }
+}
 
 #[cfg(test)]
 mod tests {

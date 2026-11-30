@@ -15,7 +15,8 @@ use comtool_core::{
 };
 use comtool_term::FontSet;
 
-use crate::sidebar::{ConnState, SessionKind};
+use crate::servers_ui::{ServerKind, ServerManager};
+use crate::sidebar::{ConnState, SessionKind, SidebarTab};
 use crate::tabs::Tab;
 
 const SCROLLBACK: u32 = 10000;
@@ -136,6 +137,18 @@ pub struct ComtoolApp {
     pub remove_confirm: Option<RemoveConfirm>,
     /// 调试钩子已处理标记（COMTOOL_RS_DEMO_DIALOG，仅首帧生效，T7 截图验收用）
     demo_dialog_done: bool,
+    /// 服务器管理窗口是否打开（关闭窗口不停止服务器）。
+    pub servers_open: bool,
+    /// 当前选中的服务器行；None = 欢迎页。
+    pub servers_selected: Option<ServerKind>,
+    /// 9 行服务器宿主状态机（TFTP/FTP/HTTP 真实，其余 M3）。
+    pub servers: ServerManager,
+    /// 调试钩子：窗口打开后待启动的服务器（COMTOOL_RS_DEMO_SERVERS_START）。
+    pub servers_demo_start: Vec<ServerKind>,
+    /// FTP 面板已用系统用户名填充过一次（C# 构造 VM 时同语义）。
+    pub(crate) ftp_username_prefilled: bool,
+    /// 侧栏轨道页：会话 / 工具（M2-WP2）。
+    pub sidebar_tab: SidebarTab,
 }
 
 impl ComtoolApp {
@@ -153,6 +166,12 @@ impl ComtoolApp {
             ssh_prompt: None,
             remove_confirm: None,
             demo_dialog_done: false,
+            servers_open: false,
+            servers_selected: None,
+            servers: ServerManager::new(),
+            servers_demo_start: Vec::new(),
+            ftp_username_prefilled: false,
+            sidebar_tab: SidebarTab::default(),
         };
         app.new_tab_plain("终端 1");
         app
@@ -206,6 +225,15 @@ impl ComtoolApp {
     pub fn save_config(&self) {
         if let Err(e) = self.cfg.save(&self.cfg_path) {
             eprintln!("config save failed: {e}");
+        }
+    }
+
+    /// 服务器设置写盘；失败写一行日志，不 panic。
+    pub fn save_servers_config(&mut self) {
+        if let Err(e) = self.cfg.save(&self.cfg_path) {
+            let message = format!("保存配置失败：{e}");
+            let kind = self.servers_selected.unwrap_or(ServerKind::Http);
+            self.servers.log_notice(kind, &message);
         }
     }
 
@@ -599,6 +627,9 @@ impl ComtoolApp {
 
     fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        // 服务器日志入行与运行时限（窗口关闭时也要计时/停止）。
+        self.servers.pump_logs();
+        self.servers.tick(std::time::Instant::now());
         let dirty = self.pump_all();
         if dirty {
             ctx.request_repaint();
@@ -618,6 +649,26 @@ impl ComtoolApp {
             }
             // COMTOOL_RS_DEMO_REMOVE=<会话 id>：首帧打开对应移除确认窗（T7 截图用；
             // 无人点击 Remove，进程由脚本终止，不落盘）。
+            // COMTOOL_RS_DEMO_SERVERS=1|tftp|ftp|http|…：首帧打开服务器窗口
+            // （值为类型名时同时选中该行）；截图验收用。
+            if let Ok(value) = std::env::var("COMTOOL_RS_DEMO_SERVERS") {
+                if !value.trim().is_empty() {
+                    self.servers_open = true;
+                    if let Some(kind) = parse_demo_server_kind(&value) {
+                        self.servers_selected = Some(kind);
+                    }
+                }
+            }
+            // COMTOOL_RS_DEMO_SERVERS_START=tftp,http：窗口打开后启动这些服务器。
+            if let Ok(value) = std::env::var("COMTOOL_RS_DEMO_SERVERS_START") {
+                self.servers_demo_start = value
+                    .split(',')
+                    .filter_map(parse_demo_server_kind)
+                    .collect();
+                if !self.servers_demo_start.is_empty() {
+                    self.servers_open = true;
+                }
+            }
             if let Ok(id) = std::env::var("COMTOOL_RS_DEMO_REMOVE") {
                 let sections =
                     crate::sidebar::build_sections(&self.cfg, &self.ports, &self.tab_states());
@@ -696,9 +747,15 @@ impl ComtoolApp {
             });
         }
 
+        // ── 服务器管理窗口（独立顶层 viewport；关闭不停止服务）──
+        crate::servers_view::draw_servers_window(self, &ctx);
+
         // 有活动连接时保持低频重绘（光标/状态栏刷新）
         if self.tabs.iter().any(|t| matches!(t.status, ConnStatus::Open)) {
             ctx.request_repaint_after_secs(0.1);
+        }
+        if self.servers.any_running() {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
 
         // ── 新建/编辑会话对话框（M2-WP1 T5：字段与 C# ConnectionSettingsWindow 对齐）──
@@ -937,6 +994,22 @@ impl ComtoolApp {
                 self.remove_confirm = None;
             }
         }
+    }
+}
+
+/// 调试钩子里的服务器类型名（大小写不敏感）。
+fn parse_demo_server_kind(value: &str) -> Option<ServerKind> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "tftp" => Some(ServerKind::Tftp),
+        "ftp" => Some(ServerKind::Ftp),
+        "http" => Some(ServerKind::Http),
+        "ssh" => Some(ServerKind::Ssh),
+        "telnet" => Some(ServerKind::Telnet),
+        "nfs" => Some(ServerKind::Nfs),
+        "vnc" => Some(ServerKind::Vnc),
+        "cron" => Some(ServerKind::Cron),
+        "iperf" => Some(ServerKind::Iperf),
+        _ => None,
     }
 }
 

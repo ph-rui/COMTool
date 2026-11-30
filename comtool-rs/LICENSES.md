@@ -19,6 +19,7 @@ MIT / Apache-2.0 / BSD 系依赖；GPL/AGPL/双许可受限 crate 一律禁止�
 | tokio | 1.54.1 | MIT | 异步运行时 | T5/T7 |
 | serde / serde_json | 1.x | MIT OR Apache-2.0 | 配置序列化 | T2 |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 | 错误类型 | T2 |
+| rfd | 0.18.x | MIT | Windows 文件夹选择（运行在 M2-WP2） | M2-WP2 |
 
 注：
 - MPL-2.0（serialport/russh）为文件级 copyleft，与 LGPL-3.0 链接兼容（各文件
