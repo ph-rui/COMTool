@@ -211,6 +211,10 @@ impl FontSet {
         self.entries.iter().find(|e| e.key.id == id).map(|e| &e.key)
     }
 
+    pub fn all_keys(&self) -> Vec<&FontKey> {
+        self.entries.iter().map(|e| &e.key).collect()
+    }
+
     pub fn face(&self, key: &FontKey) -> &ttf_parser::Face<'static> {
         &self
             .entries

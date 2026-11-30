@@ -1,62 +1,67 @@
-//! 标签页状态管理（纯逻辑，无 UI 依赖，可 headless 单测）。
+//! 标签页状态（纯逻辑，无 UI 依赖，可 headless 单测）。
 //!
-//! 每个 Tab 持有独立的 Term / CjkOffset / 连接，切 tab 不丢任何状态
-//! （对齐 C# 版：切 tab 只换显示，不销毁 TerminalView 状态）。
+//! 每个 Tab 持有独立的 Term / CjkOffset / 连接，切 tab 只换 active 下标，
+//! 不销毁任何内容（对齐 C# 版：切 tab 不丢终端状态）。
+//!
+//! 与 plan 接口的偏差：`fonts: FontSet` 从 Tab 上移到 ComtoolApp 共享
+//! （FontSet 加载的字体字节按 'static 泄漏，每 tab 一份会重复泄漏 17MB CJK 字体）。
 
 use comtool_conn::{Conn, ConnStatus};
-use comtool_term::{CjkOffset, Term};
+use comtool_term::{CjkOffset, Key, Modifiers, Term, key_to_bytes};
 
-/// 新建一个空白标签页（未连接）。
-pub struct TabBuilder {
-    id: u64,
-    title: String,
-    cols: u16,
-    rows: u16,
-    scrollback: u32,
+/// 拖拽选区（可见区格子坐标，含两端）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Selection {
+    pub anchor: (u16, u16), // (col, row)
+    pub end: (u16, u16),
 }
 
-impl TabBuilder {
-    pub fn new(id: u64, title: &str, cols: u16, rows: u16, scrollback: u32) -> Self {
-        TabBuilder {
-            id,
-            title: title.to_string(),
-            cols,
-            rows,
-            scrollback,
-        }
+impl Selection {
+    /// 归一化：返回 (min_row..=max_row, 每行 col 区间已按 min/max 处理) 的边界行
+    pub fn rows(&self) -> (u16, u16) {
+        let (a, b) = (self.anchor.1, self.end.1);
+        (a.min(b), a.max(b))
     }
 
-    pub fn build(self) -> Tab {
-        Tab {
-            id: self.id,
-            title: self.title,
-            term: Term::new(self.cols, self.rows, self.scrollback),
-            off: CjkOffset::new(),
-            scroll: 0,
-            conn: None,
-            status: ConnStatus::Closed(String::new()),
+    pub fn cols(&self, row: u16) -> Option<(u16, u16)> {
+        let (r0, r1) = self.rows();
+        if row < r0 || row > r1 {
+            return None;
         }
+        let (a, b) = (self.anchor.0, self.end.0);
+        Some((a.min(b), a.max(b)))
     }
 }
 
-/// 单个终端标签页的全部可变状态。
 pub struct Tab {
     pub id: u64,
     pub title: String,
-    /// 终端仿真核心（含 grid + 光标 + 历史）。
+    /// 终端仿真核心（grid + 光标 + 历史）。
     pub term: Term,
-    /// CJK ink 居中偏移缓存（按字体+字符）。
+    /// CJK ink 居中偏移缓存。
     pub off: CjkOffset,
-    /// 用户回滚量（行），0 = 跟随底部。
-    pub scroll: i32,
+    /// 选区（None = 无）。
+    pub sel: Option<Selection>,
     /// 活动连接（串口或 SSH）；None = 未连接。
     pub conn: Option<Box<dyn Conn>>,
-    /// 最近一次同步的连接状态（UI 状态栏显示用）。
+    /// 最近一次同步的连接状态。
     pub status: ConnStatus,
 }
 
 impl Tab {
-    /// 消费连接接收队列到终端（非阻塞，一次 drain）。返回本次写入字节数。
+    pub fn new(id: u64, title: &str, cols: u16, rows: u16, scrollback: u32) -> Self {
+        Tab {
+            id,
+            title: title.to_string(),
+            term: Term::new(cols, rows, scrollback),
+            off: CjkOffset::new(),
+            sel: None,
+            conn: None,
+            status: ConnStatus::Closed(String::new()),
+        }
+    }
+
+    /// 消费连接接收队列到终端（非阻塞 drain）。返回本次写入字节数。
     pub fn pump_rx(&mut self) -> usize {
         let mut n = 0usize;
         if let Some(conn) = self.conn.as_ref() {
@@ -69,21 +74,77 @@ impl Tab {
         n
     }
 
-    /// 按键转 xterm 字节写入连接；无连接时只更新本地回显（回环调试）。
-    pub fn send_key(&mut self, bytes: &[u8]) -> usize {
+    /// 同步连接状态（UI 每帧调用，状态变化时返回 true）。
+    pub fn sync_status(&mut self) -> bool {
+        if let Some(conn) = self.conn.as_ref() {
+            let s = conn.status();
+            let changed = self.status != s;
+            self.status = s;
+            return changed;
+        }
+        false
+    }
+
+    /// 选区文本（行首尾空白不去除，保留列对齐）。
+    pub fn selection_text(&self) -> Option<String> {
+        let sel = self.sel?;
+        let lines = self.term.visible_text();
+        let (r0, r1) = sel.rows();
+        let mut out = String::new();
+        for (i, line) in lines.iter().enumerate() {
+            let r = i as u16;
+            if r < r0 || r > r1 {
+                continue;
+            }
+            if let Some((c0, c1)) = sel.cols(r) {
+                // 宽字符感知：按可见宽度截取（c1 含）
+                let chars: Vec<char> = line.chars().collect();
+                let mut w = 0usize;
+                let mut start = None;
+                let mut end = None;
+                for (j, ch) in chars.iter().enumerate() {
+                    let cw = if ch.is_ascii() { 1 } else { 2 };
+                    if start.is_none() && w + cw > c0 as usize {
+                        start = Some(j);
+                    }
+                    if w > c1 as usize {
+                        end = Some(j);
+                        break;
+                    }
+                    w += cw;
+                }
+                if let (Some(s), Some(e)) = (start, end) {
+                    let seg: String = chars[s..e.min(chars.len())].iter().collect();
+                    out.push_str(&seg);
+                } else if let Some(s) = start {
+                    out.push_str(&chars[s..].iter().collect::<String>());
+                }
+            }
+            out.push('\n');
+        }
+        out.pop();
+        Some(out)
+    }
+
+    /// egui 按键 → xterm 字节并发送（无连接时本地回显）。
+    pub fn send_key(&mut self, key: Key, mods: Modifiers) {
+        let bytes = key_to_bytes(key, mods);
+        if !bytes.is_empty() {
+            if let Some(conn) = self.conn.as_ref() {
+                conn.tx(&bytes);
+            } else {
+                self.term.write(&bytes);
+            }
+        }
+    }
+
+    /// 任意文本（可打印输入/粘贴）→ 字节。
+    pub fn send_text(&mut self, s: &str) {
+        let bytes = s.as_bytes();
         if let Some(conn) = self.conn.as_ref() {
             conn.tx(bytes);
         } else {
-            // 未连接：本地回显，便于冒烟测试验证键映射
             self.term.write(bytes);
-        }
-        bytes.len()
-    }
-
-    /// 同步连接状态（UI 每帧或事件驱动调用）。
-    pub fn sync_status(&mut self) {
-        if let Some(conn) = self.conn.as_ref() {
-            self.status = conn.status();
         }
     }
 }
@@ -91,51 +152,82 @@ impl Tab {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use comtool_core::AppConfig;
+    use comtool_conn::ConnStatus;
+    use std::sync::mpsc;
+
+    /// 内存连接 mock：rx 侧挂到 Tab，测试端持 tx 直接向队列注入数据，
+    /// 验证 pump_rx 的 wiring（tx → mpsc → term）。
+    struct LoopConn {
+        rx: mpsc::Receiver<Vec<u8>>,
+    }
+
+    impl Conn for LoopConn {
+        fn kind(&self) -> &'static str {
+            "loop"
+        }
+        fn rx(&self) -> &mpsc::Receiver<Vec<u8>> {
+            &self.rx
+        }
+        fn tx(&self, _bytes: &[u8]) {}
+        fn status(&self) -> ConnStatus {
+            ConnStatus::Open
+        }
+        fn close(&mut self) {}
+    }
+
+    fn make_loop() -> (LoopConn, mpsc::Sender<Vec<u8>>) {
+        let (tx, rx) = mpsc::channel();
+        (LoopConn { rx }, tx)
+    }
 
     #[test]
     fn tab_switch_preserves_state() {
         let mut tabs: Vec<Tab> = vec![
-            TabBuilder::new(1, "com1", 80, 24, 1000).build(),
-            TabBuilder::new(2, "com2", 80, 24, 1000).build(),
+            Tab::new(1, "com1", 80, 24, 1000),
+            Tab::new(2, "com2", 80, 24, 1000),
         ];
         tabs[0].term.write(b"hello tab0\r\n");
         tabs[1].term.write(b"world tab1\r\n");
 
-        // 切到 tab1 再切回 tab0：内容必须保留
-        let active: usize = 1;
-        let _ = &mut tabs[active];
-        let active: usize = 0;
-        let visible = tabs[active].term.visible_text();
-        assert!(
-            visible.iter().any(|l| l.contains("hello tab0")),
-            "tab0 内容丢失: {visible:?}"
-        );
-        assert!(
-            tabs[1].term.visible_text().iter().any(|l| l.contains("world tab1")),
-            "tab1 内容丢失"
-        );
+        // 切到 tab1 再切回 tab0：两个 tab 内容都必须保留
+        let visible = tabs[0].term.visible_text();
+        assert!(visible.iter().any(|l| l.contains("hello tab0")), "tab0 内容丢失: {visible:?}");
+        assert!(tabs[1]
+            .term
+            .visible_text()
+            .iter()
+            .any(|l| l.contains("world tab1")), "tab1 内容丢失");
     }
 
     #[test]
-    fn pump_rx_without_conn_is_noop() {
-        let mut tab = TabBuilder::new(1, "t", 10, 4, 100).build();
-        assert_eq!(tab.pump_rx(), 0);
-        assert!(tab.term.visible_text().iter().all(|l| l.is_empty()));
+    fn pump_rx_drains_into_term() {
+        let mut tab = Tab::new(1, "t", 20, 4, 100);
+        let (conn, tx) = make_loop();
+        tab.conn = Some(Box::new(conn));
+        tx.send(b"ping".to_vec()).unwrap();
+        tx.send(b" pong".to_vec()).unwrap();
+        assert_eq!(tab.pump_rx(), 9, "一次 drain 全部队列");
+        assert!(tab.term.visible_text().iter().any(|l| l.contains("ping pong")));
+        assert_eq!(tab.pump_rx(), 0, "drain 后队列为空");
+        tab.sync_status();
+        assert_eq!(tab.status, ConnStatus::Open);
     }
 
     #[test]
-    fn send_key_without_conn_echoes_locally() {
-        let mut tab = TabBuilder::new(1, "t", 20, 4, 100).build();
-        let bytes = comtool_term::key_to_bytes(comtool_term::Key::Char('a'), Default::default());
-        tab.send_key(&bytes);
-        assert!(tab.term.visible_text().iter().any(|l| l.contains('a')));
+    fn selection_text_cjk_aware() {
+        let mut tab = Tab::new(1, "t", 20, 4, 100);
+        tab.term.write(b"\xe4\xbd\xa0\xe5\xa5\xbdab\r\n"); // 你好ab
+        // 列宽：你=0-1，好=2-3，a=4，b=5；选区 行0 列2..=4 → 「好a」
+        tab.sel = Some(Selection { anchor: (2, 0), end: (4, 0) });
+        let s = tab.selection_text().unwrap();
+        assert_eq!(s, "好a", "选区按可见宽度截取: {s:?}");
     }
 
     #[test]
-    fn default_config_loads_empty_ok() {
-        let cfg = AppConfig::default();
-        assert!(cfg.serial_sessions.is_empty());
-        assert!(cfg.ssh_sessions.is_empty());
+    fn send_key_without_conn_echoes() {
+        let mut tab = Tab::new(1, "t", 20, 4, 100);
+        tab.send_text("中");
+        tab.send_key(Key::Enter, Default::default());
+        assert!(tab.term.visible_text().iter().any(|l| l.contains("中")));
     }
 }

@@ -10,3 +10,7 @@ comtool-core = { workspace = true }
 comtool-term = { workspace = true }
 eframe = { workspace = true }
 egui = { workspace = true }
+image = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

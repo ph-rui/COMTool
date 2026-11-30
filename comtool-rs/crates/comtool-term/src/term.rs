@@ -50,6 +50,7 @@ pub struct Term {
     parser: Processor,
     cols: u16,
     rows: u16,
+    dirty: bool,
 }
 
 // ---- 颜色解析（内置 xterm-256color 标准调色板） ----
@@ -123,12 +124,14 @@ impl Term {
             parser,
             cols,
             rows,
+            dirty: false,
         }
     }
 
     /// 写入终端字节流（VTE 解析进 grid）。唯一数据入口。
     pub fn write(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.term, bytes);
+        self.dirty = true;
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
@@ -140,6 +143,7 @@ impl Term {
         }
         self.cols = cols;
         self.rows = rows;
+        self.dirty = true;
         self.term.resize(ViewSize {
             cols: cols as usize,
             rows: rows as usize,
@@ -149,6 +153,14 @@ impl Term {
     /// 滚动回滚：正值=向上（看历史），负值=向下，Scroll::Bottom 语义由库内钳位。
     pub fn scroll(&mut self, lines: i32) {
         self.term.scroll_display(Scroll::Delta(lines));
+        self.dirty = true;
+    }
+
+    /// 取走 dirty 标记（渲染缓存失效）。
+    pub fn take_dirty(&mut self) -> bool {
+        let d = self.dirty;
+        self.dirty = false;
+        d
     }
 
     pub fn size(&self) -> (u16, u16) {

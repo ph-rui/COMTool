@@ -1,0 +1,290 @@
+//! 终端视口：FrameDraw → egui 直绘（bg 填充 → glyph → 光标框 → 选区高亮）
+//! + 键输入 / 滚轮回滚 / 拖拽选区 / Ctrl+C 复制 / Ctrl+V 粘贴。
+//!
+//! 几何约定与 CPU 光栅（comtool_term::rasterize）完全一致：
+//! - 行高 = FontId 字号（egui 的字号即行高），基线 = 行顶 + ascent/line×行高
+//!   == RasterMetrics.baseline_px，因此 UI 渲染与像素自检同一网格、同一公式；
+//! - CJK 宽字符的 dy 由 CjkOffset（ab_glyph/ttf-parser 探针）给出，与 C# 同式；
+//! - 字体族名取自 FontSet 加载时的系统族名（egui system_fonts 按需加载，
+//!   与探针同一字体文件）；GPU 路径与 CPU 光栅的一致性由 T10/T11 截图对照。
+
+use comtool_term::{build_frame, FontSet, Key, Modifiers, RasterMetrics};
+
+use crate::tabs::{Selection, Tab};
+
+/// 由主字体度量推出单元几何（cell 宽 = '0' 前进宽度，行高 = ascent+descent，
+/// 基线 = ascent），与 C# 版同一约定。
+pub fn raster_metrics(fonts: &FontSet) -> RasterMetrics {
+    let m = fonts.metrics(fonts.primary());
+    RasterMetrics {
+        char_w: m.char_width_px,
+        char_h: m.line_height_px,
+        size_px: m.size_px,
+        baseline_px: m.ascent_px,
+    }
+}
+
+fn egui_mods(m: &egui::Modifiers) -> Modifiers {
+    Modifiers {
+        ctrl: m.ctrl,
+        alt: m.alt,
+        shift: m.shift,
+    }
+}
+
+fn egui_special_key(k: egui::Key) -> Option<Key> {
+    Some(match k {
+        egui::Key::ArrowLeft => Key::Left,
+        egui::Key::ArrowRight => Key::Right,
+        egui::Key::ArrowUp => Key::Up,
+        egui::Key::ArrowDown => Key::Down,
+        egui::Key::Home => Key::Home,
+        egui::Key::End => Key::End,
+        egui::Key::PageUp => Key::PageUp,
+        egui::Key::PageDown => Key::PageDown,
+        egui::Key::Backspace => Key::Backspace,
+        egui::Key::Delete => Key::Delete,
+        egui::Key::Insert => Key::Insert,
+        egui::Key::Enter => Key::Enter,
+        egui::Key::Escape => Key::Esc,
+        egui::Key::Tab => Key::Tab,
+        egui::Key::F1 => Key::F(1),
+        egui::Key::F2 => Key::F(2),
+        egui::Key::F3 => Key::F(3),
+        egui::Key::F4 => Key::F(4),
+        egui::Key::F5 => Key::F(5),
+        egui::Key::F6 => Key::F(6),
+        egui::Key::F7 => Key::F(7),
+        egui::Key::F8 => Key::F(8),
+        egui::Key::F9 => Key::F(9),
+        egui::Key::F10 => Key::F(10),
+        egui::Key::F11 => Key::F(11),
+        egui::Key::F12 => Key::F(12),
+        _ => return None,
+    })
+}
+
+fn egui_letter(k: egui::Key) -> Option<char> {
+    match k {
+        egui::Key::A => Some('a'),
+        egui::Key::B => Some('b'),
+        egui::Key::C => Some('c'),
+        egui::Key::D => Some('d'),
+        egui::Key::E => Some('e'),
+        egui::Key::F => Some('f'),
+        egui::Key::G => Some('g'),
+        egui::Key::H => Some('h'),
+        egui::Key::I => Some('i'),
+        egui::Key::J => Some('j'),
+        egui::Key::K => Some('k'),
+        egui::Key::L => Some('l'),
+        egui::Key::M => Some('m'),
+        egui::Key::N => Some('n'),
+        egui::Key::O => Some('o'),
+        egui::Key::P => Some('p'),
+        egui::Key::Q => Some('q'),
+        egui::Key::R => Some('r'),
+        egui::Key::S => Some('s'),
+        egui::Key::T => Some('t'),
+        egui::Key::U => Some('u'),
+        egui::Key::V => Some('v'),
+        egui::Key::W => Some('w'),
+        egui::Key::X => Some('x'),
+        egui::Key::Y => Some('y'),
+        egui::Key::Z => Some('z'),
+        egui::Key::Num0 => Some('0'),
+        egui::Key::Num1 => Some('1'),
+        egui::Key::Num2 => Some('2'),
+        egui::Key::Num3 => Some('3'),
+        egui::Key::Num4 => Some('4'),
+        egui::Key::Num5 => Some('5'),
+        egui::Key::Num6 => Some('6'),
+        egui::Key::Num7 => Some('7'),
+        egui::Key::Num8 => Some('8'),
+        egui::Key::Num9 => Some('9'),
+        egui::Key::Space => Some(' '),
+        _ => None,
+    }
+}
+
+fn pos_to_cell(pos: egui::Pos2, rect: egui::Rect, m: &RasterMetrics) -> Option<(u16, u16)> {
+    let x = (pos.x - rect.min.x) / m.char_w;
+    let y = (pos.y - rect.min.y) / m.char_h;
+    if x < 0.0 || y < 0.0 {
+        return None;
+    }
+    Some((x as u16, y as u16))
+}
+
+fn u32_to_color32(c: u32) -> egui::Color32 {
+    egui::Color32::from_rgb(((c >> 16) & 0xff) as u8, ((c >> 8) & 0xff) as u8, (c & 0xff) as u8)
+}
+
+fn handle_key(ctx: &egui::Context, tab: &mut Tab, key: egui::Key, modifiers: &egui::Modifiers) {
+    let mods = egui_mods(modifiers);
+    // Ctrl+C：复制选区（无选区时复制空串，行为与 C# 一致）
+    if key == egui::Key::C && modifiers.ctrl && !modifiers.shift {
+        ctx.copy_text(tab.selection_text().unwrap_or_default());
+        return;
+    }
+    if key == egui::Key::Escape {
+        tab.sel = None;
+        return;
+    }
+    if let Some(sk) = egui_special_key(key) {
+        tab.send_key(sk, mods);
+        return;
+    }
+    // 字母/数字：Ctrl/Alt 组合发控制序列；无修饰的普通击键由 Event::Text
+    // 携带（含 IME 中文），此处跳过避免重复发送
+    if modifiers.ctrl || modifiers.alt {
+        if let Some(c) = egui_letter(key) {
+            if modifiers.ctrl && !modifiers.alt {
+                tab.send_key(Key::Ctrl(c), mods);
+            } else {
+                tab.send_key(Key::Char(c), mods);
+            }
+        }
+    }
+}
+
+/// 绘制活动 tab 的终端。input_enabled=false（对话框打开时）不消费输入事件。
+pub fn draw_term(
+    ctx: &egui::Context,
+    ui: &mut egui::Ui,
+    tab: &mut Tab,
+    fonts: &FontSet,
+    input_enabled: bool,
+) {
+    let m = raster_metrics(fonts);
+
+    // 1) 随可用区域调整网格列/行
+    let avail = ui.available_size_before_wrap();
+    let cols = ((avail.x / m.char_w).floor() as u16).clamp(10, 300);
+    let rows = ((avail.y / m.char_h).floor() as u16).clamp(3, 150);
+    if tab.term.size() != (cols, rows) {
+        tab.term.resize(cols, rows);
+        if let Some(c) = tab.conn.as_ref() {
+            c.resize(cols, rows);
+        }
+    }
+
+    // 2) 输入事件
+    if input_enabled {
+        let events = ctx.input(|i| i.events.clone());
+        let mods_now = ctx.input(|i| i.modifiers);
+        for ev in events {
+            match ev {
+                egui::Event::Text(s) => {
+                    if !mods_now.ctrl && !mods_now.alt {
+                        tab.send_text(&s);
+                    }
+                }
+                egui::Event::Key { key, pressed, repeat, modifiers, .. } => {
+                    if pressed && !repeat {
+                        handle_key(ctx, tab, key, &modifiers);
+                    }
+                }
+                egui::Event::MouseWheel { delta, unit, .. } => {
+                    let lines = if unit == egui::MouseWheelUnit::Line {
+                        delta.y
+                    } else {
+                        delta.y / m.char_h * 3.0
+                    };
+                    let n = lines.round() as i32;
+                    if n != 0 {
+                        tab.term.scroll(n);
+                    }
+                }
+                egui::Event::Copy => {
+                    ctx.copy_text(tab.selection_text().unwrap_or_default());
+                }
+                egui::Event::Paste(s) => {
+                    tab.send_text(&s);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // 3) 帧模型（宽字符 ink 居中 dy 在此缓存）
+    let frame = build_frame(&tab.term, fonts, &mut tab.off, &m);
+    let (tc, tr) = tab.term.size();
+    let w = ((tc as f32) * m.char_w).round() as f32;
+    let h = ((tr as f32) * m.char_h).round() as f32;
+    let area = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click_and_drag());
+    let (area_rect, resp) = area;
+    let painter = ui.painter();
+    let ox = area_rect.min.x;
+    let oy = area_rect.min.y;
+
+    // 4) 背景：整面底色 + 同色合并 fill
+    painter.rect_filled(area_rect, 0.0, u32_to_color32(frame.default_bg));
+    for &(x, y, rw, rh, color) in &frame.fills {
+        let r = egui::Rect::from_min_max(
+            egui::pos2(ox + x as f32 * m.char_w, oy + y as f32 * m.char_h),
+            egui::pos2(ox + (x + rw) as f32 * m.char_w, oy + (y + rh) as f32 * m.char_h),
+        );
+        painter.rect_filled(r, 0.0, u32_to_color32(color));
+    }
+
+    // 5) 字形（字体族名与 CJK 回退由 FontSet 选定；行高=字号，基线对齐自检）
+    let font_ids: Vec<(u64, egui::FontId)> = fonts
+        .all_keys()
+        .iter()
+        .map(|k| (k.id, egui::FontId::new(m.char_h, egui::FontFamily::Name(k.name.into()))))
+        .collect();
+    for g in &frame.glyphs {
+        let fid = font_ids.iter().find(|(id, _)| *id == g.font).map(|(_, f)| f).cloned();
+        let Some(fid) = fid else { continue };
+        let pos = egui::pos2(
+            ox + g.col as f32 * m.char_w,
+            oy + g.row as f32 * m.char_h + g.dy,
+        );
+        painter.text(
+            pos,
+            egui::Align2::LEFT_TOP,
+            g.ch.to_string(),
+            fid,
+            u32_to_color32(g.fg),
+        );
+    }
+
+    // 6) 光标（1px 描边，与 CPU 光栅一致，避免块状光标污染测量）
+    if let Some((cx, cy)) = frame.cursor {
+        let r = egui::Rect::from_min_max(
+            egui::pos2(ox + cx as f32 * m.char_w, oy + cy as f32 * m.char_h),
+            egui::pos2(ox + (cx as u32 + 1) as f32 * m.char_w, oy + (cy as u32 + 1) as f32 * m.char_h),
+        );
+        painter.rect_stroke(r, 0.0, egui::Stroke::new(1.0, egui::Color32::from_rgb(192, 192, 192)), egui::StrokeKind::Inside);
+    }
+
+    // 7) 选区交互 + 高亮
+    if input_enabled {
+        if resp.dragged_by(egui::PointerButton::Primary) {
+            if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
+                if let Some(cell) = pos_to_cell(pos, area_rect, &m) {
+                    let anchor = tab.sel.map(|s| s.anchor).unwrap_or(cell);
+                    tab.sel = Some(Selection { anchor, end: cell });
+                }
+            }
+        } else if resp.clicked_by(egui::PointerButton::Primary) {
+            tab.sel = None;
+        }
+    }
+    if let Some(sel) = tab.sel {
+        let (mut r0, mut r1) = sel.rows();
+        r0 = r0.min(tc.saturating_sub(1));
+        r1 = r1.min(tr.saturating_sub(1));
+        for r in r0..=r1 {
+            if let Some((c0, c1)) = sel.cols(r) {
+                let c1 = c1.min(tc.saturating_sub(1));
+                let rect = egui::Rect::from_min_max(
+                    egui::pos2(ox + c0 as f32 * m.char_w, oy + r as f32 * m.char_h),
+                    egui::pos2(ox + (c1 as u32 + 1) as f32 * m.char_w, oy + (r as u32 + 1) as f32 * m.char_h),
+                );
+                painter.rect_filled(rect, 0.0, egui::Color32::from_rgba_unmultiplied(70, 120, 255, 90));
+            }
+        }
+    }
+}

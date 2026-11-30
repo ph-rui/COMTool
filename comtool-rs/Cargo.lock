@@ -885,6 +885,8 @@ dependencies = [
  "comtool-term",
  "eframe",
  "egui",
+ "image",
+ "libc",
 ]
 
 [[package]]

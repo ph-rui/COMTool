@@ -1,0 +1,396 @@
+//! COMTool (Rust) 主应用：tab 管理 + 新建连接对话框 + 连接编排。
+//!
+//! 数据面（单一）：各 Tab 的 Conn 读线程 → mpsc → 每帧 pump_rx → Term →
+//! 每帧直接读 grid 渲染。无帧快照、无双数据源（对齐 plan M1 架构）。
+//!
+//! 与 plan 接口的偏差：
+//! - `fonts: FontSet` 上移到 ComtoolApp 共享（字体字节按 'static 泄漏，
+//!   每 tab 一份会重复泄漏 17MB CJK 字体）；
+//! - `conn_tx: Vec<mpsc::Sender>` 不需要：每个 Conn 自持读线程→mpsc，
+//!   Tab::pump_rx 直接消费 conn.rx()。
+
+use comtool_conn::{ConnStatus, list_serial_ports, open_serial, open_ssh};
+use comtool_core::{AppConfig, SshSession};
+use comtool_term::FontSet;
+
+use crate::tabs::Tab;
+
+const SCROLLBACK: u32 = 10000;
+const DEFAULT_COLS: u16 = 119;
+const DEFAULT_ROWS: u16 = 37;
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum DialogMode {
+    #[default]
+    Serial,
+    Ssh,
+}
+
+pub struct NewTabDialog {
+    pub mode: DialogMode,
+    pub port: String,
+    pub port_index: usize,
+    pub baud: u32,
+    pub host: String,
+    pub ssh_port: String,
+    pub user: String,
+    pub password: String,
+}
+
+impl Default for NewTabDialog {
+    fn default() -> Self {
+        NewTabDialog {
+            mode: DialogMode::Serial,
+            port: String::new(),
+            port_index: 0,
+            baud: 115200,
+            host: String::new(),
+            ssh_port: "22".into(),
+            user: String::new(),
+            password: String::new(),
+        }
+    }
+}
+
+pub struct ComtoolApp {
+    pub cfg: AppConfig,
+    pub fonts: FontSet,
+    pub tabs: Vec<Tab>,
+    pub active: usize,
+    next_id: u64,
+    pub ports: Vec<(String, String)>,
+    pub dialog_open: bool,
+    pub dialog: NewTabDialog,
+}
+
+impl ComtoolApp {
+    pub fn new(cfg: AppConfig, fonts: FontSet) -> Self {
+        let mut app = ComtoolApp {
+            cfg,
+            fonts,
+            tabs: Vec::new(),
+            active: 0,
+            next_id: 1,
+            ports: list_serial_ports(),
+            dialog_open: false,
+            dialog: NewTabDialog::default(),
+        };
+        app.new_tab_plain("终端 1");
+        app
+    }
+
+    /// 新建未连接 tab（本地回显模式）。
+    pub fn new_tab_plain(&mut self, title: &str) -> usize {
+        let id = self.next_id;
+        self.next_id += 1;
+        let idx = self.tabs.len();
+        self.tabs.push(Tab::new(id, title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK));
+        self.active = idx;
+        idx
+    }
+
+    /// 按串口会话参数连接新 tab；失败则建 tab 并记录错误状态。
+    pub fn open_serial_session(&mut self, port: String, baud: u32) {
+        let title = format!("串口 {}", port);
+        let idx = {
+            let id = self.next_id;
+            self.next_id += 1;
+            let idx = self.tabs.len();
+            self.tabs.push(Tab::new(id, &title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK));
+            idx
+        };
+        match open_serial(&comtool_core::SerialParams {
+            port: port.clone(),
+            baudrate: baud,
+            bytesize: 8,
+            parity: "None".into(),
+            stopbits: "1".into(),
+            flowcontrol: "None".into(),
+            rts: false,
+            dtr: false,
+            extra: Default::default(),
+        }) {
+            Ok(conn) => {
+                let tab = &mut self.tabs[idx];
+                tab.conn = Some(conn);
+                tab.sync_status();
+            }
+            Err(e) => {
+                let tab = &mut self.tabs[idx];
+                tab.status = ConnStatus::Closed(e.to_string());
+            }
+        }
+        self.active = idx;
+    }
+
+    /// 按 SSH 会话连接新 tab（T7 实现连接，M1.2 先占位）。
+    pub fn open_ssh_session(&mut self, s: &SshSession) {
+        let title = if s.alias.is_empty() {
+            format!("SSH {}@{}", s.user, s.host)
+        } else {
+            s.alias.clone()
+        };
+        let id = self.next_id;
+        self.next_id += 1;
+        let idx = self.tabs.len();
+        self.tabs.push(Tab::new(id, &title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK));
+        match open_ssh(s) {
+            Ok(conn) => {
+                let tab = &mut self.tabs[idx];
+                tab.conn = Some(conn);
+                tab.sync_status();
+            }
+            Err(e) => {
+                let tab = &mut self.tabs[idx];
+                tab.status = ConnStatus::Closed(e.to_string());
+            }
+        }
+        self.active = idx;
+    }
+
+    /// 关闭 tab：先关连接再移除，修正 active。
+    pub fn close_tab(&mut self, idx: usize) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        if let Some(mut conn) = self.tabs[idx].conn.take() {
+            conn.close();
+        }
+        self.tabs.remove(idx);
+        if self.tabs.is_empty() {
+            self.new_tab_plain("终端");
+        } else if self.active >= self.tabs.len() {
+            self.active = self.tabs.len() - 1;
+        } else if idx < self.active {
+            self.active -= 1;
+        }
+    }
+
+    /// 对话框端口选项：(显示文本, 实际端口名)。检测到的端口在前，
+    /// 已存会话中未检测到的端口在后。
+    fn port_options(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for (name, desc) in &self.ports {
+            out.push((format!("{name}  [{desc}]"), name.clone()));
+        }
+        for s in &self.cfg.serial_sessions {
+            if s.serial.port.is_empty() {
+                continue;
+            }
+            if !out.iter().any(|(_, p)| p == &s.serial.port) {
+                out.push((format!("{}  ({})", s.name, s.serial.port), s.serial.port.clone()));
+            }
+        }
+        out
+    }
+
+    /// 对话框「连接」按钮的处理。
+    pub fn do_connect(&mut self) {
+        let d = std::mem::replace(&mut self.dialog, NewTabDialog::default());
+        match d.mode {
+            DialogMode::Serial => {
+                let port = d.port;
+                let baud = d.baud;
+                if !port.is_empty() {
+                    self.open_serial_session(port, baud);
+                }
+            }
+            DialogMode::Ssh => {
+                let sess = SshSession {
+                    key: String::new(),
+                    host: d.host.clone(),
+                    port: d.ssh_port.parse::<u16>().unwrap_or(22),
+                    user: d.user.clone(),
+                    alias: String::new(),
+                    ssh_key: String::new(),
+                    passwd_enc: String::new(),
+                    monitor: false,
+                    updated: 0,
+                    extra: Default::default(),
+                };
+                if !d.host.is_empty() {
+                    let _ = d.password; // M1.2 密码认证在 T7 接入 DPAPI 解密路径
+                    self.open_ssh_session(&sess);
+                }
+            }
+        }
+        self.dialog_open = false;
+    }
+
+    /// 每帧：pump 所有 tab 的 rx、同步状态；返回是否有内容变化（需重绘）。
+    pub fn pump_all(&mut self) -> bool {
+        let mut any = false;
+        for tab in self.tabs.iter_mut() {
+            if tab.pump_rx() > 0 {
+                any = true;
+            }
+            if tab.sync_status() {
+                any = true;
+            }
+        }
+        any
+    }
+
+    fn status_text(tab: &Tab) -> String {
+        match &tab.status {
+            ConnStatus::Open => "已连接".into(),
+            ConnStatus::Connecting => "连接中…".into(),
+            ConnStatus::Closed(m) => {
+                if m.is_empty() {
+                    "未连接".into()
+                } else {
+                    format!("断开/失败: {m}")
+                }
+            }
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let dirty = self.pump_all();
+        if dirty {
+            ctx.request_repaint();
+        }
+
+        // ── 顶部 tab 条 ──
+        let mut close_idx: Option<usize> = None;
+        egui::Panel::top("comtool_tabs").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (i, tab) in self.tabs.iter().enumerate() {
+                    let label = egui::RichText::new(&tab.title).small();
+                    if ui
+                        .selectable_label(i == self.active, label)
+                        .on_hover_text(format!("{} ({:?})", tab.title, tab.status))
+                        .clicked()
+                    {
+                        self.active = i;
+                    }
+                    let close_id = format!("close_{}", tab.id);
+                    ui.push_id(close_id, |ui| {
+                        if ui
+                            .add_sized([16.0, 16.0], egui::Button::new(egui::RichText::new("×").size(11.0)))
+                            .clicked()
+                        {
+                            close_idx = Some(i);
+                        }
+                    });
+                }
+                ui.separator();
+                if ui.button("＋ 新建").clicked() {
+                    self.dialog = NewTabDialog::default();
+                    self.dialog_open = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(tab) = self.tabs.get(self.active) {
+                        ui.label(egui::RichText::new(Self::status_text(tab)).small());
+                    }
+                });
+            });
+        });
+        if let Some(i) = close_idx {
+            self.close_tab(i);
+        }
+
+        // ── 左侧会话栏 ──
+        crate::sidebar::draw_sidebar(self, ui);
+
+        // ── 中央终端 ──
+        let has_tab = !self.tabs.is_empty();
+        if has_tab {
+            egui::CentralPanel::default().show(ui, |ui| {
+                if let Some(tab) = self.tabs.get_mut(self.active) {
+                    let input_enabled = !self.dialog_open;
+                    crate::term_view::draw_term(&ctx, ui, tab, &self.fonts, input_enabled);
+                }
+            });
+        } else {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.label("点击右上角 ＋ 新建终端（串口 / SSH）");
+            });
+        }
+
+        // 有活动连接时保持低频重绘（光标/状态栏刷新）
+        if self.tabs.iter().any(|t| matches!(t.status, ConnStatus::Open)) {
+            ctx.request_repaint_after_secs(0.1);
+        }
+
+        // ── 新建 tab 对话框 ──
+        if self.dialog_open {
+            let port_options = self.port_options();
+            let mut open = true;
+            egui::Window::new("新建标签页")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(&ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut self.dialog.mode, DialogMode::Serial, "串口");
+                        ui.radio_value(&mut self.dialog.mode, DialogMode::Ssh, "SSH");
+                    });
+                    ui.separator();
+                    match self.dialog.mode {
+                        DialogMode::Serial => {
+                            if port_options.is_empty() {
+                                ui.label("未检测到串口，可手动输入端口名");
+                                ui.text_edit_singleline(&mut self.dialog.port);
+                            } else {
+                                let mut idx = self.dialog.port_index.min(port_options.len() - 1);
+                                egui::ComboBox::from_label("端口")
+                                    .selected_text(port_options[idx].0.clone())
+                                    .show_index(ui, &mut idx, port_options.len(), |i| port_options[i].0.clone());
+                                self.dialog.port_index = idx;
+                                self.dialog.port = port_options.get(idx).map(|o| o.1.clone()).unwrap_or_default();
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label("波特率");
+                                ui.add(egui::DragValue::new(&mut self.dialog.baud).range(1200..=921600));
+                            });
+                        }
+                        DialogMode::Ssh => {
+                            ui.label("主机");
+                            ui.text_edit_singleline(&mut self.dialog.host);
+                            ui.horizontal(|ui| {
+                                ui.label("端口");
+                                ui.text_edit_singleline(&mut self.dialog.ssh_port);
+                                ui.label("用户");
+                                ui.text_edit_singleline(&mut self.dialog.user);
+                            });
+                            ui.label("密码");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.dialog.password)
+                                    .password(true)
+                                    .hint_text("空 = 仅密钥"),
+                            );
+                            ui.label("SSH 连接在 T7 实现，当前打开即占位。");
+                        }
+                    }
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.button("连接").clicked() {
+                            self.do_connect();
+                        }
+                        if ui.button("取消").clicked() || ui.button("×").clicked() {
+                            open = false;
+                        }
+                    });
+                });
+            if !open {
+                self.dialog_open = false;
+            }
+        }
+    }
+}
+
+impl eframe::App for ComtoolApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.ui(ui);
+    }
+}
+
+/// 供 main 构造：加载配置 + 字体。
+pub fn create_app() -> Result<ComtoolApp, String> {
+    let cfg = AppConfig::load(&comtool_core::config::config_file())
+        .map_err(|e| format!("config load: {e}"))?;
+    let fonts = FontSet::load_system().map_err(|e| format!("fonts: {e}"))?;
+    Ok(ComtoolApp::new(cfg, fonts))
+}
