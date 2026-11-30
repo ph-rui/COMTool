@@ -1,0 +1,209 @@
+# COMTool Rust 全量对等路线图（M2–M4）
+
+日期：2026-11-30。状态：草案，待用户审核。
+上位文档：`docs/superpowers/specs/2026-11-30-comtool-rust-m1-design.md`（M1，已交付）。
+对等基线：C# COMTool v0.01（源码 `avalonia/src/`，参考视频 `/home/zlgmcu/tftp_dir/test.mp4`，139s 录屏）。
+
+## 1. 背景与目标
+
+M1 已交付串口 + SSH 终端核心（VT 仿真 / 256 色 + truecolor / 回滚 / CJK 垂直对齐 / 多 Tab / config.json 双向兼容 / DPAPI 凭据互读 / headless 自检）。M1 验收时发现 C# v0.01 实际功能远超 MobaXterm 基线：含网络服务器套件（9 项）、SFTP 文件浏览器、网络/端口扫描器、系统监控状态栏、宏系统、终端搜索、主题、语法高亮、Zmodem 等。本 spec 定义 Rust 版达到 C# v0.01 全量对等的里程碑分解、技术路线与验收线。
+
+终局：Rust 版与 C# v0.01 功能对等，C# 版可退役。
+
+## 2. 对等范围（C# v0.01 功能清单，均已源码核实）
+
+### 2.1 会话类型（5 种，MainWindow.axaml 新建会话菜单）
+
+| 类型 | 参数（C# New session 对话框） |
+|---|---|
+| Serial | Port 下拉 / Baudrate / Databytes / Parity / Stopbits / Flow control / rts / dtr 勾选 |
+| SSH | Host / Port / User / Key file（文件选择）/ Password / Remember password |
+| Telnet | Host / Port(23) / User / Alias / Password / Remember password |
+| TCP | Host / Port |
+| Local terminal | 本机 shell |
+
+### 2.2 终端功能
+
+- ANSI/VT100/VT220 全序列、256 色 + truecolor、回滚、清屏（M1 ✓）
+- CJK 垂直对齐（M1 ✓，r77 判据 + raw4 像素自检）
+- 终端内搜索：SearchBox + 计数 + 上/下一处 + 关闭（MainWindow.axaml 376-421 行）
+- 语法高亮：`COMTool.Terminal/Highlight/`（SyntaxHighlightRules、TerminalHighlighter、MobaKeywordHighlighter）
+- Zmodem 收发：`COMTool.Zmodem/`（ZmodemCodec/Crc/Detector/FileName/Reader/Receiver/Sender/Stream/Io，含 sz/rz 检测）
+- 明/暗主题切换（菜单项 Light/Dark theme）
+
+### 2.3 SFTP 文件浏览器（SSH 会话侧栏，SshBrowserPanel 挂载 SftpPane）
+
+- 文件列表：名称 / 大小(字节) / 修改日期 / 权限 / 所有者五列，目录导航
+- 上传 / 下载
+- 图片查看器（SftpImageViewerWindow）、文本查看器（SftpTextViewerWindow）
+- 权限设置对话框（SftpPermissionsWindow，r63 异步应用语义）、文件属性对话框（SftpPropertiesWindow）
+
+### 2.4 网络服务器（Servers management，9 行；源码注释：7 真引擎 + 2 占位）
+
+| 行 | 引擎 | 说明（视频 + 源码） |
+|---|---|---|
+| TFTP 服务器 | 真 | 基于 TFTP 的下载服务，根目录可配（`tftp -c <MyComputerName>`） |
+| FTP 服务器 | 真 | 用户名默认当前系统用户 |
+| HTTP 服务器 | 真 | 静态文件服务 |
+| SSH/SFTP 服务器 | 真 | SSH 服务端 |
+| Telnet 服务器 | 真 | Telnet 服务端 |
+| NFS 服务器 | 占位 | 仅在服务器输出中报告状态 |
+| VNC 服务器 | 占位 | 仅在服务器输出中报告状态 |
+| Cron 服务器 | 真 | 定时任务（含开机自启 adopt 逻辑） |
+| Iperf 服务器 | 真 | 调用 `iperf3.exe -s -p <port>`，输出日志（视频 0:35 实证） |
+
+每行：启动/停止/配置三按钮 + 服务器输出日志（500 行上限）+ 可选超时自停（默认 3600s）。
+
+### 2.5 网络诊断
+
+- 网络扫描仪（NetworkScanWindow）：IP 地址 + 「仅扫描已开放端口 / 扫描端口范围(1–65535)」两种模式，Start Scan / 停止
+- 端口扫描仪（PortScanWindow）：单主机端口扫描
+
+### 2.6 系统监控（状态栏，MainViewModel.Monitor.cs 541 行）
+
+- 指标：主机名 / CPU% / RAM(已用/总) / 网络上传 / 网络下载 / 正常运行时间 / 磁盘分区
+- 右键菜单：复制 / 保存到文件 / 各指标显示隐藏（host/cpu/ram/netup/netdown/uptime/partitions 七项 ToggleType=CheckBox）
+
+### 2.7 宏（MainViewModel.Macros.cs 281 行 + 两个窗口）
+
+- 录制（MacroRecordingSession）/ 执行 / 重命名 / 编辑 / 复制 / 删除 / 热键绑定
+- 导入 / 导出
+- 宏编辑器窗口（MacroEditorWindow）+ 步骤编辑器对话框（MacroStepEditorDialog）
+- 侧栏宏行 + 主窗宏横幅按钮（MacroBannerActionButton）
+
+### 2.8 其他
+
+- Tab 多会话：打开/关闭/切换/状态保留、Reconnect now（M1 ✓）
+- 侧栏：User sessions（保存会话 + 设备描述）+ 新建会话入口
+- 关于对话框（About COMTool 菜单项）
+
+## 3. 里程碑分解
+
+### M2：文件传输与会话补全（日常工作流核心）
+
+范围：
+1. TFTP 服务器
+2. FTP 服务器
+3. HTTP 服务器
+4. SFTP 文件浏览器（列表 / 导航 / 上传下载 / 图片查看 / 文本查看 / 权限 / 属性）
+5. Zmodem（串口 sz/rz 收发）
+6. Telnet 会话（客户端）
+7. TCP 会话
+8. Local terminal 会话（Windows ConPTY / Linux PTY）
+9. 会话模型统一：侧栏单一「会话」列表（保存会话）+「检测到的串口」仅作快速新建入口，消除当前双列表并列
+
+依赖：M1。
+
+验收线（VM 实机）：
+- TFTP：板端 `tftp <VM-IP> -c put xxx` 成功，Rust 端服务器日志可见
+- SFTP：浏览 172.16.66.48 的 /home，上传/下载各一文件，图片/文本查看器打开成功
+- Telnet：连 172.16.66.48:23 可交互
+- TCP：连本机监听端口回显正常
+- Local terminal：打开 cmd.exe 可执行命令
+- Zmodem：串口连板子，板端 `sz` 文件落盘 Windows
+- 侧栏：单一会话列表，新建对话框含 5 种类型表单，与 C# 逐项对齐
+
+### M3：网络诊断与服务器扩展
+
+范围：
+1. 网络扫描仪（IP + 端口范围/仅开放端口两模式）
+2. 端口扫描仪
+3. Iperf 服务器（调用 iperf3.exe，缺失时提示）
+4. SSH/SFTP 服务器（russh 服务端模式）
+5. Telnet 服务器
+6. Cron 服务器（定时命令 + 自启 adopt）
+7. NFS / VNC 占位行（状态报告，同 C#）
+
+依赖：M2（服务器宿主框架 + 配置存储 + 日志组件）。
+
+验收线：
+- 网络扫描 192.168.x.x 段能列出存活主机 + 开放端口，与 C# 同参对比结果一致
+- 端口扫描 172.16.66.48 1–1000 与 C# 同参对比一致
+- Iperf：板端 `iperf3 -c <VM-IP>` 出吞吐
+- SSH 服务器：OpenSSH 客户端连入可 shell，SFTP 客户端可列目录
+- Telnet 服务器：telnet 客户端连入可交互
+- Cron：配置任务按时执行，日志可见
+- NFS/VNC 行：启动后输出「占位」状态，与 C# 行为一致
+
+### M4：体验增强
+
+范围：
+1. 状态栏监控（CPU/RAM/网速/运行时长/分区/主机信息 + 右键菜单 复制/保存/显隐）
+2. 宏系统（录制/执行/编辑/重命名/复制/删除/热键/导入导出 + 两个编辑器窗口）
+3. 终端内搜索（上/下一处 + 计数 + 高亮）
+4. 明暗主题切换（持久化）
+5. 语法高亮（移植 MobaKeywordHighlighter 关键字规则）
+6. 关于对话框
+
+依赖：M2（UI 框架与布局定型后挂载）。
+
+验收线：
+- 状态栏指标与 C# 同机对照误差合理（CPU% 同量级、RAM 一致、分区一致）
+- 宏：录制 3 步序列 → 保存 → 热键触发回放成功；导入/导出 roundtrip
+- 搜索：raw4 回放内容中搜「主机名」命中并可上下导航
+- 主题：切换后整窗一致，重启保持
+- 高亮：SSH 会话 shell 提示符/关键字着色与 C# 规则一致
+
+## 4. 技术路线要点
+
+### 4.1 Crate 架构扩展
+
+```
+comtool-rs/crates/
+├── comtool-core      M1 ✓ 配置/凭据（新服务器/会话配置项在此扩展，extra 保留）
+├── comtool-term      M1 ✓ 仿真/CJK/光栅 → M2 +Zmodem 协议引擎（检测/收发/校验）→ M4 +搜索/语法高亮
+├── comtool-conn      M1 串口/SSH → M2 +Telnet/TCP/Local/SFTP 客户端
+├── comtool-servers   M2 新建：TFTP/FTP/HTTP → M3 +SSH 服务端/Telnet/Cron/Iperf/NFS/VNC 占位
+├── comtool-net       M3 新建：网络扫描/端口扫描
+└── comtool-app       M1 ✓ UI → M2 SFTP 面板/会话统一/新建对话框 → M3 工具窗（服务器/扫描）→ M4 状态栏/宏/搜索/主题
+```
+
+### 4.2 库选型（许可约束：仅 MIT/Apache/BSD 系，仓库 LGPL-3.0）
+
+| 功能 | 方案 | 备注 |
+|---|---|---|
+| TFTP 服务器 | 手写（UDP，协议简单）或 `tftp` crate | 选定后记入 LICENSES.md |
+| FTP 服务器 | 手写或 `ftp` crate | 协议中等复杂度 |
+| HTTP 服务器 | `tiny_http`（MIT） | 轻量静态文件服务 |
+| SFTP 客户端 | `russh-sftp`（MIT） | 与 russh 同源，协议栈复用 |
+| SSH 服务器 | `russh` 服务端模式 | M1 客户端已验证 russh 0.65 |
+| Telnet 客/服务端 | 手写（TCP + IAC 协商） | 协议简单 |
+| TCP 会话 | `tokio::net` | 已在依赖树 |
+| Local terminal | Windows ConPTY / Linux PTY（`portable-pty` 或直调） | 平台分支 |
+| Zmodem | 手写（Zmodem 协议 + CRC-32/XModem 校验） | 无现成 crate，参照 C# 实现 |
+| 网络/端口扫描 | 手写（TCP connect / UDP ping） | 简单 |
+| Iperf | 调用 `iperf3.exe -s`（同 C# 行为） | PATH 检测，缺失提示 |
+| 系统监控 | `sysinfo`（MIT/Apache） | 跨平台 CPU/RAM/磁盘/网络 |
+| 语法高亮 | 手写（终端网格 + 关键字规则移植） | 参照 MobaKeywordHighlighter.cs |
+
+### 4.3 跨切面约束
+
+- 配置兼容：所有新会话/服务器/宏/主题状态写入同一 config.json，字段命名沿用 C# JsonPropertyName，未知字段原样保留，两版可混用。
+- 凭据：新会话类型密码走 DPAPI（Windows）/ 明文 0600（Linux），与 M1 `passwd_enc` 同机制。
+- CJK：新 UI 文本沿用 M1 字体度量与对齐判据；终端新增内容（高亮/搜索）不得破坏 r77 对齐。
+- 自检：每里程碑新增可 headless 运行的 selftest（沿用 `--selftest-*` 模式 + golden 比对）。
+- 部署：VM 原生构建路线已跑通（M1.0，rsproxy 镜像 + vcvars64 + 预编译 .obj 免 NASM），后续里程碑沿用同一 deploy 脚本链。
+
+## 5. 风险
+
+| 风险 | 影响 | 缓解 |
+|---|---|---|
+| SFTP 浏览器体量大（C# SftpPaneViewModel 1036 行 + 4 个附属窗口） | M2 周期拉长 | 拆「列表/传输 → 查看器 → 权限/属性」三步各自可验收 |
+| Local terminal 的 Windows ConPTY | 平台特定 bug | 先 Linux PTY 验证协议面，ConPTY 收尾 |
+| russh 服务端模式 M1 未验证 | M3 SSH 服务器卡点 | 服务端排 M3 末，失败则降级为仅 SFTP-over-已有-隧道（评估后定） |
+| 监控指标跨平台 API | Windows 专属系统调用 | `sysinfo` 统一抽象，VM 对照 C# 数值验收 |
+| Cron/NFS/VNC 实用价值低 | 工作量占比 | 与 C# 一致：NFS/VNC 占位，Cron 仅「定时命令 + 日志」最小实现 |
+| iperf3.exe 外部依赖 | 部署说明变复杂 | 同 C#：缺失时行内提示，不阻断其他服务器 |
+
+## 6. 明确排除（C# v0.01 不具备，非对等范围）
+
+- 录屏（C# 无此功能；M1 spec 中「录屏」为 MobaXterm 基线项，现以 C# v0.01 为对等基线，移出）
+- sixel/kitty 图像协议（C# 源码无）
+- SSH 隧道（C# 源码无独立功能，grep 命中均为数据通路描述性用词）
+- 多窗口/多显示器（C# 为单窗口多 Tab + 工具独立窗）
+
+## 7. 执行方式
+
+每里程碑独立走：细化 spec → 实施计划（writing-plans）→ TDD 实施 → VM 构建 + 自检 + 实机验收 → 提交推送。
+
+M1 已交付（feature/rust-port @ d78405a，T10 VM 构建/自检通过，VDI 渲染验证转用户实机确认）。**M2 为下一启动里程碑。**
