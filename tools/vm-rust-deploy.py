@@ -148,6 +148,41 @@ def main():
                 sys.exit(1)
         log("shot OK")
 
+    def step_capture(args=()):
+        rc, out, _ = run_ps1("capture-app2.ps1", t=600, keep=None, args=args)
+        tag = ""
+        if "-Tag" in args:
+            tag = args[args.index("-Tag") + 1]
+        # capture-app2.ps1 只把输出写进 vm-app2-<tag>.log，stdout 通常为空
+        logname = "vm-app2-%s.log" % tag
+        local_log = ""
+        try:
+            sftp.get("D:\\Users\\zhangrui\\" + logname, os.path.join(ART, logname))
+            with open(os.path.join(ART, logname), encoding="utf-8", errors="replace") as f:
+                local_log = f.read()
+            log("fetched %s" % logname)
+        except Exception as e:
+            log("fetch %s failed: %s" % (logname, e))
+        log(local_log[-400:])
+        if rc != 0 or "APP2-DONE" not in local_log or "WINDOW-NOT-FOUND" in local_log:
+            log("CAPTURE FAILED rc=%d" % rc)
+            sys.exit(1)
+        for state in ("initial", "resized", "maximized"):
+            remote = "D:\\Users\\zhangrui\\vm-app2-%s%s.png" % (tag, state)
+            local = os.path.join(ART, "vm-app2-%s%s.png" % (tag, state))
+            try:
+                sftp.get(remote, local)
+                log("fetched %s" % os.path.basename(local))
+            except Exception as e:
+                log("fetch %s failed: %s" % (remote, e))
+        try:
+            sftp.get("D:\\Users\\zhangrui\\vm-app2-%s.log" % tag,
+                     os.path.join(ART, "vm-app2-%s.log" % tag))
+            log("fetched vm-app2-%s.log" % tag)
+        except Exception:
+            pass
+        log("capture OK")
+
     def fetch_logs():
         for f in ("vm-rust-setup.log", "vm-rust-build.log", "vm-rust-selftest.log",
                   "vm-rust-shot.log", "raw4-cjk.png", "smoke.png"):
@@ -161,12 +196,16 @@ def main():
 
     upload_ps1()
     t0 = time.time()
-    for s in ("setup", "source", "build", "selftest", "shot"):
-        if steps_arg not in ("all", s):
-            continue
-        log("--- step: %s ---" % s)
-        {"setup": step_setup, "source": step_source, "build": step_build,
-         "selftest": step_selftest, "shot": step_shot}[s]()
+    if steps_arg == "capture":
+        log("--- step: capture ---")
+        step_capture(tuple(sys.argv[2:]))
+    else:
+        for s in ("setup", "source", "build", "selftest", "shot"):
+            if steps_arg not in ("all", s):
+                continue
+            log("--- step: %s ---" % s)
+            {"setup": step_setup, "source": step_source, "build": step_build,
+             "selftest": step_selftest, "shot": step_shot}[s]()
     fetch_logs()
     log("ALL DONE in %ds" % int(time.time() - t0))
     ssh.close()
