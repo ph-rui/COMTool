@@ -10,7 +10,7 @@
 //!   Tab::pump_rx 直接消费 conn.rx()。
 
 use comtool_conn::{ConnStatus, list_serial_ports, open_serial, open_ssh};
-use comtool_core::{AppConfig, SshSession};
+use comtool_core::{resolve_session_password, store_session_password, AppConfig, SerialSession, SshSession};
 use comtool_term::FontSet;
 
 use crate::tabs::Tab;
@@ -24,6 +24,13 @@ pub enum DialogMode {
     #[default]
     Serial,
     Ssh,
+}
+
+/// SSH 密码重输状态：输入仅用于本次连接，不写入 config（T8）。
+pub struct SshPrompt {
+    pub session: SshSession,
+    pub password: String,
+    pub title: String,
 }
 
 pub struct NewTabDialog {
@@ -61,10 +68,14 @@ pub struct ComtoolApp {
     pub ports: Vec<(String, String)>,
     pub dialog_open: bool,
     pub dialog: NewTabDialog,
+    /// 配置文件路径（T8：保存新会话时写回该文件）
+    pub cfg_path: std::path::PathBuf,
+    /// SSH 密码重输对话框状态（T8）；None = 未打开
+    pub ssh_prompt: Option<SshPrompt>,
 }
 
 impl ComtoolApp {
-    pub fn new(cfg: AppConfig, fonts: FontSet) -> Self {
+    pub fn new(cfg: AppConfig, fonts: FontSet, cfg_path: std::path::PathBuf) -> Self {
         let mut app = ComtoolApp {
             cfg,
             fonts,
@@ -74,6 +85,8 @@ impl ComtoolApp {
             ports: list_serial_ports(),
             dialog_open: false,
             dialog: NewTabDialog::default(),
+            cfg_path,
+            ssh_prompt: None,
         };
         app.new_tab_plain("终端 1");
         app
@@ -87,6 +100,149 @@ impl ComtoolApp {
         self.tabs.push(Tab::new(id, title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK));
         self.active = idx;
         idx
+    }
+
+    /// 串口会话侧栏条目 (显示名, 端口)，顺序与 cfg.serial_sessions 一致（T8）。
+    pub fn serial_session_entries(&self) -> Vec<(String, String)> {
+        self.cfg
+            .serial_sessions
+            .iter()
+            .map(|s| {
+                let name = if s.name.is_empty() {
+                    s.serial.port.clone()
+                } else {
+                    s.name.clone()
+                };
+                (name, s.serial.port.clone())
+            })
+            .collect()
+    }
+
+    /// SSH 会话侧栏条目 (显示名, host)，顺序与 cfg.ssh_sessions 一致（T8）。
+    /// 显示名对齐 C# SshSessionRules.DisplayName：alias 为空则用 host。
+    pub fn ssh_session_entries(&self) -> Vec<(String, String)> {
+        self.cfg
+            .ssh_sessions
+            .iter()
+            .map(|s| {
+                let name = if s.alias.trim().is_empty() {
+                    s.host.trim().to_string()
+                } else {
+                    s.alias.trim().to_string()
+                };
+                (name, s.host.trim().to_string())
+            })
+            .collect()
+    }
+
+    /// 配置写盘（未知字段经 extra 原样保留，与 C# config.json 双向兼容）。
+    /// 失败仅记录，不阻断 UI。
+    pub fn save_config(&self) {
+        if let Err(e) = self.cfg.save(&self.cfg_path) {
+            eprintln!("config save failed: {e}");
+        }
+    }
+
+    fn now_ms() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+    }
+
+    /// 新增/更新串口会话并写盘（按 port 去重，同名会话更新波特率）。
+    pub fn add_serial_session(&mut self, port: &str, baud: u32) -> Option<usize> {
+        let port = port.trim();
+        if port.is_empty() {
+            return None;
+        }
+        let now = Self::now_ms();
+        if let Some(s) = self.cfg.serial_sessions.iter_mut().find(|s| s.serial.port == port) {
+            s.serial.baudrate = baud;
+            if s.name.is_empty() {
+                s.name = port.to_string();
+            }
+            s.updated = now;
+        } else {
+            self.cfg.serial_sessions.push(SerialSession {
+                port: port.to_string(),
+                name: port.to_string(),
+                serial: comtool_core::SerialParams {
+                    port: port.to_string(),
+                    baudrate: baud,
+                    bytesize: 8,
+                    parity: "None".into(),
+                    stopbits: "1".into(),
+                    flowcontrol: "None".into(),
+                    rts: false,
+                    dtr: false,
+                    extra: Default::default(),
+                },
+                updated: now,
+                extra: Default::default(),
+            });
+        }
+        self.save_config();
+        self.cfg
+            .serial_sessions
+            .iter()
+            .position(|s| s.serial.port == port)
+    }
+
+    /// 新增/更新 SSH 会话并写盘（T8）。key 规则与 C# SshSessionRules.Key 一致：
+    /// `user@host:port`（host 小写归一），同一 key 会话更新而非重复添加。
+    /// password 非空时按平台加密存入 passwd_enc（Windows DPAPI / Linux 明文）。
+    pub fn add_ssh_session(
+        &mut self,
+        host: &str,
+        port: u16,
+        user: &str,
+        password: &str,
+    ) -> Option<SshSession> {
+        let host = host.trim();
+        let user = user.trim();
+        if host.is_empty() || user.is_empty() {
+            return None;
+        }
+        let port = if (1..=65535).contains(&port) {
+            port
+        } else {
+            22
+        };
+        let key = format!("{user}@{}:{}", host.to_lowercase(), port);
+        let now = Self::now_ms();
+        let sess = match self.cfg.ssh_sessions.iter().position(|s| s.key == key) {
+            Some(i) => {
+                let s = &mut self.cfg.ssh_sessions[i];
+                s.host = host.to_string();
+                s.port = port;
+                s.user = user.to_string();
+                if !password.trim().is_empty() {
+                    let _ = store_session_password(s, password);
+                }
+                s.updated = now;
+                s.clone()
+            }
+            None => {
+                let mut s = SshSession {
+                    key,
+                    host: host.to_string(),
+                    port,
+                    user: user.to_string(),
+                    alias: String::new(),
+                    ssh_key: String::new(),
+                    passwd_enc: String::new(),
+                    monitor: false,
+                    updated: now,
+                    extra: Default::default(),
+                };
+                let _ = store_session_password(&mut s, password);
+                self.cfg.ssh_sessions.push(s.clone());
+                s
+            }
+        };
+        self.save_config();
+        Some(sess)
     }
 
     /// 按串口会话参数连接新 tab；失败则建 tab 并记录错误状态。
@@ -123,8 +279,25 @@ impl ComtoolApp {
         self.active = idx;
     }
 
-    /// 按 SSH 会话连接新 tab（T7 实现连接，M1.2 先占位）。
+    /// 按 SSH 会话连接：无私钥且无可用已存密码（未存/解密失败）→ 弹密码重输框（T8）。
     pub fn open_ssh_session(&mut self, s: &SshSession) {
+        let has_key = !s.ssh_key.trim().is_empty();
+        let has_passwd = resolve_session_password(s)
+            .map(|p| !p.trim().is_empty())
+            .unwrap_or(false);
+        if !has_key && !has_passwd {
+            self.ssh_prompt = Some(SshPrompt {
+                session: s.clone(),
+                password: String::new(),
+                title: format!("{}@{}:{}", s.user, s.host, s.port),
+            });
+            return;
+        }
+        self.do_open_ssh_conn(s);
+    }
+
+    /// 建 tab 并发起 SSH 连接（失败记录在 tab 状态）。
+    pub fn do_open_ssh_conn(&mut self, s: &SshSession) {
         let title = if s.alias.is_empty() {
             format!("SSH {}@{}", s.user, s.host)
         } else {
@@ -184,33 +357,24 @@ impl ComtoolApp {
         out
     }
 
-    /// 对话框「连接」按钮的处理。
+    /// 对话框「连接」按钮的处理（T8：先保存会话到 config，再连接）。
     pub fn do_connect(&mut self) {
         let d = std::mem::replace(&mut self.dialog, NewTabDialog::default());
         match d.mode {
             DialogMode::Serial => {
                 let port = d.port;
                 let baud = d.baud;
-                if !port.is_empty() {
+                if !port.trim().is_empty() {
+                    self.add_serial_session(&port, baud);
                     self.open_serial_session(port, baud);
                 }
             }
             DialogMode::Ssh => {
-                let sess = SshSession {
-                    key: String::new(),
-                    host: d.host.clone(),
-                    port: d.ssh_port.parse::<u16>().unwrap_or(22),
-                    user: d.user.clone(),
-                    alias: String::new(),
-                    ssh_key: String::new(),
-                    passwd_enc: String::new(),
-                    monitor: false,
-                    updated: 0,
-                    extra: Default::default(),
-                };
-                if !d.host.is_empty() {
-                    let _ = d.password; // M1.2 密码认证在 T7 接入 DPAPI 解密路径
-                    self.open_ssh_session(&sess);
+                let port = d.ssh_port.trim().parse::<u16>().unwrap_or(22);
+                if !d.host.trim().is_empty() && !d.user.trim().is_empty() {
+                    if let Some(sess) = self.add_ssh_session(&d.host, port, &d.user, &d.password) {
+                        self.open_ssh_session(&sess);
+                    }
                 }
             }
         }
@@ -359,9 +523,8 @@ impl ComtoolApp {
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.dialog.password)
                                     .password(true)
-                                    .hint_text("空 = 仅密钥"),
+                                    .hint_text("空 = 仅密钥；未保存密码的会话连接时会弹框重输"),
                             );
-                            ui.label("SSH 连接在 T7 实现，当前打开即占位。");
                         }
                     }
                     ui.separator();
@@ -378,6 +541,45 @@ impl ComtoolApp {
                 self.dialog_open = false;
             }
         }
+
+        // ── SSH 密码重输（仅本次连接使用，不写盘，T8） ──
+        if self.ssh_prompt.is_some() {
+            let mut ok = false;
+            let mut cancel = false;
+            egui::Window::new("SSH 密码")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(&ctx, |ui| {
+                    if let Some(p) = self.ssh_prompt.as_mut() {
+                        ui.label(&p.title);
+                        ui.label("该会话无可用密码（未保存或解密失败）。输入的密码仅用于本次连接，不写入配置。");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut p.password)
+                                .password(true)
+                                .hint_text("输入 SSH 密码"),
+                        );
+                        ui.horizontal(|ui| {
+                            if ui.button("连接").clicked() {
+                                ok = true;
+                            }
+                            if ui.button("取消").clicked() {
+                                cancel = true;
+                            }
+                        });
+                    }
+                });
+            if ok {
+                if let Some(mut p) = self.ssh_prompt.take() {
+                    if !p.password.trim().is_empty() {
+                        let _ = store_session_password(&mut p.session, &p.password); // 仅内存
+                        self.do_open_ssh_conn(&p.session);
+                    }
+                }
+            } else if cancel {
+                self.ssh_prompt = None;
+            }
+        }
     }
 }
 
@@ -387,10 +589,10 @@ impl eframe::App for ComtoolApp {
     }
 }
 
-/// 供 main 构造：加载配置 + 字体。
-pub fn create_app() -> Result<ComtoolApp, String> {
-    let cfg = AppConfig::load(&comtool_core::config::config_file())
-        .map_err(|e| format!("config load: {e}"))?;
+/// 供 main 构造：加载配置 + 字体。config_path 为 None 时用默认路径。
+pub fn create_app(config_path: Option<std::path::PathBuf>) -> Result<ComtoolApp, String> {
+    let path = config_path.unwrap_or_else(comtool_core::config::config_file);
+    let cfg = AppConfig::load(&path).map_err(|e| format!("config load: {e}"))?;
     let fonts = FontSet::load_system().map_err(|e| format!("fonts: {e}"))?;
-    Ok(ComtoolApp::new(cfg, fonts))
+    Ok(ComtoolApp::new(cfg, fonts, path))
 }

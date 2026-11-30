@@ -5,7 +5,7 @@ pub mod cred;
 pub mod error;
 
 pub use config::{AppConfig, SerialParams, SerialSession, SshSession};
-pub use cred::{decrypt_password, encrypt_password, CredError};
+pub use cred::{decrypt_password, encrypt_password, resolve_session_password, store_session_password, CredError};
 pub use error::{AppError, Result};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -4,11 +4,8 @@
 //! `--selftest-smoke`：headless 冒烟（pty 伪串口 → conn → term → CPU 光栅 →
 //! smoke.png + tab 状态保留断言），exit 0 通过 / 2 失败，不开窗口。
 
-mod app;
-mod sidebar;
-mod smoke;
-mod tabs;
-mod term_view;
+use comtool_app::app;
+use comtool_app::smoke;
 
 use eframe::egui;
 
@@ -16,6 +13,14 @@ fn main() {
     if std::env::args().any(|a| a == "--selftest-smoke") {
         std::process::exit(smoke::run());
     }
+
+    // T8：--config <path> 指定配置文件（默认 ~/.config/comtool-avalonia/config.json）。
+    let args: Vec<String> = std::env::args().collect();
+    let config_path = args
+        .iter()
+        .position(|a| a == "--config")
+        .and_then(|i| args.get(i + 1))
+        .map(std::path::PathBuf::from);
 
     // 渲染器选择：Linux 开发/CI 默认 glow（Xvfb+llvmpipe 下 wgpu 的
     // max_color_attachments 限制会触发 RequestDeviceError）；Windows 默认 wgpu（DX12）。
@@ -40,7 +45,7 @@ fn main() {
         opts,
         Box::new(
             move |_cc: &eframe::CreationContext| -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>> {
-                app::create_app()
+                app::create_app(config_path.clone())
                     .map(|a| Box::new(a) as Box<dyn eframe::App>)
                     .map_err(|e| Box::new(std::io::Error::new(std::io::ErrorKind::Other, e))
                         as Box<dyn std::error::Error + Send + Sync>)

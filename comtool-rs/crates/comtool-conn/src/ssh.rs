@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use comtool_core::{decrypt_password, AppError, SshSession};
+use comtool_core::{resolve_session_password, AppError, SshSession};
 use russh::keys::{load_secret_key, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{client, ChannelMsg};
 
@@ -277,12 +277,13 @@ pub fn open_ssh(s: &SshSession) -> Result<Box<dyn Conn>, AppError> {
         return Err(AppError::Other("ssh: empty user".into()));
     }
 
-    let passwd = if s.passwd_enc.trim().is_empty() {
-        String::new()
-    } else {
-        decrypt_password(&s.passwd_enc).map_err(|e| {
-            AppError::Other(format!("ssh: 密码解密失败（非 DPAPI 加密或跨机器？）: {e:?}"))
-        })?
+    let passwd = match resolve_session_password(s) {
+        Ok(p) => p,
+        Err(e) => {
+            return Err(AppError::Other(format!(
+                "ssh: 密码解密失败（非 DPAPI 加密或跨机器？）: {e:?}"
+            )))
+        }
     };
 
     let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>();

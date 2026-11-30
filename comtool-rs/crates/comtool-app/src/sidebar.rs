@@ -17,14 +17,15 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
             ui.heading("会话");
             ui.separator();
             ui.strong("串口会话");
-            if app.cfg.serial_sessions.is_empty() {
+            let serial_entries = app.serial_session_entries();
+            if serial_entries.is_empty() {
                 ui.label(egui::RichText::new("（无）").weak());
             }
-            for (i, s) in app.cfg.serial_sessions.iter().enumerate() {
-                let label = if s.name.is_empty() {
-                    s.serial.port.clone()
+            for (i, (name, port)) in serial_entries.iter().enumerate() {
+                let label = if *name == *port {
+                    port.clone()
                 } else {
-                    format!("{}  ({})", s.name, s.serial.port)
+                    format!("{name}  ({port})")
                 };
                 if ui.button(label).clicked() {
                     open_serial_idx = Some(i);
@@ -32,14 +33,16 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
             }
             ui.add_space(6.0);
             ui.strong("SSH 会话");
-            if app.cfg.ssh_sessions.is_empty() {
+            let ssh_entries = app.ssh_session_entries();
+            if ssh_entries.is_empty() {
                 ui.label(egui::RichText::new("（无）").weak());
             }
-            for (i, s) in app.cfg.ssh_sessions.iter().enumerate() {
-                let label = if s.alias.is_empty() {
-                    format!("{}@{}:{}", s.user, s.host, s.port)
+            for (i, (name, host)) in ssh_entries.iter().enumerate() {
+                let label = if *name == *host {
+                    name.clone()
                 } else {
-                    format!("{}  ({}@{})", s.alias, s.user, s.host)
+                    let s = &app.cfg.ssh_sessions[i];
+                    format!("{name}  ({}@{})", s.user, s.host)
                 };
                 if ui.button(label).clicked() {
                     open_ssh_idx = Some(i);

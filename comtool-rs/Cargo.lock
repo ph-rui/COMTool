@@ -887,6 +887,7 @@ dependencies = [
  "egui",
  "image",
  "libc",
+ "serde_json",
 ]
 
 [[package]]

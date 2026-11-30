@@ -157,3 +157,41 @@ pub fn store_session_password(s: &mut crate::SshSession, plain: &str) -> Result<
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sess() -> crate::SshSession {
+        crate::SshSession {
+            key: String::new(),
+            host: "h".into(),
+            port: 22,
+            user: "u".into(),
+            alias: String::new(),
+            ssh_key: String::new(),
+            passwd_enc: String::new(),
+            monitor: false,
+            updated: 0,
+            extra: Default::default(),
+        }
+    }
+
+    #[test]
+    fn empty_password_clears_field() {
+        let mut s = sess();
+        store_session_password(&mut s, "  ").unwrap();
+        assert!(s.passwd_enc.is_empty());
+        assert_eq!(resolve_session_password(&s).unwrap(), "");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn non_windows_plain_roundtrip() {
+        // 非 Windows 无 DPAPI：store/resolve 明文往返（开发环境约定）
+        let mut s = sess();
+        store_session_password(&mut s, "abc").unwrap();
+        assert_eq!(s.passwd_enc, "abc");
+        assert_eq!(resolve_session_password(&s).unwrap(), "abc");
+    }
+}
