@@ -160,7 +160,7 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                         if ui
                             .add_sized(
                                 [32.0, 28.0],
-                                egui::Button::new("☰")
+                                egui::Button::new(egui::RichText::new("≡").size(18.0))
                                     .selected(app.sidebar_tab == SidebarTab::Sessions),
                             )
                             .on_hover_text("会话（保存的会话列表）")
@@ -171,7 +171,7 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                         if ui
                             .add_sized(
                                 [32.0, 28.0],
-                                egui::Button::new("⚙")
+                                egui::Button::new(egui::RichText::new("⚙").size(16.0))
                                     .selected(app.sidebar_tab == SidebarTab::Tools),
                             )
                             .on_hover_text("工具（网络服务器/扫描仪）")

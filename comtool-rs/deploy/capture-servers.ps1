@@ -103,8 +103,9 @@ if ($main -eq [IntPtr]::Zero -or $child -eq [IntPtr]::Zero) {
 }
 
 # main left, child overlapping center: both windows visible in one screen.
-[void][SW]::SetWindowPos($main, [IntPtr]::Zero, 0, 0, 1024, 660, 0x14)
-[void][SW]::SetWindowPos($child, [IntPtr]::Zero, 142, 100, 740, 500, 0x14)
+[void][SW]::SetWindowPos($main, [IntPtr]::Zero, 0, 0, 1024, 700, 0x14)
+[void][SW]::SetWindowPos($child, [IntPtr]::Zero, 150, 120, 740, 520, 0x00)
+[void][SW]::SetForegroundWindow($child)
 Start-Sleep -Seconds 4
 $r = New-Object SW+R
 [void][SW]::GetWindowRect($child, [ref]$r)
