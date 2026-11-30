@@ -1,0 +1,240 @@
+//! 字体加载与按字符选字（主字体 + CJK 回退链）。
+//!
+//! 字体字节在加载时泄漏为 'static（进程启动一次性加载，与 C# 侧行为一致：
+//! 字体文件存活整个进程）。ttf_parser::Face 与 ab_glyph::FontRef 共享同一
+//! 份字节，分别用于度量（ink 探针/advance）与光栅化。
+
+use ab_glyph::FontRef;
+
+/// 与 C# 侧 terminal.fontSize 同义的默认字号（px）。
+pub const DEFAULT_SIZE_PX: f32 = 14.5;
+
+/// 主字体优先级（Windows 优先 Consolas，跨平台退到常见等宽字体）。
+const PRIMARY_FAMILIES: &[&str] = &[
+    "Consolas",
+    "Cascadia Mono",
+    "Menlo",
+    "DejaVu Sans Mono",
+    "Ubuntu Mono",
+    "Noto Sans Mono",
+];
+
+/// CJK 回退优先级。
+const CJK_FAMILIES: &[&str] = &[
+    "Microsoft YaHei UI",
+    "Microsoft YaHei",
+    "Noto Sans Mono CJK SC",
+    "Noto Sans CJK SC",
+    "Source Han Sans SC",
+    "WenQuanYi Micro Hei",
+    "PingFang SC",
+    "AR PL UKai CN",
+    "AR PL UMing CN",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FontKey {
+    pub id: u64,
+    pub name: &'static str,
+}
+
+/// 在 DEFAULT_SIZE_PX 下缓存的度量（px）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontMetrics {
+    pub size_px: f32,
+    pub ascent_px: f32,
+    pub descent_px: f32, // 正数
+    pub line_height_px: f32,
+    pub char_width_px: f32,
+}
+
+struct Entry {
+    key: FontKey,
+    face: ttf_parser::Face<'static>,
+    font: FontRef<'static>,
+    metrics: FontMetrics,
+}
+
+pub struct FontSet {
+    entries: Vec<Entry>,
+    next_id: u64,
+}
+
+impl Default for FontSet {
+    fn default() -> Self {
+        Self::new_empty()
+    }
+}
+
+impl FontSet {
+    fn new_empty() -> Self {
+        Self { entries: Vec::new(), next_id: 0 }
+    }
+
+    /// 从显式文件路径加载：第一个为主字体，其余为 CJK 回退链（测试用，
+    /// fixture 字体与产品同文件，免系统字体依赖）。
+    pub fn load_files(paths: &[&std::path::Path]) -> Result<Self, String> {
+        let mut set = Self::new_empty();
+        for (i, p) in paths.iter().enumerate() {
+            let name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("unknown")
+                .to_string();
+            let static_name: &'static str = Box::leak(name.into_boxed_str());
+            set.load_from_data(std::fs::read(p).map_err(|e| format!("read {}: {e}", p.display()))?, static_name, i == 0)?;
+        }
+        if set.entries.is_empty() {
+            return Err("load_files: empty path list".into());
+        }
+        Ok(set)
+    }
+
+    /// 从系统字体库加载：主字体按 PRIMARY_FAMILIES 优先级，CJK 按 CJK_FAMILIES。
+    /// 找不到主字体时回退到任意等宽字体；两者皆无 → Err。
+    pub fn load_system() -> Result<Self, String> {
+        let mut db = fontdb::Database::new();
+        db.load_system_fonts();
+
+        let pick = |priorities: &[&str]| -> Option<(fontdb::FaceInfo, String)> {
+            db.faces().find(|info| {
+                priorities.iter().any(|want| {
+                    info.families.iter().any(|(fam, _)| fam.eq_ignore_ascii_case(want))
+                })
+            })
+            .map(|info| {
+                let name = info
+                    .families
+                    .first()
+                    .map(|(f, _)| f.clone())
+                    .unwrap_or_else(|| priorities[0].to_string());
+                (info.clone(), name)
+            })
+        };
+
+        let mut set = Self::new_empty();
+        match pick(PRIMARY_FAMILIES) {
+            Some((info, name)) => {
+                let static_name: &'static str = Box::leak(name.clone().into_boxed_str());
+                set.load_face_info(&db, &info, static_name)?;
+            }
+            None => {
+                return Err("load_system: no monospace primary font found".into());
+            }
+        }
+        if let Some((info, name)) = pick(CJK_FAMILIES) {
+            let static_name: &'static str = Box::leak(name.into_boxed_str());
+            // 主字体本身含 CJK 时（如 Noto CJK 同时被选为主），跳过重复加载
+            if !set.entries.iter().any(|e| e.key.name == static_name) {
+                let _ = set.load_face_info(&db, &info, static_name);
+            }
+        }
+        Ok(set)
+    }
+
+    fn load_face_info(&mut self, db: &fontdb::Database, info: &fontdb::FaceInfo, name: &'static str) -> Result<(), String> {
+        let (source, index) = db.face_source(info.id).ok_or("face_source: no source")?;
+        match &source {
+            fontdb::Source::File(path) => {
+                let data = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+                self.load_from_data_index(data, name, index)
+            }
+            fontdb::Source::Binary(b) => self.load_from_data_index(b.as_ref().as_ref().to_vec(), name, index),
+            _ => Err("fontdb source: shared file mapping unsupported".into()),
+        }
+    }
+
+    fn load_from_data(&mut self, data: Vec<u8>, name: &'static str, primary: bool) -> Result<(), String> {
+        let _ = primary;
+        self.load_from_data_index(data, name, 0)
+    }
+
+    fn load_from_data_index(&mut self, data: Vec<u8>, name: &'static str, face_index: u32) -> Result<(), String> {
+        // 字体字节泄漏为 'static：进程启动一次性加载，Face 与 FontRef 共享同一份
+        let data: &'static [u8] = Box::leak(data.into_boxed_slice());
+        let face = ttf_parser::Face::parse(data, face_index)
+            .map_err(|e| format!("parse font {name}: {e:?}"))?;
+        let font = FontRef::try_from_slice_and_index(data, face_index)
+            .map_err(|e| format!("fontref {name}: {e:?}"))?;
+
+        let upm = face.units_per_em() as f32;
+        let size = DEFAULT_SIZE_PX;
+        let ascent_px = (face.ascender() as f32 / upm) * size;
+        let descent_px = (face.descender() as f32 / upm).abs() * size;
+        let zero_gid = face.glyph_index('0');
+        let char_width_px = zero_gid
+            .and_then(|g| face.glyph_hor_advance(g))
+            .map(|adv| (adv as f32 / upm) * size)
+            .unwrap_or(size * 0.6);
+
+        let key = FontKey { id: self.next_id, name };
+        self.next_id += 1;
+        self.entries.push(Entry {
+            key,
+            face,
+            font,
+            metrics: FontMetrics {
+                size_px: size,
+                ascent_px,
+                descent_px,
+                line_height_px: ascent_px + descent_px,
+                char_width_px,
+            },
+        });
+        Ok(())
+    }
+
+    pub fn primary(&self) -> &FontKey {
+        &self.entries[0].key
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// 主字体含字形 → 主；否则按回退链顺序取第一个含该字形的；都无 → 主字体（渲染方决定兜底）。
+    pub fn font_for(&self, c: char) -> &FontKey {
+        for e in self.entries.iter() {
+            // Some(0) = 映射到 .notdef，视为不含该字形
+            if matches!(e.face.glyph_index(c), Some(g) if g.0 != 0) {
+                return &e.key;
+            }
+        }
+        self.primary()
+    }
+
+    pub fn key_by_id(&self, id: u64) -> Option<&FontKey> {
+        self.entries.iter().find(|e| e.key.id == id).map(|e| &e.key)
+    }
+
+    pub fn face(&self, key: &FontKey) -> &ttf_parser::Face<'static> {
+        &self
+            .entries
+            .iter()
+            .find(|e| e.key.id == key.id)
+            .expect("font key not in FontSet")
+            .face
+    }
+
+    pub fn font_ref(&self, key: &FontKey) -> &FontRef<'static> {
+        &self
+            .entries
+            .iter()
+            .find(|e| e.key.id == key.id)
+            .expect("font key not in FontSet")
+            .font
+    }
+
+    pub fn metrics(&self, key: &FontKey) -> &FontMetrics {
+        &self
+            .entries
+            .iter()
+            .find(|e| e.key.id == key.id)
+            .expect("font key not in FontSet")
+            .metrics
+    }
+}

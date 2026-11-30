@@ -3,12 +3,20 @@
 //! - `term`：alacritty_terminal 封装（write/resize/scroll/可见区快照/颜色解析）
 //! - `keys`：按键 → xterm 字节序列（纯函数）
 //! - `selftest`：raw4 真实字节流内嵌数据与解码
-//! M1.3 增加 `fontmap` / `cjk` / `draw`（CJK ink 居中 + FrameDraw + CPU 光栅）。
+//! - `fontmap`：字体加载与按字符选字（主字体 + CJK 回退链）
+//! - `cjk`：CJK 宽字符 ink 居中算法（与 C# WideGlyphVerticalOffset 同式）
+//! - `draw`：FrameDraw 帧模型 + CPU 光栅化（像素自检基准）
 
+pub mod cjk;
+pub mod draw;
+pub mod fontmap;
 pub mod keys;
 pub mod selftest;
 pub mod term;
 
+pub use cjk::{ink_center_em, CjkOffset};
+pub use draw::{build_frame, rasterize, FrameDraw, GlyphDraw, RasterMetrics};
+pub use fontmap::{FontKey, FontMetrics, FontSet, DEFAULT_SIZE_PX};
 pub use keys::{key_to_bytes, Key, Modifiers};
 pub use selftest::{raw4_bytes, EXPECTED_LEN, SPLIT_AT};
 pub use term::{CellInfo, CursorState, Term};

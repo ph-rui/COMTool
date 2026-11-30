@@ -205,6 +205,11 @@ impl Term {
             .collect()
     }
 
+    /// 空格子默认背景色（模板格 bg，随 OSC 11 等动态设置联动）。
+    pub fn default_bg(&self) -> u32 {
+        resolve_color(self.term.grid().cursor.template.bg, &self.term.colors())
+    }
+
     pub fn cursor(&self) -> CursorState {
         let content = self.term.renderable_content();
         let off = self.term.grid().display_offset() as i32;
