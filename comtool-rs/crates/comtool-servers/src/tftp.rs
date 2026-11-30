@@ -613,7 +613,15 @@ mod tests {
         server.stop();
         assert!(!server.is_running());
 
-        let rebound = UdpSocket::bind(("0.0.0.0", port));
+        // Windows 关闭 UDP 端点后端口释放略有延迟，重试最多 1 s。
+        let mut rebound = UdpSocket::bind(("0.0.0.0", port));
+        for _ in 0..20 {
+            if rebound.is_ok() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+            rebound = UdpSocket::bind(("0.0.0.0", port));
+        }
         assert!(rebound.is_ok(), "port {port} still bound: {rebound:?}");
     }
 

@@ -50,7 +50,9 @@ fn protect_op(data: &[u8], unprotect: bool) -> Result<Vec<u8>, CredError> {
 
     const CRYPTPROTECT_UI_FORBIDDEN: c_ulong = 0x1;
 
-    // edition 2024: extern 块须显式 unsafe
+    // edition 2024: extern 块须显式 unsafe；crypt32 在测试二进制里不会由
+    // 其他依赖间接引入，显式声明链接库。
+    #[link(name = "crypt32")]
     unsafe extern "system" {
         fn CryptProtectData(
             data_in: *const Cryptoidata,
