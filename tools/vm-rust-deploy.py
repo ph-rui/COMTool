@@ -28,7 +28,8 @@ REMOTE_SRC = r"D:\Users\zhangrui\comtool-rs"
 APPDIR = r"C:\Users\zhangrui\COMTool-Rust"
 ART = "/tmp/opencode/vm-rust-artifacts"
 
-PS1S = ("setup-vm-rust.ps1", "build-vm.ps1", "selftest-vm.ps1", "screenshot.ps1")
+PS1S = ("setup-vm-rust.ps1", "build-vm.ps1", "selftest-vm.ps1", "screenshot.ps1",
+        "capture-app2.ps1")
 
 
 def log(m):
@@ -87,10 +88,17 @@ def main():
                        check=True)
         sftp.put(TARBALL, REMOTE_HOME + r"\comtool-rs-src.tgz")
         log("uploaded %d KB" % (os.path.getsize(TARBALL) // 1024))
+        # 保留 target/ 构建缓存：挪出→清源→解压→挪回（增量编译省时，M1 全量 40min）。
         ps = (
+            "if (Test-Path 'D:\\Users\\zhangrui\\comtool-rs\\target') { "
+            "Move-Item 'D:\\Users\\zhangrui\\comtool-rs\\target' "
+            "'D:\\Users\\zhangrui\\comtool-rs-target-bak' -Force } ; "
             "Remove-Item -Recurse -Force 'D:\\Users\\zhangrui\\comtool-rs' "
-            "-ErrorAction SilentlyContinue; "
-            "tar -xf 'D:\\Users\\zhangrui\\comtool-rs-src.tgz' -C 'D:\\Users\\zhangrui'; "
+            "-ErrorAction SilentlyContinue ; "
+            "tar -xf 'D:\\Users\\zhangrui\\comtool-rs-src.tgz' -C 'D:\\Users\\zhangrui' ; "
+            "if (Test-Path 'D:\\Users\\zhangrui\\comtool-rs-target-bak') { "
+            "Move-Item 'D:\\Users\\zhangrui\\comtool-rs-target-bak' "
+            "'D:\\Users\\zhangrui\\comtool-rs\\target' -Force } ; "
             "Test-Path 'D:\\Users\\zhangrui\\comtool-rs\\Cargo.toml'"
         )
         rc, out, _ = run_cmd('powershell -NoProfile -Command "%s"' % ps, t=600)

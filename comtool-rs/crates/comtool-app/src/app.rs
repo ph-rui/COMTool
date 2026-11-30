@@ -614,6 +614,31 @@ impl ComtoolApp {
                 };
                 self.dialog_open = true;
             }
+            // COMTOOL_RS_DEMO_REMOVE=<会话 id>：首帧打开对应移除确认窗（T7 截图用；
+            // 无人点击 Remove，进程由脚本终止，不落盘）。
+            if let Ok(id) = std::env::var("COMTOOL_RS_DEMO_REMOVE") {
+                let sections =
+                    crate::sidebar::build_sections(&self.cfg, &self.ports, &self.tab_states());
+                for sec in &sections {
+                    for row in &sec.rows {
+                        if row.id == id {
+                            let question = match row.kind {
+                                crate::sidebar::SessionKind::Serial => {
+                                    "Remove this serial session?"
+                                }
+                                crate::sidebar::SessionKind::Ssh => "Remove this SSH session?",
+                            };
+                            self.remove_confirm = Some(RemoveConfirm {
+                                kind: row.kind,
+                                id: row.id.clone(),
+                                question: question.into(),
+                                detail: row.title.clone(),
+                            });
+                            break;
+                        }
+                    }
+                }
+            }
         }
 
         // ── 顶部 tab 条 ──
