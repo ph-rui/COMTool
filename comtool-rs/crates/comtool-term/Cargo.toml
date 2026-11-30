@@ -1,0 +1,16 @@
+[package]
+name = "comtool-term"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ab_glyph = { workspace = true }
+alacritty_terminal = { workspace = true }
+base64 = { workspace = true }
+comtool-core = { workspace = true }
+flate2 = { workspace = true }
+fontdb = { workspace = true }
+image = { workspace = true }
+thiserror = { workspace = true }
+ttf-parser = { workspace = true }

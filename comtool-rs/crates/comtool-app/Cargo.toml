@@ -1,0 +1,12 @@
+[package]
+name = "comtool-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+comtool-conn = { workspace = true }
+comtool-core = { workspace = true }
+comtool-term = { workspace = true }
+eframe = { workspace = true }
+egui = { workspace = true }

@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/comtool-core",
+    "crates/comtool-term",
+    "crates/comtool-conn",
+    "crates/comtool-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "LGPL-3.0-or-later"
+
+[workspace.dependencies]
+ab_glyph = "0.2"
+alacritty_terminal = "0.26"
+base64 = "0.22"
+eframe = { version = "0.37", features = ["glow", "__screenshot"] }
+egui = "0.37"
+flate2 = "1"
+fontdb = "0.24"
+image = { version = "0.25", default-features = false, features = ["png"] }
+russh = "0.65"
+serialport = "4.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
+ttf-parser = "0.25"
+comtool-core = { path = "crates/comtool-core" }
+comtool-term = { path = "crates/comtool-term" }
+comtool-conn = { path = "crates/comtool-conn" }
+
+[profile.release]
+opt-level = 3
