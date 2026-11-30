@@ -703,42 +703,57 @@ impl ComtoolApp {
         if self.dialog_open {
             let port_options = self.port_options();
             let mut open = true;
-            egui::Window::new("Connection settings")
+            egui::Window::new("terminal - Connection settings")
                 .collapsible(false)
                 .resizable(false)
                 .min_size(egui::vec2(340.0, 0.0))
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(&ctx, |ui| {
+                    // C# 连接类型是 ComboBox（Serial/SSH/Telnet/TCP）；WP1 只有 Serial/SSH，
+                    // Telnet/TCP 在 WP3 追加。
                     ui.horizontal(|ui| {
-                        ui.radio_value(&mut self.dialog.mode, DialogMode::Serial, "Serial");
-                        ui.radio_value(&mut self.dialog.mode, DialogMode::Ssh, "SSH");
+                        ui.label("Connection");
+                        let current = match self.dialog.mode {
+                            DialogMode::Serial => "Serial",
+                            DialogMode::Ssh => "SSH",
+                        };
+                        egui::ComboBox::from_id_salt("conn_type")
+                            .selected_text(current)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut self.dialog.mode,
+                                    DialogMode::Serial,
+                                    "Serial",
+                                );
+                                ui.selectable_value(&mut self.dialog.mode, DialogMode::Ssh, "SSH");
+                            });
                     });
                     ui.separator();
                     match self.dialog.mode {
                         DialogMode::Serial => {
                             // Port：实时枚举下拉（选中才写回）+ 手动输入框（文本为准）
-                            if !port_options.is_empty() {
-                                let mut idx = self.dialog.port_index.min(port_options.len() - 1);
-                                let before = idx;
-                                egui::ComboBox::from_label("Port")
-                                    .selected_text(if self.dialog.port.trim().is_empty() {
-                                        "选择端口".into()
-                                    } else {
-                                        self.dialog.port.clone()
-                                    })
-                                    .show_index(
-                                        ui,
-                                        &mut idx,
-                                        port_options.len(),
-                                        |i| port_options[i].0.clone(),
-                                    );
-                                if idx != before {
-                                    self.dialog.port = port_options[idx].1.clone();
-                                    self.dialog.port_index = idx;
-                                }
-                            }
                             ui.horizontal(|ui| {
                                 ui.label("Port");
+                                if !port_options.is_empty() {
+                                    let mut idx = self.dialog.port_index.min(port_options.len() - 1);
+                                    let before = idx;
+                                    egui::ComboBox::from_id_salt("port_combo")
+                                        .selected_text(if self.dialog.port.trim().is_empty() {
+                                            "No serial ports".into()
+                                        } else {
+                                            self.dialog.port.clone()
+                                        })
+                                        .show_index(
+                                            ui,
+                                            &mut idx,
+                                            port_options.len(),
+                                            |i| port_options[i].0.clone(),
+                                        );
+                                    if idx != before {
+                                        self.dialog.port = port_options[idx].1.clone();
+                                        self.dialog.port_index = idx;
+                                    }
+                                }
                                 ui.text_edit_singleline(&mut self.dialog.port);
                             });
                             ui.horizontal(|ui| {
@@ -749,7 +764,7 @@ impl ComtoolApp {
                                 );
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Databytes");
+                                ui.label("DataBytes");
                                 for b in [5u8, 6, 7, 8] {
                                     ui.selectable_value(&mut self.dialog.bytesize, b, format!("{b}"));
                                 }
@@ -800,17 +815,13 @@ impl ComtoolApp {
                             });
                             ui.horizontal(|ui| {
                                 ui.label("Key file");
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.dialog.keyfile)
-                                        .hint_text("PEM 路径；空 = 仅密码认证"),
-                                );
+                                ui.add(egui::TextEdit::singleline(&mut self.dialog.keyfile));
                             });
                             ui.horizontal(|ui| {
                                 ui.label("Password");
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.dialog.password)
-                                        .password(true)
-                                        .hint_text("空 = 仅密钥"),
+                                        .password(true),
                                 );
                             });
                             ui.checkbox(
@@ -825,15 +836,21 @@ impl ComtoolApp {
                         )));
                     }
                     ui.separator();
-                    ui.horizontal(|ui| {
-                        if ui.button("连接").clicked() {
-                            self.dialog.error = None;
-                            self.do_connect();
-                        }
-                        if ui.button("取消").clicked() || ui.button("×").clicked() {
-                            open = false;
-                        }
-                    });
+                    // C# ConnectionSettingsWindow：单个通栏蓝色 OPEN 按钮 + 底部「✕  Close」
+                    let open_btn = egui::Button::new(
+                        egui::RichText::new("OPEN").color(egui::Color32::WHITE),
+                    )
+                    .fill(egui::Color32::from_rgb(0x0f, 0x88, 0xeb));
+                    if ui
+                        .add_sized([ui.available_width(), 28.0], open_btn)
+                        .clicked()
+                    {
+                        self.dialog.error = None;
+                        self.do_connect();
+                    }
+                    if ui.button("✕  Close").clicked() {
+                        open = false;
+                    }
                 });
             if !open {
                 self.dialog_open = false;
