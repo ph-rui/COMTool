@@ -7,7 +7,7 @@
 
 use comtool_core::{session, AppConfig, SerialSession, SshSession};
 
-use crate::app::ComtoolApp;
+use crate::app::{ComtoolApp, DialogMode, NewTabDialog, RemoveConfirm};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SessionKind {
@@ -129,49 +129,102 @@ pub fn build_sections(
     out
 }
 
+/// 状态点颜色（对齐 C# SessionItem.IconBrush）。
+fn state_color(state: ConnState) -> egui::Color32 {
+    match state {
+        ConnState::Idle => egui::Color32::from_rgb(0x90, 0xA4, 0xAE),
+        ConnState::Connecting => egui::Color32::from_rgb(0x15, 0x65, 0xC0),
+        ConnState::Open => egui::Color32::from_rgb(0x43, 0xA0, 0x47),
+    }
+}
+
 pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
-    let sections = build_sections(&app.cfg, &app.ports, &[]);
+    let tab_states = app.tab_states();
+    let sections = build_sections(&app.cfg, &app.ports, &tab_states);
     egui::Panel::left("comtool_sidebar")
         .default_size(220.0)
         .show(ui, |ui| {
-            ui.heading("User sessions");
+            // 头部：标题 + ＋ 新建（C# 侧栏头部 + flyout；Telnet/TCP/Local 条目随 WP3 补）
+            ui.horizontal(|ui| {
+                ui.heading("User sessions");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.menu_button("＋", |ui| {
+                        if ui.button("串口会话").clicked() {
+                            app.dialog = NewTabDialog::default();
+                            app.dialog.mode = DialogMode::Serial;
+                            app.dialog_open = true;
+                        }
+                        if ui.button("SSH 会话").clicked() {
+                            app.dialog = NewTabDialog::default();
+                            app.dialog.mode = DialogMode::Ssh;
+                            app.dialog_open = true;
+                        }
+                    });
+                });
+            });
             ui.separator();
             for sec in &sections {
                 ui.strong(&sec.title);
                 for row in &sec.rows {
-                    let (kind, id, title, sub) = (row.kind, row.id.clone(), row.title.clone(), row.sub.clone());
-                    let resp = ui.horizontal(|ui| {
-                        ui.label(&title);
-                    }).response;
-                    if let Some(sub) = &sub {
-                        ui.add_enabled(false, egui::Label::new(egui::RichText::new(sub).small().weak()));
+                    let (kind, id, title, sub, state) = (
+                        row.kind,
+                        row.id.clone(),
+                        row.title.clone(),
+                        row.sub.clone(),
+                        row.state,
+                    );
+                    let detail = title.clone();
+                    let row_resp = ui.horizontal(|ui| {
+                        let (dot, _) =
+                            ui.allocate_exact_size(egui::vec2(10.0, 16.0), egui::Sense::hover());
+                        ui.painter().circle_filled(dot.center(), 3.5, state_color(state));
+                        ui.add_space(4.0);
+                        ui.vertical(|ui| {
+                            ui.label(&title);
+                            if let Some(sub) = &sub {
+                                ui.label(egui::RichText::new(sub).small().weak());
+                            }
+                        });
+                    })
+                    .response;
+                    // 行整体可点（打开会话）；右键弹 打开/编辑/移除 菜单（popup memory 跨帧自管理）
+                    let row_resp = ui.interact(
+                        row_resp.rect,
+                        row_resp.id,
+                        egui::Sense::hover() | egui::Sense::click(),
+                    );
+                    if row_resp.clicked() {
+                        app.open_session(kind, &id);
                     }
-                    if resp.clicked() {
-                        match kind {
-                            SessionKind::Serial => {
-                                if let Some(s) = app
-                                    .cfg
-                                    .serial_sessions
-                                    .iter()
-                                    .find(|s| session::normalize_port_name(&s.port) == id)
-                                {
-                                    let s = s.clone();
-                                    app.open_serial_session(&s);
-                                }
-                            }
-                            SessionKind::Ssh => {
-                                if let Some(s) = app.cfg.ssh_sessions.iter().find(|s| s.key == id) {
-                                    let s = s.clone();
-                                    app.open_ssh_session(&s);
-                                }
-                            }
+                    row_resp.container_context_menu(|ui| {
+                        if ui.button("打开").clicked() {
+                            app.open_session(kind, &id);
+                            ui.close();
                         }
-                    }
+                        if ui.button("编辑会话").clicked() {
+                            app.edit_session(kind, &id);
+                            ui.close();
+                        }
+                        if ui.button("移除会话").clicked() {
+                            let question = match kind {
+                                SessionKind::Serial => "Remove this serial session?",
+                                SessionKind::Ssh => "Remove this SSH session?",
+                            };
+                            app.remove_confirm = Some(RemoveConfirm {
+                                kind,
+                                id: id.clone(),
+                                question: question.into(),
+                                detail,
+                            });
+                            ui.close();
+                        }
+                    });
                 }
                 ui.add_space(6.0);
             }
         });
 }
+
 
 #[cfg(test)]
 mod tests {

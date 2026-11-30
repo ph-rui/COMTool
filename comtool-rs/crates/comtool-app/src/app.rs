@@ -36,6 +36,14 @@ pub struct SshPrompt {
     pub title: String,
 }
 
+/// 移除会话确认框状态（M2-WP1 T4；C# ConfirmDialog 对齐，问句英文）。
+pub struct RemoveConfirm {
+    pub kind: crate::sidebar::SessionKind,
+    pub id: String,
+    pub question: String,
+    pub detail: String,
+}
+
 pub struct NewTabDialog {
     pub mode: DialogMode,
     pub port: String,
@@ -75,6 +83,8 @@ pub struct ComtoolApp {
     pub cfg_path: std::path::PathBuf,
     /// SSH 密码重输对话框状态（T8）；None = 未打开
     pub ssh_prompt: Option<SshPrompt>,
+    /// 移除会话确认框状态（M2-WP1 T4）；None = 未打开
+    pub remove_confirm: Option<RemoveConfirm>,
 }
 
 impl ComtoolApp {
@@ -90,6 +100,7 @@ impl ComtoolApp {
             dialog: NewTabDialog::default(),
             cfg_path,
             ssh_prompt: None,
+            remove_confirm: None,
         };
         app.new_tab_plain("终端 1");
         app
@@ -521,11 +532,7 @@ impl ComtoolApp {
                         }
                     });
                 }
-                ui.separator();
-                if ui.button("＋ 新建").clicked() {
-                    self.dialog = NewTabDialog::default();
-                    self.dialog_open = true;
-                }
+                // M2-WP1：新建入口移至侧栏头部「＋」（C# 对齐），tab 条只留 tab + 状态
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(tab) = self.tabs.get(self.active) {
                         ui.label(egui::RichText::new(Self::status_text(tab)).small());
@@ -551,7 +558,7 @@ impl ComtoolApp {
             });
         } else {
             egui::CentralPanel::default().show(ui, |ui| {
-                ui.label("点击右上角 ＋ 新建终端（串口 / SSH）");
+                ui.label("点击左侧栏 ＋ 新建会话（串口 / SSH）");
             });
         }
 
@@ -660,6 +667,39 @@ impl ComtoolApp {
                 }
             } else if cancel {
                 self.ssh_prompt = None;
+            }
+        }
+
+        // ── 移除会话确认（M2-WP1 T4，C# ConfirmDialog 对齐）──
+        if self.remove_confirm.is_some() {
+            let mut removed = false;
+            let mut cancelled = false;
+            if let Some(rc) = self.remove_confirm.as_ref() {
+                egui::Window::new("Remove session")
+                    .collapsible(false)
+                    .resizable(false)
+                    .min_size(egui::vec2(320.0, 0.0))
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .show(&ctx, |ui| {
+                        ui.label(&rc.question);
+                        ui.label(egui::RichText::new(&rc.detail).strong());
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Remove").clicked() {
+                                removed = true;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                cancelled = true;
+                            }
+                        });
+                    });
+            }
+            if removed {
+                if let Some(rc) = self.remove_confirm.take() {
+                    self.remove_session(rc.kind, &rc.id);
+                }
+            } else if cancelled {
+                self.remove_confirm = None;
             }
         }
     }
