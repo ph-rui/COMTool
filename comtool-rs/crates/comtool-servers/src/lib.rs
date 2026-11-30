@@ -10,8 +10,10 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 pub mod pathguard;
+pub mod tftp;
 
 pub use pathguard::{has_parent_segment, join_under_root, JoinMode};
+pub use tftp::{TftpConfig, TftpServer};
 
 /// 引擎写给 UI 的待处理日志。多线程 push，UI 每帧 drain。
 #[derive(Clone, Default)]
