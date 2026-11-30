@@ -6,13 +6,13 @@
 
 **Architecture:** 协议引擎全部用 `std`（`UdpSocket` / `TcpListener`）手写，独立 crate `comtool-servers`，每个服务器一个后台线程，`start()` 同步绑定（绑定失败立即返回错误），`stop()` 置停止标志后线程在 250 ms 内退出。配置模型（`servers.{http,tftp,ftp}`）沉到 `comtool-core`，未知字段经 `#[serde(flatten)] extra` 原样保留。宿主状态机（行模型、日志时间戳与 500 行上限、运行时限）放在 `comtool-app/src/servers_ui.rs`，不依赖 egui，可 headless 测试；窗口绘制放在 `comtool-app/src/servers_view.rs`。
 
-**Tech Stack:** Rust 2024 / egui(eframe) 0.37 / serde / `std::net` + `std::thread`。**本 WP 不新增任何外部依赖**（C# 三个引擎同样只用 BCL；`tiny_http`/`tftp`/`ftp` 等 crate 不引入，避免额外许可证与 VM 构建取包风险）。
+**Tech Stack:** Rust 2024 / egui(eframe) 0.37 / serde / `std::net` + `std::thread`。协议引擎不新增依赖（C# 三个引擎同样只用 BCL；`tiny_http`/`tftp`/`ftp` 等 crate 不引入）。UI 仅在 Windows 目标新增 `rfd 0.18`（MIT）用于文件夹选择；其他平台不引入该依赖，浏览按钮不可用。
 
 **Spec:** `docs/superpowers/specs/2026-11-30-comtool-rust-parity-roadmap.md`（M2 范围第 1–3 条；§2.4 服务器列表；M3 依赖本 WP 的「服务器宿主框架 + 配置存储 + 日志组件」）
 
 ## Global Constraints
 
-- 依赖仅限 MIT/Apache/BSD；本 WP **不新增依赖**。需要的能力用 `std` 实现（TFTP UDP、FTP/HTTP TCP、路径守卫、时间戳）。
+- 依赖仅限 MIT/Apache/BSD。协议引擎用 `std` 实现（TFTP UDP、FTP/HTTP TCP、路径守卫、时间戳）；唯一新增依赖是 Windows 目标的 `rfd 0.18`（MIT，文件夹选择），记入 `LICENSES.md`。
 - config.json 与 C# 双向兼容：`servers` 由「未知字段原样透传」改为显式建模 `http/tftp/ftp`，其余 `ssh/telnet/nfs/vnc/cron/iperf` 仍经 `ServerSettings.extra` 原样保留；三个已知段内的未知键经各自 `extra` 保留。写盘不得丢字段、不得改其他值。
 - 默认值、JSON 键名、字段类型逐一按 C# `ServerSettings.cs`：`http{port:80,rootDirectory:"",allowDirectoryListing:true,enableRuntimeLimit:true,runtimeSeconds:3600}`、`tftp{port:69,rootDirectory:"",showDownloadInfo:true,showUploadInfo:true,…}`、`ftp{port:21,rootDirectory:"",username:"",password:"",allowAnonymous:true,useUtf8:false,promptOnConnect:true,…}`。
 - 协议行为以 C# 源码为准（详见各 Task 的「语义」小节），包括**已知的简化**：TFTP 只支持 octet（netascii 当 octet）、无选项协商；FTP 仅被动模式、LIST 用 ASCII；HTTP 无 Range/keep-alive/上传。
@@ -689,6 +689,8 @@ git commit -m "feat(rust): 服务器宿主状态机（根目录解析/启动停�
 - Modify: `comtool-rs/crates/comtool-app/src/lib.rs`（`pub mod servers_view;`）
 - Modify: `comtool-rs/crates/comtool-app/src/app.rs`（字段 + `ui()` 调用 + 调试钩子）
 - Modify: `comtool-rs/crates/comtool-app/src/sidebar.rs`（40 px 侧栏轨：会话 / 工具）
+- Modify: `comtool-rs/crates/comtool-app/Cargo.toml`（Windows 目标新增 `rfd`）
+- Modify: `comtool-rs/LICENSES.md`（登记 rfd 0.18 / MIT）
 
 **Interfaces:**
 - `ComtoolApp` 新增字段：
@@ -713,8 +715,38 @@ pub enum SidebarTab { Sessions, Tools }
 pub fn draw_servers_window(app: &mut ComtoolApp, ctx: &egui::Context);
 ```
 
-**窗口与控件（文案逐字对齐 C#）：**
-- 标题 `Servers management`；`egui::Window` 居中，初始 740×472 左右，`resizable(true)`，`collapsible(false)`；关闭（✕）只置 `servers_open=false`，停止逻辑不触发。
+**窗口形态（用户已选：独立系统窗口）：**
+
+```toml
+# comtool-app/Cargo.toml
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.18", default-features = false }
+```
+
+```rust
+// servers_view.rs：每个主窗口帧调用；servers_open=false 时不再 show → 子窗口消失
+pub fn draw_servers_window(app: &mut ComtoolApp, ctx: &egui::Context) {
+    if !app.servers_open { return; }
+    let id = egui::ViewportId::from_hash_of("comtool_servers");
+    let builder = egui::ViewportBuilder::default()
+        .with_title("Servers management")
+        .with_inner_size([740.0, 472.0])
+        .with_min_inner_size([740.0, 472.0])
+        .with_resizable(true);
+    ctx.show_viewport_immediate(id, builder, |ctx, _class| {
+        if ctx.input(|i| i.viewport().close_requested()) {
+            app.servers_open = false;
+            app.save_servers_config();     // 关窗保存（C# 同）
+            return;
+        }
+        egui::CentralPanel::default().show(ctx, |ui| { draw_body(app, ui); });
+    });
+}
+```
+
+- 使用 `show_viewport_immediate`（eframe 桌面端 `embed_viewports=false`，glow 后端会创建真正的顶层窗口；若运行时报无多窗口能力，函数会自动退化为内嵌 Window，UI 仍可用）。**T8 必须截图确认是独立顶层窗口**。
+- 标题 `Servers management`；初始 740×472，最小同尺寸，可缩放；关闭（标题栏 ✕）只置 `servers_open=false` 并保存配置，停止逻辑不触发。
+- 文件夹选择：`pick_folder(title, current) -> Option<PathBuf>`。Windows 下调用 `rfd::FileDialog::new().set_title(title).set_directory(current).pick_folder()`（阻塞式原生对话框）；非 Windows 返回 `None`，按钮禁用。`根目录` 行右侧加 `浏览…` 按钮，三个面板的标题分别为 `选择 TFTP 服务器根目录` / `选择 FTP 服务器根目录` / `选择 HTTP 服务器根目录`（与 C# 一致）。
 - 左侧 9 行（顺序固定 `ServerKind::ALL`）：行名 + `▶`（未运行可点）、`■`（运行中可点）、`⚙`（选中该行），右侧倒计时 `(N)`；选中行高亮。
 - 右侧：未选中时 `欢迎使用` / `COMTool 网络服务器`；选中后按类型：
   - **TFTP**：标题 `TFTP 服务器设置`；`根目录` 文本框；`下载成功后显示信息` 复选框；`上传成功后显示信息`；`监听端口` DragValue 1–65535；`服务器运行时间` DragValue 1–86400 + `秒`；`服务器输出` + 日志。
@@ -725,8 +757,7 @@ pub fn draw_servers_window(app: &mut ComtoolApp, ctx: &egui::Context);
 - 日志区：`egui::ScrollArea` + 等宽 11 px，自动滚到底部（`stick_to_bottom(true)`）；无列头。
 - 编辑即写回 `app.cfg.servers.*`（内存）；`确定`/关窗与「启动成功」时 `app.cfg.save(&app.cfg_path)`（失败写一行日志，不 panic）。
 - FTP 面板首次打开且 `username` 为空时，用 `ftp_default_username()` 填充内存值（C# 构造 VM 时同语义）。
-- 根目录无「浏览…」按钮（无 rfd 依赖，与 WP1 Key file 同处理）；已知偏离。
-- 启动/停止后保持窗口打开；运行中每 1 s 重绘（`ctx.request_repaint_after(Duration::from_secs(1))`），并调用 `servers.pump_logs()` / `servers.tick(now)`；应用退出（`Drop for ComtoolApp` 或 `eframe::App::on_exit`）调用 `servers.stop_all()`。
+- 启动/停止后保持窗口打开；主窗口与子窗口运行中每 1 s 重绘（`ctx.request_repaint_after(Duration::from_secs(1))`），并调用 `servers.pump_logs()` / `servers.tick(now)`；应用退出（`Drop for ComtoolApp` 或 `eframe::App::on_exit`）调用 `servers.stop_all()`。
 - 调试钩子（T8 截图用，首帧生效）：`COMTOOL_RS_DEMO_SERVERS=1` 打开窗口；`=tftp|ftp|http|ssh|…` 打开并选中对应行；`COMTOOL_RS_DEMO_SERVERS_START=tftp,ftp,http` 在窗口打开后启动列出的服务器（每项只启动一次）。
 
 **侧栏入口：**
@@ -746,7 +777,7 @@ self.servers.pump_logs();
 self.servers.tick(now);
 ```
 
-在中央面板之后调用 `crate::servers_view::draw_servers_window(self, &ctx);`，先实现空窗口 + 关闭按钮，保证可编译。
+在中央面板之后调用 `crate::servers_view::draw_servers_window(self, &ctx);`，先用 `show_viewport_immediate` 实现空窗口 + 标题栏关闭，保证可编译；`cargo check` 后立即在 VM 上跑一次构建，确认 rfd 依赖可解析、独立窗口能创建（早发现平台问题）。
 
 - [ ] **Step 2: 编译**
 
@@ -790,7 +821,7 @@ git commit -m "feat(rust): Servers management 窗口（9 行/启停/配置/输�
    - HTTP：`Invoke-WebRequest http://127.0.0.1:18080/hello.txt` 内容等于文件；`/` 返回 200 且含 `sub`；`/../secret` 返回 403。
    - FTP：`System.Net.FtpWebRequest` 匿名登录（`ftp://127.0.0.1:2121/hello.txt`）取回内容；`ListDirectory` 含 `sub`。
    - TFTP：脚本内联 UDP 客户端（RRQ `hello.txt`、收块、写临时文件、比对），并做 WRQ 上传 `up.txt` 后比对磁盘。
-5. 截图：窗口选中 HTTP 行（运行中、日志有 `GET /hello.txt 200`）与 TFTP 行各一张，拉回 `/tmp/opencode/vm-rust-artifacts/win-servers-*.png`。
+5. 截图：`EnumWindows` 按 pid 找到标题 `Servers management` 的独立窗口（子 viewport），`SetWindowPos` 到固定位置后选中 HTTP 行（运行中、日志有 `GET /hello.txt 200`）与 TFTP 行各一张，拉回 `/tmp/opencode/vm-rust-artifacts/win-servers-*.png`；同时截一张主窗口 + 子窗口同屏图，证明是独立顶层窗口。
 6. 关闭应用后检查临时 `config.json`：端口/根目录为保存值；再恢复 VM 原 `config.json`（脚本开始前快照，结束后比对 sha256 还原）。**注意**：临时配置目录与真实配置目录分离，不动用户真实 `%APPDATA%` 配置。
 
 **截图链路（沿用已验证做法）：**
@@ -839,14 +870,12 @@ git push origin feature/rust-port
 
 ## 已知偏离（本 WP 结束时需在回填中重申）
 
-1. 服务器窗口是应用内 `egui::Window` 浮层，不是 C# 的独立顶层窗口；独立 viewport 留待 M4 评估。
-2. 根目录只能手输，无「浏览…」文件夹选择器（不新增 rfd 依赖）；C# 有。
-3. 侧栏轨道图标用 `☰`/`⚙` 文本，C# 用 FontAwesome；Macros 与 SSH 浏览器轨道项未实现（M4 / WP5）。
-4. 9 行中 SSH/Telnet/NFS/VNC/Cron/Iperf 为占位：可选中、可看到 C# 面板标题，启动写占位日志（SSH/Telnet/Cron/Iperf 为 `暂未实现（M3）`，NFS/VNC 为 C# 原文长句）；C# v0.01 这 6 行有真实引擎（NFS/VNC 为占位）。M3 补齐。
-5. 非 Windows 平台日志时间戳为 UTC；Windows（交付目标）为本地时间。
-6. FTP `useUtf8`、`promptOnConnect` 与 C# 引擎一样只持久化、不消费；FTP 列表固定 ASCII（同 C#）。
-7. FTP `STOR` 在父目录不存在时直接回 `550 Path not allowed.`；C# 是先建立数据连接再写失败。客户端可见结果均为失败，未纳入测试。
-8. 应用启动仍默认建一个「终端 1」tab（M1 遗留，WP3 处理）。
+1. 侧栏轨道图标用 `☰`/`⚙` 文本，C# 用 FontAwesome；Macros 与 SSH 浏览器轨道项未实现（M4 / WP5）。
+2. 9 行中 SSH/Telnet/NFS/VNC/Cron/Iperf 为占位：可选中、可看到 C# 面板标题，启动写占位日志（SSH/Telnet/Cron/Iperf 为 `暂未实现（M3）`，NFS/VNC 为 C# 原文长句）；C# v0.01 这 6 行有真实引擎（NFS/VNC 为占位）。M3 补齐。
+3. 非 Windows 平台日志时间戳为 UTC；Windows（交付目标）为本地时间；非 Windows 平台无文件夹选择按钮（rfd 仅 Windows 目标引入）。
+4. FTP `useUtf8`、`promptOnConnect` 与 C# 引擎一样只持久化、不消费；FTP 列表固定 ASCII（同 C#）。
+5. FTP `STOR` 在父目录不存在时直接回 `550 Path not allowed.`；C# 是先建立数据连接再写失败。客户端可见结果均为失败，未纳入测试。
+6. 应用启动仍默认建一个「终端 1」tab（M1 遗留，WP3 处理）。
 
 ## 执行顺序与依赖
 
