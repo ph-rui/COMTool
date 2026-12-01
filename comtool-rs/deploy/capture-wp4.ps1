@@ -105,8 +105,10 @@ function StopPeer($p) {
 function PeerExit($p) {
     if (-not $p) { return "none" }
     $p.Refresh()
-    if ($p.HasExited) { return [string]$p.ExitCode }
-    return "running"
+    if (-not $p.HasExited) { return "running" }
+    $p.WaitForExit()
+    if ($null -eq $p.ExitCode) { return "unknown" }
+    return [string]$p.ExitCode
 }
 
 function StartApp([hashtable]$EnvVars) {
@@ -222,9 +224,18 @@ if ($p) {
     Start-Sleep -Seconds 4
     FullShot "win-wp4-cancel"
     $exited = $peer.WaitForExit(30000)
-    if ($exited) {
-        W ("cancel peer exit=" + $peer.ExitCode)
-        if ($peer.ExitCode -ne 0) { W "CANCEL-ABORT-OK" } else { W "WP4-FAIL cancel peer exited 0" }
+    $cancelLog = "$OutDir\peer-cancel.log"
+    $cancelText = ""
+    for ($i = 0; $i -lt 40; $i++) {
+        if (Test-Path $cancelLog) { $cancelText = Get-Content $cancelLog -Raw }
+        if ($cancelText -match "cancelled the transfer") { break }
+        if (-not $peer.HasExited) { Start-Sleep -Milliseconds 250 } else { break }
+    }
+    W ("cancel peer log: " + ($cancelText -replace "`r`n", " | "))
+    if ($cancelText -match "cancelled the transfer") {
+        W "CANCEL-ABORT-OK"
+    } elseif ($exited) {
+        W "WP4-FAIL cancel peer did not report cancellation"
     } else {
         W "WP4-FAIL cancel peer still running"
         StopPeer $peer
