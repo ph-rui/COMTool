@@ -21,6 +21,7 @@ MIT / Apache-2.0 / BSD 系依赖；GPL/AGPL/双许可受限 crate 一律禁止�
 | thiserror | 2.0.21 | MIT OR Apache-2.0 | 错误类型 | T2 |
 | rfd | 0.18.x | MIT | Windows 文件夹选择（运行在 M2-WP2） | M2-WP2 |
 | regex | 1.x | MIT OR Apache-2.0 | Telnet 自动登录提示符匹配（传递：`regex-syntax` MIT OR Apache-2.0；`aho-corasick`/`memchr` Unlicense OR MIT，取 MIT） | M2-WP3 |
+| portable-pty | 0.9.0 | MIT | Local 终端 PTY（传递：`nix` MIT、`filedescriptor` MIT、`serial2` BSD-2-Clause OR Apache-2.0、`shell-words`/`downcast-rs`/`anyhow`/`log`/`libc` MIT/Apache-2.0；Windows 目标另含 `winapi`/`winreg`/`bitflags`/`lazy_static`/`shared_library`，均 MIT/Apache-2.0） | M2-WP3 |
 
 注：
 - MPL-2.0（serialport/russh）为文件级 copyleft，与 LGPL-3.0 链接兼容（各文件

@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 comtool-core = { workspace = true }
+portable-pty = { workspace = true }
 regex = { workspace = true }
 russh = { workspace = true }
 serialport = { workspace = true }
