@@ -421,6 +421,7 @@ impl AppConfig {
         let mut cfg: Self = serde_json::from_str(&raw)?;
         // 装载归一（C# 在 *SessionStore.Load 里做）：丢弃无效项、按 key 去重。
         crate::session::normalize_telnet_sessions(&mut cfg);
+        crate::session::normalize_tcp_sessions(&mut cfg);
         Ok(cfg)
     }
 

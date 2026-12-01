@@ -60,7 +60,7 @@ fn unknown_keys_survive_save() {
         serde_json::json!(true)
     );
     assert_eq!(cfg.telnet_sessions[0].port, 2323);
-    assert!(cfg.extra.get("telnetSessions").is_none(), "已显式建模");
+    assert!(!cfg.extra.contains_key("telnetSessions"), "已显式建模");
     cfg.save(&path).unwrap();
     let raw: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();

@@ -9,7 +9,7 @@ use std::iter::Peekable;
 use std::str::Chars;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::config::{AppConfig, SerialParams, SerialSession, SshSession, TelnetSession};
+use crate::config::{AppConfig, SerialParams, SerialSession, SshSession, TcpSession, TelnetSession};
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -431,6 +431,326 @@ pub fn remove_telnet_session(cfg: &mut AppConfig, key: &str) -> bool {
     }
 }
 
+// ── TCP / UDP（C# `TcpTarget` / `TcpSessionRules` / `TcpSessionStore`）──
+
+/// TCP 客户端/服务端会话的默认端口（C# `TcpSessionRules.DefaultPort`）。
+pub const TCP_DEFAULT_PORT: i32 = 2345;
+/// `TcpTarget` 省略端口时的默认值（C# `TcpTarget.DefaultPort`）。
+pub const TCP_TARGET_DEFAULT_PORT: i32 = 80;
+
+/// 解析后的 TCP 端点。宿主保留原大小写（仅 key 归一为小写）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TcpTarget {
+    pub host: String,
+    pub port: i32,
+}
+
+impl TcpTarget {
+    /// 按 C# `TcpTarget.TryParse` 解析：支持省略端口（默认 80）、全角冒号、
+    /// `http(s)://` 前缀、末尾斜杠；拒绝路径、其他 scheme、带符号/空白的端口。
+    pub fn parse(raw: &str) -> Option<TcpTarget> {
+        let text = raw.trim();
+        if text.is_empty() {
+            return None;
+        }
+        let text = text.replace('\u{FF1A}', ":"); // 全角冒号 U+FF1A
+
+        let text = if let Some(idx) = text.find("://") {
+            let scheme = &text[..idx];
+            if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+                return None;
+            }
+            text[idx + 3..].to_string()
+        } else {
+            text
+        };
+
+        let text = text.trim_end_matches('/');
+        if text.is_empty() || text.contains('/') {
+            return None;
+        }
+
+        let (host, port) = match text.rfind(':') {
+            Some(colon) => {
+                let host = text[..colon].trim();
+                let port_text = text[colon + 1..].trim();
+                if port_text.is_empty() {
+                    (host, TCP_TARGET_DEFAULT_PORT)
+                } else {
+                    if !port_text.chars().all(|c| c.is_ascii_digit()) {
+                        return None;
+                    }
+                    let port: i32 = port_text.parse().ok()?;
+                    (host, port)
+                }
+            }
+            None => (text, TCP_TARGET_DEFAULT_PORT),
+        };
+
+        if host.is_empty()
+            || host.contains(':')
+            || host.chars().any(char::is_whitespace)
+            || !(1..=65535).contains(&port)
+        {
+            return None;
+        }
+        Some(TcpTarget {
+            host: host.to_string(),
+            port,
+        })
+    }
+}
+
+impl std::fmt::Display for TcpTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.host, self.port)
+    }
+}
+
+/// 协议归一：`udp`（忽略大小写）否则 `tcp`（C# `NormalizeProtocol`）。
+pub fn normalize_tcp_protocol(protocol: &str) -> &'static str {
+    if protocol.trim().eq_ignore_ascii_case("udp") {
+        "udp"
+    } else {
+        "tcp"
+    }
+}
+
+/// 模式归一：`server`（忽略大小写）否则 `client`（C# `NormalizeMode`）。
+pub fn normalize_tcp_mode(mode: &str) -> &'static str {
+    if mode.trim().eq_ignore_ascii_case("server") {
+        "server"
+    } else {
+        "client"
+    }
+}
+
+/// 端口合法：1..=65535（C# `IsValidPort`）。
+pub fn valid_tcp_port(port: i32) -> bool {
+    (1..=65535).contains(&port)
+}
+
+/// 重连间隔归一：有限且 >0 → clamp(0.1, 3600)，否则 1.0
+/// （C# `NormalizeReconnectInterval`）。
+pub fn normalize_reconnect_interval(v: f64) -> f64 {
+    if v.is_finite() && v > 0.0 {
+        v.clamp(0.1, 3600.0)
+    } else {
+        1.0
+    }
+}
+
+/// 客户端 target 归一为 `lower(host):port`；解析失败返回空串
+/// （C# `ClientTarget`）。
+fn tcp_client_target(target: &str) -> String {
+    match TcpTarget::parse(target) {
+        Some(t) => format!("{}:{}", t.host.to_lowercase(), t.port),
+        None => String::new(),
+    }
+}
+
+/// 会话 key（C# `Key`）：`port` 非法 → 空串；UDP →
+/// `udp:{mode}:{port}:{lower(host)}:{targetPort}`；TCP server →
+/// `tcp:server:{port}`；TCP client → `tcp:client:{lower(host)}:{targetPort}`。
+pub fn tcp_key(protocol: &str, mode: &str, target: &str, port: i32) -> String {
+    let protocol = normalize_tcp_protocol(protocol);
+    let mode = normalize_tcp_mode(mode);
+    if !valid_tcp_port(port) {
+        return String::new();
+    }
+    if protocol == "udp" {
+        let normalized = tcp_client_target(target);
+        return if normalized.is_empty() {
+            String::new()
+        } else {
+            format!("udp:{mode}:{port}:{normalized}")
+        };
+    }
+    if mode == "server" {
+        return format!("tcp:server:{port}");
+    }
+    let normalized = tcp_client_target(target);
+    if normalized.is_empty() {
+        String::new()
+    } else {
+        format!("tcp:client:{normalized}")
+    }
+}
+
+/// 显示名（C# `DisplayName`）：UDP server `UDP server :{port}`、UDP client
+/// `UDP {target}`；TCP server `TCP server :{port}`、TCP client = target。
+pub fn tcp_display_name(s: &TcpSession) -> String {
+    if normalize_tcp_protocol(&s.protocol) == "udp" {
+        return if normalize_tcp_mode(&s.mode) == "server" {
+            format!("UDP server :{}", s.port)
+        } else {
+            format!("UDP {}", s.target)
+        };
+    }
+    if normalize_tcp_mode(&s.mode) == "server" {
+        format!("TCP server :{}", s.port)
+    } else {
+        s.target.clone()
+    }
+}
+
+/// detail（C# `Detail`）：UDP `Local :{port} -> {target}`；TCP server
+/// `Listening on 0.0.0.0:{port}`；TCP client `TCP client`。
+pub fn tcp_detail(s: &TcpSession) -> String {
+    if normalize_tcp_protocol(&s.protocol) == "udp" {
+        return format!("Local :{} -> {}", s.port, s.target);
+    }
+    if normalize_tcp_mode(&s.mode) == "server" {
+        format!("Listening on 0.0.0.0:{}", s.port)
+    } else {
+        "TCP client".to_string()
+    }
+}
+
+/// 行首行标题：name 与 detail 相同（忽略大小写）→ name，否则
+/// `name (detail)`（与 `telnet_row_title` 同规则）。
+pub fn tcp_row_title(s: &TcpSession) -> String {
+    let name = tcp_display_name(s);
+    let detail = tcp_detail(s);
+    if name.eq_ignore_ascii_case(&detail) {
+        name
+    } else {
+        format!("{name} ({detail})")
+    }
+}
+
+/// 是否 UDP 会话（protocol 归一后为 `udp`）。
+pub fn is_udp_session(s: &TcpSession) -> bool {
+    normalize_tcp_protocol(&s.protocol) == "udp"
+}
+
+/// 归一单个 TCP/UDP 会话（C# `Clean`）；无效返回 `None`。
+/// 客户端端口取自 target；TCP 之外的会话强制清 `auto_reconnect`。
+pub fn clean_tcp_session(raw: &TcpSession) -> Option<TcpSession> {
+    let protocol = normalize_tcp_protocol(&raw.protocol);
+    let mode = normalize_tcp_mode(&raw.mode);
+    let (target, port) = if protocol == "udp" {
+        if !valid_tcp_port(raw.port) {
+            return None;
+        }
+        let parsed = TcpTarget::parse(&raw.target)?;
+        (parsed.to_string(), raw.port)
+    } else if mode == "server" {
+        if !valid_tcp_port(raw.port) {
+            return None;
+        }
+        (String::new(), raw.port)
+    } else {
+        let parsed = TcpTarget::parse(&raw.target)?;
+        (parsed.to_string(), parsed.port)
+    };
+    let key = tcp_key(protocol, mode, &target, port);
+    if key.is_empty() {
+        return None;
+    }
+    Some(TcpSession {
+        protocol: protocol.into(),
+        key,
+        mode: mode.into(),
+        target,
+        port,
+        auto_reconnect: protocol == "tcp" && mode == "client" && raw.auto_reconnect,
+        auto_reconnect_interval: normalize_reconnect_interval(raw.auto_reconnect_interval),
+        updated: raw.updated,
+        extra: raw.extra.clone(),
+    })
+}
+
+/// 装载时归一：丢弃无效项，按 key 去重（保留首次位置、写入末次值）。
+/// UDP 会话保留（本轮不提供连接，但配置不得丢）。
+pub fn normalize_tcp_sessions(cfg: &mut AppConfig) {
+    let mut by_key: HashMap<String, usize> = HashMap::new();
+    let mut loaded: Vec<TcpSession> = Vec::new();
+    for raw in std::mem::take(&mut cfg.tcp_sessions) {
+        let Some(cleaned) = clean_tcp_session(&raw) else {
+            continue;
+        };
+        if let Some(&idx) = by_key.get(&cleaned.key) {
+            loaded[idx] = cleaned;
+        } else {
+            by_key.insert(cleaned.key.clone(), loaded.len());
+            loaded.push(cleaned);
+        }
+    }
+    cfg.tcp_sessions = loaded;
+}
+
+/// 新增/更新 TCP/UDP 会话（C# `TcpSessionStore.Upsert`）。命中时保留 `extra`
+/// （C# 新建对象会丢，登记偏离）。返回下标；校验失败 → `None`。
+pub fn upsert_tcp_session(
+    cfg: &mut AppConfig,
+    protocol: &str,
+    mode: &str,
+    target: &str,
+    port: i32,
+    auto_reconnect: bool,
+    reconnect_interval: f64,
+) -> Option<usize> {
+    let protocol = normalize_tcp_protocol(protocol);
+    let mode = normalize_tcp_mode(mode);
+    let (normalized_target, normalized_port) = if protocol == "udp" {
+        if !valid_tcp_port(port) {
+            return None;
+        }
+        (TcpTarget::parse(target)?.to_string(), port)
+    } else if mode == "server" {
+        if !valid_tcp_port(port) {
+            return None;
+        }
+        (String::new(), port)
+    } else {
+        let parsed = TcpTarget::parse(target)?;
+        (parsed.to_string(), parsed.port)
+    };
+    let key = tcp_key(protocol, mode, &normalized_target, normalized_port);
+    if key.is_empty() {
+        return None;
+    }
+    let auto_reconnect = protocol == "tcp" && mode == "client" && auto_reconnect;
+    let reconnect_interval = normalize_reconnect_interval(reconnect_interval);
+    let now = now_ms();
+    if let Some(pos) = cfg.tcp_sessions.iter().position(|s| s.key == key) {
+        let s = &mut cfg.tcp_sessions[pos];
+        s.protocol = protocol.into();
+        s.mode = mode.into();
+        s.target = normalized_target;
+        s.port = normalized_port;
+        s.auto_reconnect = auto_reconnect;
+        s.auto_reconnect_interval = reconnect_interval;
+        s.updated = now;
+        Some(pos)
+    } else {
+        let s = TcpSession {
+            protocol: protocol.into(),
+            key,
+            mode: mode.into(),
+            target: normalized_target,
+            port: normalized_port,
+            auto_reconnect,
+            auto_reconnect_interval: reconnect_interval,
+            updated: now,
+            extra: HashMap::new(),
+        };
+        cfg.tcp_sessions.push(s);
+        Some(cfg.tcp_sessions.len() - 1)
+    }
+}
+
+/// 按 key 精确移除 TCP/UDP 会话。返回是否命中。
+pub fn remove_tcp_session(cfg: &mut AppConfig, key: &str) -> bool {
+    if let Some(pos) = cfg.tcp_sessions.iter().position(|s| s.key == key) {
+        cfg.tcp_sessions.remove(pos);
+        true
+    } else {
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -630,7 +950,7 @@ mod tests {
         cfg.save(&path).unwrap();
         let loaded = AppConfig::load(&path).unwrap();
         assert_eq!(loaded.extra.get("legacyFlag"), Some(&serde_json::json!(42)));
-        assert!(loaded.extra.get("legacySessions").is_some());
+        assert!(loaded.extra.contains_key("legacySessions"));
         assert_eq!(loaded.serial_sessions.len(), 1);
         assert_eq!(loaded.ssh_sessions.len(), 1);
         assert_eq!(loaded.ssh_sessions[0].passwd_enc, "enc");
