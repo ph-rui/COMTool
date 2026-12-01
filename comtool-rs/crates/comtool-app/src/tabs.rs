@@ -10,6 +10,7 @@ use comtool_conn::{Conn, ConnStatus};
 use comtool_term::{CjkOffset, Key, Modifiers, Term, key_to_bytes};
 use comtool_zmodem::TransferResult;
 
+use crate::sftp_pane::SftpPane;
 use crate::zmodem_tab::TabZmodem;
 
 /// 拖拽选区（可见区格子坐标，含两端）。
@@ -71,6 +72,8 @@ pub struct Tab {
     pub zmodem: TabZmodem,
     /// 已完成的 Zmodem 传输结果（由 app 取走做保存对话框/状态提示）。
     pub zmodem_results: Vec<TransferResult>,
+    /// SFTP 面板状态（仅 SSH tab；M2-WP5）。drop 即断开 SFTP 连接。
+    pub sftp: Option<SftpPane>,
 }
 
 impl Tab {
@@ -86,6 +89,7 @@ impl Tab {
             status: ConnStatus::Closed(String::new()),
             zmodem: TabZmodem::new(),
             zmodem_results: Vec::new(),
+            sftp: None,
         }
     }
 

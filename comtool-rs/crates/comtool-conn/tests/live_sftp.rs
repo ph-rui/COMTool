@@ -94,7 +94,7 @@ fn live_sftp_end_to_end() {
         *b = (seed >> 16) as u8;
     }
     std::fs::write(&bin, &data).unwrap();
-    let total_bytes: u64 = 0 + cjk_bytes.len() as u64 + data.len() as u64;
+    let total_bytes: u64 = cjk_bytes.len() as u64 + data.len() as u64;
 
     // 上传
     let (worker, _ui) = conflict_pair();
@@ -169,7 +169,7 @@ fn live_sftp_end_to_end() {
 
     // 新建文件
     wait(handle.create_file(&format!("{test_dir}/new.txt")), "新建文件");
-    assert!(wait(handle.exists(&format!("{test_dir}/new.txt")), "exists") == true);
+    assert!(wait(handle.exists(&format!("{test_dir}/new.txt")), "exists"));
 
     // 下载到本地比对
     let dl = std::env::temp_dir().join(format!("comtool-sftp-dl-{}", std::process::id()));

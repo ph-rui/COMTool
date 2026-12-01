@@ -895,6 +895,7 @@ dependencies = [
  "comtool-conn",
  "comtool-core",
  "comtool-servers",
+ "comtool-sftp",
  "comtool-term",
  "comtool-zmodem",
  "eframe",

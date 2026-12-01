@@ -509,7 +509,6 @@ async fn run_sftp(
     let home = session
         .canonicalize(".")
         .await
-        .map(|h| h)
         .unwrap_or_else(|_| "/".to_string());
 
     // /etc/passwd 只读一次；读不到则属主保留数字 uid。

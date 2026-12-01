@@ -541,6 +541,8 @@ impl ComtoolApp {
         let idx = self.tabs.len();
         let mut tab = Tab::new(id, &title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK);
         tab.session_id = Some(s.key.clone());
+        // SFTP 面板随 tab 建立（M2-WP5）；连接在面板首次显示时发起。
+        tab.sftp = Some(crate::sftp_pane::SftpPane::new(s.clone()));
         self.tabs.push(tab);
         match open_ssh(s) {
             Ok(conn) => {
@@ -995,6 +997,12 @@ impl ComtoolApp {
             if tab.sync_status() {
                 any = true;
             }
+            // SFTP 面板：非阻塞收连接/列表/操作/进度/冲突回复。
+            if let Some(pane) = tab.sftp.as_mut() {
+                if pane.poll() {
+                    any = true;
+                }
+            }
         }
 
         // Zmodem：把挂起的发送请求交给文件选择，再处理上一帧完成的传输结果。
@@ -1372,6 +1380,20 @@ impl ComtoolApp {
         // Zmodem 传输期间每 8 ms 排空一次出站/事件，保持进度条流畅。
         if self.tabs.iter().any(|tab| tab.zmodem.is_active()) {
             ctx.request_repaint_after(std::time::Duration::from_millis(8));
+        }
+        // SFTP 连接中/传输中保持重绘（进度条、状态行刷新）。
+        if self
+            .tabs
+            .iter()
+            .any(|t| t.sftp.as_ref().is_some_and(|p| p.transferring))
+        {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        } else if self
+            .tabs
+            .iter()
+            .any(|t| t.sftp.as_ref().is_some_and(|p| p.connecting || p.has_error))
+        {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
 
         // ── 新建/编辑会话对话框（M2-WP1 T5：字段与 C# ConnectionSettingsWindow 对齐）──
