@@ -19,6 +19,7 @@ use comtool_core::{
 };
 use comtool_sftp::classifier::{FileKind, classify};
 use comtool_sftp::cache::cache_path;
+use comtool_sftp::conflict::ConflictAction;
 use comtool_sftp::{Direction, Entry, Permission};
 use comtool_term::FontSet;
 
@@ -307,6 +308,10 @@ struct SftpDemo {
     /// 连接就绪后先导航到的远端目录。
     path: Option<String>,
     action: Option<SftpDemoAction>,
+    /// 在列表中选中该条目（COMTOOL_RS_SFTP_SELECT，截图用）。
+    select: Option<String>,
+    /// 第一个冲突自动应答（COMTOOL_RS_SFTP_CONFLICT=Overwrite|Skip|Rename|Cancel）。
+    conflict: Option<ConflictAction>,
 }
 
 #[derive(Clone, Debug)]
@@ -1483,7 +1488,12 @@ impl ComtoolApp {
 
     /// 解析 SFTP 验收钩子（截图脚本用；生产环境不设，行为不变）。
     fn parse_sftp_demo() -> Option<SftpDemo> {
-        let mut demo = SftpDemo { path: None, action: None };
+        let mut demo = SftpDemo {
+            path: None,
+            action: None,
+            select: None,
+            conflict: None,
+        };
         if let Ok(v) = std::env::var("COMTOOL_RS_SFTP_PATH")
             && !v.trim().is_empty()
         {
@@ -1525,7 +1535,25 @@ impl ComtoolApp {
                 o.trim().to_string(),
             ));
         }
-        (demo.path.is_some() || demo.action.is_some()).then_some(demo)
+        if let Ok(v) = std::env::var("COMTOOL_RS_SFTP_SELECT")
+            && !v.trim().is_empty()
+        {
+            demo.select = Some(comtool_sftp::normalize(v.trim()));
+        }
+        if let Ok(v) = std::env::var("COMTOOL_RS_SFTP_CONFLICT") {
+            demo.conflict = match v.trim() {
+                "Overwrite" => Some(ConflictAction::Overwrite),
+                "Skip" => Some(ConflictAction::Skip),
+                "Rename" => Some(ConflictAction::Rename),
+                "Cancel" => Some(ConflictAction::Cancel),
+                _ => None,
+            };
+        }
+        (demo.path.is_some()
+            || demo.action.is_some()
+            || demo.select.is_some()
+            || demo.conflict.is_some())
+            .then_some(demo)
     }
 
     /// 驱动验收钩子：导航 → 等列表就绪 → 执行动作（每项一次）。
@@ -1536,6 +1564,16 @@ impl ComtoolApp {
         let Some(tab_id) = self.tabs.get(self.active).map(|t| t.id) else {
             return;
         };
+        // 冲突自动应答（截图：冲突面板出现后按设定处理）。
+        // 放在就绪门槛前：冲突只会在传输中出现，而门槛要求 !transferring。
+        if let Some(answer) = self.sftp_demo.as_ref().and_then(|d| d.conflict)
+            && self.tab_pane(tab_id).is_some_and(|p| p.conflict_ctx.is_some())
+        {
+            if let Some(p) = self.tab_pane_mut(tab_id) {
+                p.answer_conflict(answer);
+            }
+            self.sftp_demo.as_mut().unwrap().conflict = None;
+        }
         let ready = self
             .tab_pane(tab_id)
             .map(|p| p.is_ready() && !p.transferring && !p.path_input.is_empty())
@@ -1556,6 +1594,20 @@ impl ComtoolApp {
                 return;
             }
             self.sftp_demo.as_mut().unwrap().path = None;
+        }
+        // 选中条目（截图：列表显示选中行）
+        if let Some(want) = self.sftp_demo.as_ref().and_then(|d| d.select.clone()) {
+            let found = self
+                .tab_pane(tab_id)
+                .and_then(|p| p.entries.iter().find(|e| e.path == want))
+                .is_some();
+            if found {
+                if let Some(p) = self.tab_pane_mut(tab_id) {
+                    p.set_selected(Some(want));
+                }
+                self.sftp_demo.as_mut().unwrap().select = None;
+            }
+            return;
         }
         let Some(action) = self.sftp_demo.as_ref().and_then(|d| d.action.clone()) else {
             return;

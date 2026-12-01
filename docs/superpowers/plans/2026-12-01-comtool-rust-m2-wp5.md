@@ -754,39 +754,42 @@ git commit -m "feat(rust): SFTP 属性/权限窗口与打开、缓存、路径�
 - `COMTOOL_RS_SFTP_DOWNLOAD=<远端路径>|<本地目录>`：连接就绪后自动下载。
 - `COMTOOL_RS_SFTP_VIEW=<远端路径>`：自动打开该文件（图片/文本按分类）。
 - `COMTOOL_RS_SFTP_PROPS=<远端路径>`、`COMTOOL_RS_SFTP_CHMOD=<远端路径>|<8 进制>`：打开对应窗口。
-- `COMTOOL_RS_SFTP_CONFLICT=1`：上传时若目标已存在，正常弹冲突面板（截图脚本用它 + 同名文件）。
+- `COMTOOL_RS_SFTP_CONFLICT=<Overwrite|Skip|Rename|Cancel>`：冲突面板出现后自动应答一次（截图让传输继续）；不设 = 等手动点击（冲突面板截图场景）。
+- `COMTOOL_RS_SFTP_SELECT=<远端路径>`：列表就绪后选中该条目（browser 截图的选中行）。
 - `COMTOOL_RS_SFTP_THROTTLE_KBPS=<n>`：传输线程每块写完后按速率 sleep（仅测试；0/未设 = 不限速）。
 - `COMTOOL_RS_SFTP_CANCEL_AFTER_MS=<n>`：传输开始 n ms 后自动取消（截图取消状态）。
 
 **节流实现：** `RemoteFs`/`LocalFs` 包装层太绕；在引擎的复制循环里加可选 `throttle: Option<u32>` 字段（默认 None），由 `TransferOptions` 带入（`throttle_kbps: Option<u32>`），每复制一块计算应耗时并 `tokio::time::sleep`。生产路径不设置，行为不变。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 - 引擎节流：`TransferOptions { throttle_kbps: Some(1024), … }` 复制 8 KiB 应至少耗时 ~7 ms（宽容断言 ≥ 5 ms，避免 CI 抖动）；不设节流时 < 5 ms 不强制。
 - 钩子解析纯函数：`fn parse_pair(s:&str) -> Option<(String,String)>`（`|` 分隔，去空白）。
 - `open_command` 已在 T8。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p comtool-sftp throttle`
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现节流、钩子与文件选择**
+- [x] **Step 3: 实现节流、钩子与文件选择**
 
 Windows：上传 `rfd::FileDialog::new().pick_files()`；下载 `pick_folder()`；打开方式 `pick_file()`。Unix：行内 Prompt。
 钩子在 `ComtoolApp::new`/首帧 `update` 中执行一次，顺序：demo open → SFTP tab → 导航 → 动作（等连接就绪后）。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test --workspace`
 Expected: 全部 ok（无凭据的 live_sftp 跳过）。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add comtool-rs comtool-rs/deploy/capture-wp5.ps1
 git commit -m "feat(rust): SFTP 上传/下载对话框、验收钩子与传输节流"
 ```
+
+**实施注记**：钩子解析用 `split_once('|')` 内联实现（未单拆 `parse_pair` 纯函数，行为相同）；节流引擎与单测在 T2 已完成，T9 只加 env 读取（`COMTOOL_RS_SFTP_THROTTLE_KBPS`/`CANCEL_AFTER_MS`）。冲突自动应答需放在「就绪门槛」之前（门槛含 `!transferring`，冲突只在传输中出现）——实现时发现并修正。`capture-wp5.ps1` 的 10 场景与 `run-wp5-verify.py` 的断言（上传/下载哈希一致、冲突未应答不改远端、取消后半成品删除）见 T10 回填。
 
 ---
 
