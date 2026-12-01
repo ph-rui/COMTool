@@ -261,7 +261,7 @@ mod tests {
     use super::*;
     use crate::codec::{
         FRAME_ZACK, FRAME_ZDATA, FRAME_ZEOF, FRAME_ZFILE, FRAME_ZFIN, FRAME_ZRINIT, FRAME_ZRPOS,
-        SUBPACKET_ZCRCE, SUBPACKET_ZCRCW, ZError, encode_binary_header, encode_hex_header,
+        SUBPACKET_ZCRCE, SUBPACKET_ZCRCW, encode_binary_header, encode_hex_header,
         encode_subpacket, pack_offset, unpack_offset,
     };
     use crate::reader::Reader;
