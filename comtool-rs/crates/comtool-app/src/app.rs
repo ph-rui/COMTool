@@ -9,15 +9,19 @@
 //! - `conn_tx: Vec<mpsc::Sender>` 不需要：每个 Conn 自持读线程→mpsc，
 //!   Tab::pump_rx 直接消费 conn.rx()。
 
-use comtool_conn::{ConnStatus, list_serial_ports, open_serial, open_ssh};
+use comtool_conn::{
+    list_serial_ports, open_local, open_serial, open_ssh, open_tcp_client, open_tcp_server,
+    open_telnet, Conn, ConnStatus, TcpClientOptions, TelnetOpenOptions,
+};
 use comtool_core::{
-    resolve_session_password, store_session_password, AppConfig, SerialSession, SshSession,
+    resolve_passwd_enc, resolve_session_password, store_passwd_enc, store_session_password,
+    AppConfig, SerialSession, SshSession, TcpSession, TcpTarget, TelnetSession,
 };
 use comtool_term::FontSet;
 
 use crate::servers_ui::{ServerKind, ServerManager};
 use crate::sidebar::{ConnState, SessionKind, SidebarTab};
-use crate::tabs::Tab;
+use crate::tabs::{status_text, Tab};
 
 const SCROLLBACK: u32 = 10000;
 /// 对话框输入框统一宽度（C# ConnectionSettingsWindow 字段列 155px，取 200 便于读长主机名）。
@@ -30,6 +34,8 @@ pub enum DialogMode {
     #[default]
     Serial,
     Ssh,
+    Telnet,
+    Tcp,
 }
 
 /// SSH 密码重输状态：输入仅用于本次连接，不写入 config（T8）。
@@ -68,6 +74,14 @@ pub struct NewTabDialog {
     pub password: String,
     /// Remember password（C# 默认勾选）。false → 密码不写盘，仅本次连接用。
     pub remember_password: bool,
+    // ── telnet（复用 host/user/alias/password/remember_password，仅端口独立）──
+    pub telnet_port: String,
+    // ── tcp（独立字段：串口的 `port` 是端口名，不复用）──
+    pub tcp_mode: String,
+    pub tcp_target: String,
+    pub tcp_port: String,
+    pub tcp_auto_reconnect: bool,
+    pub tcp_interval: String,
     /// 校验失败消息（非空时对话框保留并红字显示）。
     pub error: Option<String>,
 }
@@ -92,6 +106,12 @@ impl Default for NewTabDialog {
             keyfile: String::new(),
             password: String::new(),
             remember_password: true,
+            telnet_port: "23".into(),
+            tcp_mode: "client".into(),
+            tcp_target: "127.0.0.1:2345".into(),
+            tcp_port: "2345".into(),
+            tcp_auto_reconnect: false,
+            tcp_interval: "1.0".into(),
             error: None,
         }
     }
@@ -118,6 +138,35 @@ pub fn validate_ssh(host: &str, _port: &str, user: &str) -> Option<String> {
         return Some("User must not be empty.".into());
     }
     None
+}
+
+/// Telnet 表单校验（C# `OpenTelnetAsync` 报错文案原文）。
+pub fn validate_telnet(host: &str, port: &str) -> Option<String> {
+    if host.trim().is_empty() {
+        return Some("Host must not be empty.".into());
+    }
+    match port.trim().parse::<i32>() {
+        Ok(p) if comtool_core::valid_tcp_port(p) => None,
+        _ => Some("Telnet port must be between 1 and 65535.".into()),
+    }
+}
+
+/// TCP 表单校验（C# `OpenTcpAsync` 报错文案原文）：server 只校验端口，
+/// client 校验 target 与重连间隔。
+pub fn validate_tcp(mode: &str, target: &str, port: &str, interval: &str) -> Option<String> {
+    if comtool_core::normalize_tcp_mode(mode) == "server" {
+        return match port.trim().parse::<i32>() {
+            Ok(p) if comtool_core::valid_tcp_port(p) => None,
+            _ => Some("Port must be between 1 and 65535.".into()),
+        };
+    }
+    if comtool_core::TcpTarget::parse(target).is_none() {
+        return Some("Target must be host[:port].".into());
+    }
+    match interval.trim().parse::<f64>() {
+        Ok(v) if v.is_finite() && v > 0.0 => None,
+        _ => Some("Reconnect interval must be a positive number of seconds.".into()),
+    }
 }
 
 pub struct ComtoolApp {
@@ -173,7 +222,6 @@ impl ComtoolApp {
             ftp_username_prefilled: false,
             sidebar_tab: SidebarTab::default(),
         };
-        app.new_tab_plain("终端 1");
         app
     }
 
@@ -268,7 +316,7 @@ impl ComtoolApp {
             })
             .map(|s| s.passwd_enc.clone())
             .unwrap_or_default();
-        let enc = Self::next_passwd_enc(&existing_enc, remember_password, password);
+        let enc = Self::next_enc(&existing_enc, remember_password, password);
         let idx = comtool_core::upsert_ssh_session(
             &mut self.cfg,
             host,
@@ -282,27 +330,63 @@ impl ComtoolApp {
         Some(self.cfg.ssh_sessions[idx].clone())
     }
 
-    /// 下一次写盘的 passwd_enc（T5 单测直接打此函数）：
-    /// remember 且密码非空 → 新密码（复用 T8 凭据语义：Windows DPAPI / 非 Windows 明文，
-    /// 失败沿用旧值）；否则沿用旧值。
-    fn next_passwd_enc(existing: &str, remember_password: bool, password: &str) -> String {
-        if !(remember_password && !password.trim().is_empty()) {
+    /// 新增/更新 Telnet 会话并写盘。`remember_password` 且密码非空 → 加密写入
+    /// `passwd_enc`（失败沿用旧值）；否则沿用旧值（C# PasswordCache 语义）。
+    pub fn add_telnet_session(
+        &mut self,
+        host: &str,
+        port: i32,
+        user: &str,
+        alias: &str,
+        remember_password: bool,
+        password: &str,
+    ) -> Option<TelnetSession> {
+        let key = comtool_core::telnet_key(host, port, user);
+        let existing_enc = self
+            .cfg
+            .telnet_sessions
+            .iter()
+            .find(|s| s.key == key)
+            .map(|s| s.passwd_enc.clone())
+            .unwrap_or_default();
+        let enc = Self::next_enc(&existing_enc, remember_password, password);
+        let idx =
+            comtool_core::upsert_telnet_session(&mut self.cfg, host, port, user, alias, Some(&enc))?;
+        self.save_config();
+        Some(self.cfg.telnet_sessions[idx].clone())
+    }
+
+    /// 新增/更新 TCP 会话并写盘（C# `TcpSessionStore.Upsert`，本任务只做 TCP）。
+    pub fn add_tcp_session(
+        &mut self,
+        mode: &str,
+        target: &str,
+        port: i32,
+        auto_reconnect: bool,
+        interval: f64,
+    ) -> Option<TcpSession> {
+        let idx = comtool_core::upsert_tcp_session(
+            &mut self.cfg,
+            "tcp",
+            mode,
+            target,
+            port,
+            auto_reconnect,
+            interval,
+        )?;
+        self.save_config();
+        Some(self.cfg.tcp_sessions[idx].clone())
+    }
+
+    /// 下一次写盘的 passwd_enc（SSH/Telnet 共用）：remember 且密码非空 → 新密码
+    /// （Windows DPAPI / 非 Windows 明文，失败沿用旧值）；否则沿用旧值。
+    pub(crate) fn next_enc(existing: &str, remember: bool, password: &str) -> String {
+        if !(remember && !password.trim().is_empty()) {
             return existing.to_string();
         }
-        let mut tmp = SshSession {
-            key: String::new(),
-            host: String::new(),
-            port: 22,
-            user: String::new(),
-            alias: String::new(),
-            ssh_key: String::new(),
-            passwd_enc: String::new(),
-            monitor: false,
-            updated: 0,
-            extra: Default::default(),
-        };
-        match comtool_core::store_session_password(&mut tmp, password) {
-            Ok(()) => tmp.passwd_enc,
+        let mut enc = String::new();
+        match comtool_core::store_passwd_enc(&mut enc, password) {
+            Ok(()) => enc,
             Err(_) => existing.to_string(),
         }
     }
@@ -376,7 +460,122 @@ impl ComtoolApp {
         self.active = idx;
     }
 
-    /// 关闭 tab：先关连接再移除，修正 active。
+    /// 按 Telnet 会话连接新 tab（C# `OpenTelnetSessionAsync`：每次点击开新 tab）。
+    pub fn open_telnet_session(&mut self, s: &TelnetSession) {
+        let title = comtool_core::telnet_display_name(s);
+        let password = resolve_passwd_enc(&s.passwd_enc).unwrap_or_default();
+        let id = self.next_id;
+        self.next_id += 1;
+        let idx = self.tabs.len();
+        let mut tab = Tab::new(id, &title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK);
+        tab.session_id = Some(s.key.clone());
+        self.tabs.push(tab);
+        match open_telnet(&TelnetOpenOptions {
+            host: s.host.clone(),
+            port: s.port,
+            user: s.user.clone(),
+            password,
+            columns: 100,
+            rows: 30,
+            timeout: std::time::Duration::ZERO,
+        }) {
+            Ok(conn) => {
+                let tab = &mut self.tabs[idx];
+                tab.conn = Some(Box::new(conn));
+                tab.sync_status();
+            }
+            Err(e) => {
+                let tab = &mut self.tabs[idx];
+                tab.status = ConnStatus::Closed(e.to_string());
+            }
+        }
+        self.active = idx;
+    }
+
+    /// 按 TCP 会话打开 tab：
+    /// - client 每次点击开新 tab；
+    /// - server 同 key 的 tab 仍活动 → 只切过去；已断开的残留 tab 先关掉再监听
+    ///   （C# `SessionList_OnOpenRequested` 同语义）。
+    pub fn open_tcp_session(&mut self, s: &TcpSession) {
+        let is_server = comtool_core::normalize_tcp_mode(&s.mode) == "server";
+        if is_server {
+            if let Some(idx) = self.tabs.iter().position(|t| {
+                t.session_id.as_deref() == Some(s.key.as_str())
+                    && matches!(t.status, ConnStatus::Open)
+            }) {
+                self.active = idx;
+                return;
+            }
+            self.close_tabs_for_session(&s.key);
+        }
+
+        let title = comtool_core::tcp_display_name(s);
+        let id = self.next_id;
+        self.next_id += 1;
+        let idx = self.tabs.len();
+        let mut tab = Tab::new(id, &title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK);
+        tab.session_id = Some(s.key.clone());
+        self.tabs.push(tab);
+
+        let result: Result<Box<dyn Conn>, String> = if is_server {
+            match open_tcp_server(s.port) {
+                Ok(conn) => Ok(Box::new(conn)),
+                Err(e) => Err(e.to_string()),
+            }
+        } else {
+            match TcpTarget::parse(&s.target) {
+                None => Err("TCP target must be host[:port].".into()),
+                Some(target) => {
+                    let interval = comtool_core::normalize_reconnect_interval(
+                        s.auto_reconnect_interval,
+                    );
+                    match open_tcp_client(&TcpClientOptions {
+                        host: target.host,
+                        port: target.port,
+                        auto_reconnect: s.auto_reconnect,
+                        reconnect_interval: std::time::Duration::from_secs_f64(interval),
+                        timeout: std::time::Duration::ZERO,
+                    }) {
+                        Ok(conn) => Ok(Box::new(conn)),
+                        Err(e) => Err(e.to_string()),
+                    }
+                }
+            }
+        };
+        match result {
+            Ok(conn) => {
+                let tab = &mut self.tabs[idx];
+                tab.conn = Some(conn);
+                tab.sync_status();
+            }
+            Err(msg) => {
+                let tab = &mut self.tabs[idx];
+                tab.status = ConnStatus::Closed(msg);
+            }
+        }
+        self.active = idx;
+    }
+
+    /// 打开本地终端（C# `Local terminal`：无对话框，标题固定 `terminal`）。
+    pub fn open_local_terminal(&mut self) {
+        let id = self.next_id;
+        self.next_id += 1;
+        let idx = self.tabs.len();
+        let mut tab = Tab::new(id, "terminal", DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK);
+        self.tabs.push(tab);
+        match open_local(DEFAULT_COLS, DEFAULT_ROWS) {
+            Ok(conn) => {
+                let tab = &mut self.tabs[idx];
+                tab.conn = Some(Box::new(conn));
+                tab.sync_status();
+            }
+            Err(e) => {
+                let tab = &mut self.tabs[idx];
+                tab.status = ConnStatus::Closed(e.to_string());
+            }
+        }
+        self.active = idx;
+    }
     pub fn close_tab(&mut self, idx: usize) {
         if idx >= self.tabs.len() {
             return;
@@ -386,7 +585,7 @@ impl ComtoolApp {
         }
         self.tabs.remove(idx);
         if self.tabs.is_empty() {
-            self.new_tab_plain("终端");
+            self.active = 0;
         } else if self.active >= self.tabs.len() {
             self.active = self.tabs.len() - 1;
         } else if idx < self.active {
@@ -426,6 +625,8 @@ impl ComtoolApp {
         let ok = match kind {
             SessionKind::Serial => comtool_core::remove_serial_session(&mut self.cfg, id),
             SessionKind::Ssh => comtool_core::remove_ssh_session(&mut self.cfg, id),
+            SessionKind::Telnet => comtool_core::remove_telnet_session(&mut self.cfg, id),
+            SessionKind::Tcp => comtool_core::remove_tcp_session(&mut self.cfg, id),
         };
         if ok {
             self.save_config();
@@ -451,6 +652,18 @@ impl ComtoolApp {
                 if let Some(s) = self.cfg.ssh_sessions.iter().find(|s| s.key == id) {
                     let s = s.clone();
                     self.open_ssh_session(&s);
+                }
+            }
+            SessionKind::Telnet => {
+                if let Some(s) = self.cfg.telnet_sessions.iter().find(|s| s.key == id) {
+                    let s = s.clone();
+                    self.open_telnet_session(&s);
+                }
+            }
+            SessionKind::Tcp => {
+                if let Some(s) = self.cfg.tcp_sessions.iter().find(|s| s.key == id) {
+                    let s = s.clone();
+                    self.open_tcp_session(&s);
                 }
             }
         }
@@ -493,6 +706,33 @@ impl ComtoolApp {
                     self.dialog.password =
                         comtool_core::resolve_session_password(&s).unwrap_or_default();
                     self.dialog.remember_password = true;
+                    self.dialog_open = true;
+                }
+            }
+            SessionKind::Telnet => {
+                if let Some(s) = self.cfg.telnet_sessions.iter().find(|s| s.key == id) {
+                    let s = s.clone();
+                    self.dialog = NewTabDialog::default();
+                    self.dialog.mode = DialogMode::Telnet;
+                    self.dialog.host = s.host.clone();
+                    self.dialog.telnet_port = s.port.to_string();
+                    self.dialog.user = s.user.clone();
+                    self.dialog.alias = s.alias.clone();
+                    self.dialog.password = resolve_passwd_enc(&s.passwd_enc).unwrap_or_default();
+                    self.dialog.remember_password = true;
+                    self.dialog_open = true;
+                }
+            }
+            SessionKind::Tcp => {
+                if let Some(s) = self.cfg.tcp_sessions.iter().find(|s| s.key == id) {
+                    let s = s.clone();
+                    self.dialog = NewTabDialog::default();
+                    self.dialog.mode = DialogMode::Tcp;
+                    self.dialog.tcp_mode = comtool_core::normalize_tcp_mode(&s.mode).to_string();
+                    self.dialog.tcp_target = s.target.clone();
+                    self.dialog.tcp_port = s.port.to_string();
+                    self.dialog.tcp_auto_reconnect = s.auto_reconnect;
+                    self.dialog.tcp_interval = format!("{}", s.auto_reconnect_interval);
                     self.dialog_open = true;
                 }
             }
@@ -585,6 +825,56 @@ impl ComtoolApp {
                     }
                 }
             }
+            DialogMode::Telnet => {
+                if let Some(err) = validate_telnet(&d.host, &d.telnet_port) {
+                    Err(err)
+                } else {
+                    let port = d.telnet_port.trim().parse::<i32>().unwrap_or(23);
+                    match self.add_telnet_session(
+                        &d.host,
+                        port,
+                        &d.user,
+                        &d.alias,
+                        d.remember_password,
+                        &d.password,
+                    ) {
+                        Some(sess) => {
+                            if d.remember_password || d.password.trim().is_empty() {
+                                self.open_telnet_session(&sess);
+                            } else {
+                                // 不记住：内存克隆携带一次性密码，不落盘
+                                let mut mem = sess;
+                                let _ = store_passwd_enc(&mut mem.passwd_enc, &d.password);
+                                self.open_telnet_session(&mem);
+                            }
+                            Ok(())
+                        }
+                        None => Err("Could not save the Telnet session.".into()),
+                    }
+                }
+            }
+            DialogMode::Tcp => {
+                if let Some(err) = validate_tcp(&d.tcp_mode, &d.tcp_target, &d.tcp_port, &d.tcp_interval)
+                {
+                    Err(err)
+                } else {
+                    let port = d.tcp_port.trim().parse::<i32>().unwrap_or(0);
+                    let interval = d.tcp_interval.trim().parse::<f64>().unwrap_or(1.0);
+                    match self.add_tcp_session(
+                        &d.tcp_mode,
+                        &d.tcp_target,
+                        port,
+                        d.tcp_auto_reconnect,
+                        interval,
+                    ) {
+                        Some(sess) => {
+                            self.open_tcp_session(&sess);
+                            Ok(())
+                        }
+                        None => Err("Could not save the TCP session.".into()),
+                    }
+                }
+            }
         };
         match result {
             Ok(()) => self.dialog_open = false,
@@ -611,20 +901,6 @@ impl ComtoolApp {
         any
     }
 
-    fn status_text(tab: &Tab) -> String {
-        match &tab.status {
-            ConnStatus::Open => "已连接".into(),
-            ConnStatus::Connecting => "连接中…".into(),
-            ConnStatus::Closed(m) => {
-                if m.is_empty() {
-                    "未连接".into()
-                } else {
-                    format!("断开/失败: {m}")
-                }
-            }
-        }
-    }
-
     fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         // 服务器日志入行与运行时限（窗口关闭时也要计时/停止）。
@@ -640,12 +916,38 @@ impl ComtoolApp {
             self.demo_dialog_done = true;
             if let Ok(kind) = std::env::var("COMTOOL_RS_DEMO_DIALOG") {
                 self.dialog = NewTabDialog::default();
-                self.dialog.mode = if kind == "ssh" {
-                    DialogMode::Ssh
-                } else {
-                    DialogMode::Serial
+                self.dialog.mode = match kind.trim().to_ascii_lowercase().as_str() {
+                    "ssh" => DialogMode::Ssh,
+                    "telnet" => DialogMode::Telnet,
+                    "tcp" => DialogMode::Tcp,
+                    _ => DialogMode::Serial,
                 };
                 self.dialog_open = true;
+            }
+            // COMTOOL_RS_DEMO_OPEN=telnet:<key>,tcp:<key>,local：首帧按顺序打开。
+            if let Ok(value) = std::env::var("COMTOOL_RS_DEMO_OPEN") {
+                for item in value.split(',') {
+                    let item = item.trim();
+                    if item == "local" {
+                        self.open_local_terminal();
+                    } else if let Some(key) = item.strip_prefix("telnet:") {
+                        if let Some(s) = self
+                            .cfg
+                            .telnet_sessions
+                            .iter()
+                            .find(|s| s.key == key)
+                            .cloned()
+                        {
+                            self.open_telnet_session(&s);
+                        }
+                    } else if let Some(key) = item.strip_prefix("tcp:") {
+                        if let Some(s) =
+                            self.cfg.tcp_sessions.iter().find(|s| s.key == key).cloned()
+                        {
+                            self.open_tcp_session(&s);
+                        }
+                    }
+                }
             }
             // COMTOOL_RS_DEMO_REMOVE=<会话 id>：首帧打开对应移除确认窗（T7 截图用；
             // 无人点击 Remove，进程由脚本终止，不落盘）。
@@ -680,6 +982,10 @@ impl ComtoolApp {
                                     "Remove this serial session?"
                                 }
                                 crate::sidebar::SessionKind::Ssh => "Remove this SSH session?",
+                                crate::sidebar::SessionKind::Telnet => {
+                                    "Remove this Telnet session?"
+                                }
+                                crate::sidebar::SessionKind::Tcp => "Remove this TCP session?",
                             };
                             self.remove_confirm = Some(RemoveConfirm {
                                 kind: row.kind,
@@ -720,7 +1026,12 @@ impl ComtoolApp {
                 // M2-WP1：新建入口移至侧栏头部「＋」（C# 对齐），tab 条只留 tab + 状态
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(tab) = self.tabs.get(self.active) {
-                        ui.label(egui::RichText::new(Self::status_text(tab)).small());
+                        let text = tab
+                            .conn
+                            .as_ref()
+                            .and_then(|c| c.status_line())
+                            .unwrap_or_else(|| status_text(&tab.status));
+                        ui.label(egui::RichText::new(text).small());
                     }
                 });
             });
@@ -743,7 +1054,13 @@ impl ComtoolApp {
             });
         } else {
             egui::CentralPanel::default().show(ui, |ui| {
-                ui.label("点击左侧栏 ＋ 新建会话（串口 / SSH）");
+                ui.vertical_centered(|ui| {
+                    ui.add_space(60.0);
+                    ui.label("Select a session from the left");
+                    ui.label("or click + to add a session");
+                    ui.add_space(8.0);
+                    show_new_session_menu(self, ui);
+                });
             });
         }
 
@@ -775,6 +1092,8 @@ impl ComtoolApp {
                         let current = match self.dialog.mode {
                             DialogMode::Serial => "Serial",
                             DialogMode::Ssh => "SSH",
+                            DialogMode::Telnet => "Telnet",
+                            DialogMode::Tcp => "TCP",
                         };
                         egui::ComboBox::from_id_salt("conn_type")
                             .selected_text(current)
@@ -785,6 +1104,12 @@ impl ComtoolApp {
                                     "Serial",
                                 );
                                 ui.selectable_value(&mut self.dialog.mode, DialogMode::Ssh, "SSH");
+                                ui.selectable_value(
+                                    &mut self.dialog.mode,
+                                    DialogMode::Telnet,
+                                    "Telnet",
+                                );
+                                ui.selectable_value(&mut self.dialog.mode, DialogMode::Tcp, "TCP");
                             });
                     });
                     ui.separator();
@@ -896,6 +1221,82 @@ impl ComtoolApp {
                                 "Remember password",
                             );
                         }
+                        DialogMode::Telnet => {
+                            ui.horizontal(|ui| {
+                                ui.label("Host");
+                                ui.add(egui::TextEdit::singleline(&mut self.dialog.host).desired_width(FIELD_W));
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Port");
+                                ui.add(egui::TextEdit::singleline(&mut self.dialog.telnet_port).desired_width(FIELD_W));
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("User");
+                                ui.add(egui::TextEdit::singleline(&mut self.dialog.user).desired_width(FIELD_W));
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Alias");
+                                ui.add(egui::TextEdit::singleline(&mut self.dialog.alias).desired_width(FIELD_W));
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Password");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.dialog.password)
+                                        .password(true)
+                                        .desired_width(FIELD_W),
+                                );
+                            });
+                            ui.checkbox(
+                                &mut self.dialog.remember_password,
+                                "Remember password",
+                            );
+                            ui.label(
+                                egui::RichText::new(
+                                    "Auto-login sends credentials only when a login prompt appears.",
+                                )
+                                .small()
+                                .weak(),
+                            );
+                        }
+                        DialogMode::Tcp => {
+                            let is_server = self.dialog.tcp_mode == "server";
+                            ui.horizontal(|ui| {
+                                ui.label("Mode");
+                                egui::ComboBox::from_id_salt("tcp_mode")
+                                    .selected_text(if is_server { "Server" } else { "Client" })
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut self.dialog.tcp_mode,
+                                            "client".to_string(),
+                                            "Client",
+                                        );
+                                        ui.selectable_value(
+                                            &mut self.dialog.tcp_mode,
+                                            "server".to_string(),
+                                            "Server",
+                                        );
+                                    });
+                            });
+                            if is_server {
+                                ui.horizontal(|ui| {
+                                    ui.label("Port");
+                                    ui.add(egui::TextEdit::singleline(&mut self.dialog.tcp_port).desired_width(FIELD_W));
+                                });
+                            } else {
+                                ui.horizontal(|ui| {
+                                    ui.label("Target");
+                                    ui.add(egui::TextEdit::singleline(&mut self.dialog.tcp_target).desired_width(FIELD_W));
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Auto reconnect");
+                                    ui.checkbox(&mut self.dialog.tcp_auto_reconnect, "Enable");
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Interval (s)");
+                                    ui.add(egui::TextEdit::singleline(&mut self.dialog.tcp_interval).desired_width(FIELD_W));
+                                });
+                            }
+                        }
                     }
                     if let Some(err) = &self.dialog.error {
                         ui.label(egui::RichText::new(err).color(egui::Color32::from_rgb(
@@ -997,6 +1398,47 @@ impl ComtoolApp {
     }
 }
 
+/// 新建会话菜单（侧栏头部与空状态共用，避免两处菜单分叉）。
+/// 类型顺序对齐 C# Connection 下拉：Serial / SSH / Telnet / TCP；Local terminal
+/// 无对话框，直接开本地终端。
+pub fn show_new_session_menu(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+    ui.menu_button("＋", |ui| {
+        if ui.button("Serial").clicked() {
+            app.dialog = NewTabDialog::default();
+            app.dialog.mode = DialogMode::Serial;
+            app.dialog_open = true;
+            ui.close();
+        }
+        if ui.button("SSH").clicked() {
+            app.dialog = NewTabDialog::default();
+            app.dialog.mode = DialogMode::Ssh;
+            app.dialog_open = true;
+            ui.close();
+        }
+        if ui.button("Telnet").clicked() {
+            app.dialog = NewTabDialog::default();
+            app.dialog.mode = DialogMode::Telnet;
+            app.dialog.telnet_port = "23".into();
+            app.dialog_open = true;
+            ui.close();
+        }
+        if ui.button("TCP").clicked() {
+            app.dialog = NewTabDialog::default();
+            app.dialog.mode = DialogMode::Tcp;
+            app.dialog.tcp_mode = "client".into();
+            app.dialog.tcp_target = "127.0.0.1:2345".into();
+            app.dialog.tcp_port = "2345".into();
+            app.dialog.tcp_interval = "1.0".into();
+            app.dialog_open = true;
+            ui.close();
+        }
+        if ui.button("Local terminal").clicked() {
+            app.open_local_terminal();
+            ui.close();
+        }
+    });
+}
+
 /// 调试钩子里的服务器类型名（大小写不敏感）。
 fn parse_demo_server_kind(value: &str) -> Option<ServerKind> {
     match value.trim().to_ascii_lowercase().as_str() {
@@ -1067,6 +1509,7 @@ mod tests {
     #[test]
     fn tab_states_maps_session_id() {
         let (mut app, _p) = test_app();
+        app.new_tab_plain("t");
         assert!(app.tab_states().is_empty(), "本地空 tab 无 session_id，不入列");
         app.tabs[0].session_id = Some("/dev/ttyusb0".into());
         app.tabs[0].status = ConnStatus::Open;
@@ -1085,6 +1528,7 @@ mod tests {
     #[test]
     fn close_tabs_for_session() {
         let (mut app, _p) = test_app();
+        app.new_tab_plain("t");
         app.tabs[0].session_id = Some("/dev/ttyusb0".into());
         app.tabs[0].status = ConnStatus::Open;
         app.new_tab_plain("t2");
@@ -1096,21 +1540,22 @@ mod tests {
         assert!(app.active < app.tabs.len(), "active 指向有效 tab");
         app.close_tabs_for_session("root@10.0.0.5:22");
         assert_eq!(app.tabs.len(), 1);
-        // 关掉最后一个 tab → 兜底建本地空 tab
+        // 关掉最后一个 tab → tabs 为空、active 归零（不再兜底建本地 tab）
         app.tabs[0].session_id = Some("x".into());
         app.close_tabs_for_session("x");
-        assert_eq!(app.tabs.len(), 1);
-        assert!(app.tabs[0].session_id.is_none());
+        assert!(app.tabs.is_empty());
+        assert_eq!(app.active, 0);
     }
 
     #[test]
     fn remove_session_updates_cfg_and_tabs() {
         let (mut app, path) = test_app();
+        app.new_tab_plain("t");
         app.tabs[0].session_id = Some("/dev/ttyusb0".into());
         app.tabs[0].status = ConnStatus::Open;
         assert!(app.remove_session(SessionKind::Serial, "/dev/ttyusb0"));
         assert!(app.cfg.serial_sessions.is_empty());
-        assert_eq!(app.tabs.len(), 1, "会话 tab 连带关闭，剩本地空 tab");
+        assert!(app.tabs.is_empty(), "会话 tab 连带关闭，无兜底空 tab");
         assert!(app.remove_session(SessionKind::Ssh, "root@10.0.0.5:22"));
         assert!(app.cfg.ssh_sessions.is_empty());
         assert!(!app.remove_session(SessionKind::Serial, "/dev/ttyusb0"), "二次移除不命中");
@@ -1149,13 +1594,13 @@ mod tests {
     }
 
     #[test]
-    fn next_passwd_enc_remember_false_keeps_existing() {
-        assert_eq!(ComtoolApp::next_passwd_enc("ZXhwb3J0ZWQ=", false, "tmp"), "ZXhwb3J0ZWQ=");
+    fn next_enc_remember_false_keeps_existing() {
+        assert_eq!(ComtoolApp::next_enc("ZXhwb3J0ZWQ=", false, "tmp"), "ZXhwb3J0ZWQ=");
     }
 
     #[test]
-    fn next_passwd_enc_remember_true_stores() {
-        let enc = ComtoolApp::next_passwd_enc("", true, "np");
+    fn next_enc_remember_true_stores() {
+        let enc = ComtoolApp::next_enc("", true, "np");
         if cfg!(windows) {
             assert!(!enc.is_empty());
             assert_eq!(comtool_core::decrypt_password(&enc).unwrap(), "np");
@@ -1165,7 +1610,88 @@ mod tests {
     }
 
     #[test]
-    fn next_passwd_enc_empty_password_keeps_existing() {
-        assert_eq!(ComtoolApp::next_passwd_enc("old", true, "  "), "old");
+    fn next_enc_empty_password_keeps_existing() {
+        assert_eq!(ComtoolApp::next_enc("old", true, "  "), "old");
+    }
+
+    #[test]
+    fn validate_telnet_cases() {
+        assert_eq!(validate_telnet("", "23").as_deref(), Some("Host must not be empty."));
+        assert_eq!(
+            validate_telnet("h", "0").as_deref(),
+            Some("Telnet port must be between 1 and 65535.")
+        );
+        assert_eq!(
+            validate_telnet("h", "65536").as_deref(),
+            Some("Telnet port must be between 1 and 65535.")
+        );
+        assert_eq!(
+            validate_telnet("h", "abc").as_deref(),
+            Some("Telnet port must be between 1 and 65535.")
+        );
+        assert_eq!(validate_telnet(" h ", " 23 "), None);
+    }
+
+    #[test]
+    fn validate_tcp_cases() {
+        assert_eq!(
+            validate_tcp("server", "", "0", "1").as_deref(),
+            Some("Port must be between 1 and 65535.")
+        );
+        assert_eq!(
+            validate_tcp("client", "bad host:1", "2345", "1").as_deref(),
+            Some("Target must be host[:port].")
+        );
+        assert_eq!(
+            validate_tcp("client", "h:1", "1", "0").as_deref(),
+            Some("Reconnect interval must be a positive number of seconds.")
+        );
+        assert_eq!(
+            validate_tcp("client", "h:1", "1", "abc").as_deref(),
+            Some("Reconnect interval must be a positive number of seconds.")
+        );
+        assert_eq!(validate_tcp("client", "h", "1", "1.5"), None);
+        assert_eq!(validate_tcp("server", "", "2345", ""), None, "server 不校验 interval");
+    }
+
+    #[test]
+    fn add_telnet_session_does_not_persist_unremembered_password() {
+        let (mut app, path) = test_app();
+        let s = app
+            .add_telnet_session("10.0.0.9", 23, "root", "lab", false, "pw")
+            .unwrap();
+        assert_eq!(s.key, "telnet:root@10.0.0.9:23");
+        assert_eq!(app.cfg.telnet_sessions.len(), 1);
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(raw["telnetSessions"][0]["alias"], "lab");
+        assert_eq!(raw["telnetSessions"][0]["passwd_enc"], "", "不记住 → 不写盘");
+    }
+
+    #[test]
+    fn add_tcp_sessions_normalize() {
+        let (mut app, _p) = test_app();
+        let c = app
+            .add_tcp_session("client", "127.0.0.1:2345", 1, true, 1.0)
+            .unwrap();
+        assert_eq!(c.key, "tcp:client:127.0.0.1:2345");
+        assert_eq!(c.port, 2345);
+        let s = app.add_tcp_session("server", "", 2345, false, 1.0).unwrap();
+        assert_eq!(s.key, "tcp:server:2345");
+        assert_eq!(app.cfg.tcp_sessions.len(), 2);
+    }
+
+    #[test]
+    fn fresh_app_has_no_tabs() {
+        let (app, _p) = test_app();
+        assert!(app.tabs.is_empty(), "启动不再预建终端 1");
+    }
+
+    #[test]
+    fn status_text_variants() {
+        assert_eq!(status_text(&ConnStatus::Open), "已连接");
+        assert_eq!(status_text(&ConnStatus::Connecting), "连接中…");
+        assert_eq!(status_text(&ConnStatus::Closed(String::new())), "未连接");
+        assert_eq!(status_text(&ConnStatus::Closed("x".into())), "断开/失败: x");
     }
 }

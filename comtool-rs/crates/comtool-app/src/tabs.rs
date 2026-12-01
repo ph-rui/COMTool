@@ -33,6 +33,21 @@ impl Selection {
     }
 }
 
+/// 状态栏文案；调用方应先试 `Conn::status_line()`，取不到再用本函数。
+pub fn status_text(status: &ConnStatus) -> String {
+    match status {
+        ConnStatus::Open => "已连接".into(),
+        ConnStatus::Connecting => "连接中…".into(),
+        ConnStatus::Closed(m) => {
+            if m.is_empty() {
+                "未连接".into()
+            } else {
+                format!("断开/失败: {m}")
+            }
+        }
+    }
+}
+
 pub struct Tab {
     pub id: u64,
     pub title: String,

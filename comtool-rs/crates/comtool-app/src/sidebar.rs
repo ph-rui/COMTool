@@ -7,12 +7,14 @@
 
 use comtool_core::{session, AppConfig, SerialSession, SshSession};
 
-use crate::app::{ComtoolApp, DialogMode, NewTabDialog, RemoveConfirm};
+use crate::app::{ComtoolApp, RemoveConfirm};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SessionKind {
     Serial,
     Ssh,
+    Telnet,
+    Tcp,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -191,22 +193,11 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
 }
 
 fn draw_sessions(app: &mut ComtoolApp, ui: &mut egui::Ui, sections: &[SidebarSection]) {
-    // 头部：标题 + ＋ 新建（C# 侧栏头部 + flyout；Telnet/TCP/Local 条目随 WP3 补）
+    // 头部：标题 + ＋ 新建（与空状态共用同一菜单函数）
     ui.horizontal(|ui| {
         ui.heading("User sessions");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.menu_button("＋", |ui| {
-                if ui.button("串口会话").clicked() {
-                    app.dialog = NewTabDialog::default();
-                    app.dialog.mode = DialogMode::Serial;
-                    app.dialog_open = true;
-                }
-                if ui.button("SSH 会话").clicked() {
-                    app.dialog = NewTabDialog::default();
-                    app.dialog.mode = DialogMode::Ssh;
-                    app.dialog_open = true;
-                }
-            });
+            crate::app::show_new_session_menu(app, ui);
         });
     });
     ui.separator();
@@ -256,6 +247,8 @@ fn draw_sessions(app: &mut ComtoolApp, ui: &mut egui::Ui, sections: &[SidebarSec
                     let question = match kind {
                         SessionKind::Serial => "Remove this serial session?",
                         SessionKind::Ssh => "Remove this SSH session?",
+                        SessionKind::Telnet => "Remove this Telnet session?",
+                        SessionKind::Tcp => "Remove this TCP session?",
                     };
                     app.remove_confirm = Some(RemoveConfirm {
                         kind,
