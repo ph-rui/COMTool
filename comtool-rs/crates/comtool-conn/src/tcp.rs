@@ -48,8 +48,9 @@ fn set_connecting(status: &AtomicU8) {
     let _ = status.compare_exchange(ST_OPEN, ST_CONNECTING, Ordering::SeqCst, Ordering::SeqCst);
 }
 
-fn connect_once(host: &str, port: i32, timeout: Duration) -> io::Result<TcpStream> {
-    let addrs = (host, port as u16).to_socket_addrs()?;
+/// 解析并逐个地址尝试建连（TCP 客户端与 Telnet 复用）；成功后 `set_nodelay(true)`。
+pub(crate) fn connect_host(host: &str, port: u16, timeout: Duration) -> io::Result<TcpStream> {
+    let addrs = (host, port).to_socket_addrs()?;
     let mut last: Option<io::Error> = None;
     for addr in addrs {
         match TcpStream::connect_timeout(&addr, timeout) {
@@ -63,6 +64,10 @@ fn connect_once(host: &str, port: i32, timeout: Duration) -> io::Result<TcpStrea
     Err(last.unwrap_or_else(|| {
         io::Error::new(io::ErrorKind::AddrNotAvailable, "no resolved address")
     }))
+}
+
+fn connect_once(host: &str, port: i32, timeout: Duration) -> io::Result<TcpStream> {
+    connect_host(host, port as u16, timeout)
 }
 
 /// 分片睡眠，`stop` 置位后尽快返回 false。
