@@ -4,9 +4,11 @@
 pub mod conn;
 pub mod serial;
 pub mod ssh;
+pub mod tcp;
 
 pub use conn::{Conn, ConnError, ConnStatus};
 pub use serial::{list_serial_ports, open_serial};
 pub use ssh::open_ssh;
+pub use tcp::{open_tcp_client, TcpClientConn, TcpClientOptions};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

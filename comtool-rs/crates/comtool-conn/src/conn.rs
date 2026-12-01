@@ -30,6 +30,12 @@ pub trait Conn: Send {
 
     fn status(&self) -> ConnStatus;
 
+    /// 状态栏专用文案（TCP 客户端显示对端、服务端显示监听/客户端数）。
+    /// 默认 None → UI 用通用 `status_text(&ConnStatus)`。
+    fn status_line(&self) -> Option<String> {
+        None
+    }
+
     /// 幂等：置 stop、取走端口句柄（关闭）、status=Closed。
     fn close(&mut self);
 }

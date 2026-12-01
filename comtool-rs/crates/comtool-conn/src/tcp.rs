@@ -1,0 +1,295 @@
+//! TCP 客户端连接（标准库 `TcpStream`）：同步建连 → 独立读线程 → mpsc。
+//!
+//! - 建连逐个解析地址并 `connect_timeout`；成功后 `set_nodelay(true)`；
+//! - 断线：不重连 → `Closed("连接已断开")`；自动重连 → 置 `Connecting`，
+//!   按固定间隔重试（有意修正：C# 建连超时后重连循环会永久退出，这里超时/
+//!   拒绝都继续重试，登记偏离）；
+//! - 写句柄与读线程共享 socket 的两个 clone；`close()` 先置 `Closed` 再
+//!   `shutdown(Both)` 唤醒阻塞读，读线程不会覆盖关闭消息。
+
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use comtool_core::AppError;
+
+use crate::conn::{Conn, ConnStatus};
+
+const ST_CONNECTING: u8 = 0;
+const ST_OPEN: u8 = 1;
+const ST_CLOSED: u8 = 2;
+
+const READ_CHUNK: usize = 8192;
+const SLEEP_SLICE: Duration = Duration::from_millis(50);
+
+#[derive(Debug, Clone)]
+pub struct TcpClientOptions {
+    pub host: String,
+    pub port: i32,
+    pub auto_reconnect: bool,
+    /// 重连间隔；`Duration::ZERO` 由本模块回落为 1 s（C# 同语义）。
+    pub reconnect_interval: Duration,
+    /// 单次建连超时；`Duration::ZERO` 回落为 10 s（C# 同语义）。
+    pub timeout: Duration,
+}
+
+fn close_if_open(status: &AtomicU8, msg: &Mutex<String>, m: &str) {
+    if status.load(Ordering::SeqCst) == ST_OPEN {
+        *msg.lock().unwrap() = m.to_string();
+        status.store(ST_CLOSED, Ordering::SeqCst);
+    }
+}
+
+fn set_connecting(status: &AtomicU8) {
+    let _ = status.compare_exchange(ST_OPEN, ST_CONNECTING, Ordering::SeqCst, Ordering::SeqCst);
+}
+
+fn connect_once(host: &str, port: i32, timeout: Duration) -> io::Result<TcpStream> {
+    let addrs = (host, port as u16).to_socket_addrs()?;
+    let mut last: Option<io::Error> = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(s) => {
+                let _ = s.set_nodelay(true);
+                return Ok(s);
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| {
+        io::Error::new(io::ErrorKind::AddrNotAvailable, "no resolved address")
+    }))
+}
+
+/// 分片睡眠，`stop` 置位后尽快返回 false。
+fn sleep_interruptible(total: Duration, stop: &AtomicBool) -> bool {
+    let mut left = total;
+    while !left.is_zero() {
+        if stop.load(Ordering::Relaxed) {
+            return false;
+        }
+        let step = left.min(SLEEP_SLICE);
+        thread::sleep(step);
+        left = left.saturating_sub(step);
+    }
+    !stop.load(Ordering::Relaxed)
+}
+
+pub struct TcpClientConn {
+    host: String,
+    port: i32,
+    write: Arc<Mutex<Option<TcpStream>>>,
+    status: Arc<AtomicU8>,
+    close_msg: Arc<Mutex<String>>,
+    stop: Arc<AtomicBool>,
+    reconnecting: Arc<AtomicBool>,
+    rx: mpsc::Receiver<Vec<u8>>,
+}
+
+impl TcpClientConn {
+    /// 是否处于「连接已断开、等待重连」状态。
+    pub fn is_reconnecting(&self) -> bool {
+        self.reconnecting.load(Ordering::SeqCst)
+    }
+}
+
+impl Conn for TcpClientConn {
+    fn kind(&self) -> &'static str {
+        "tcp"
+    }
+
+    fn rx(&self) -> &mpsc::Receiver<Vec<u8>> {
+        &self.rx
+    }
+
+    fn tx(&self, bytes: &[u8]) {
+        if self.status.load(Ordering::SeqCst) != ST_OPEN {
+            return;
+        }
+        let mut g = self.write.lock().unwrap();
+        let failed = match g.as_mut() {
+            Some(s) => s.write_all(bytes).is_err(),
+            None => false,
+        };
+        if failed {
+            drop(g);
+            close_if_open(&self.status, &self.close_msg, "TCP 连接已断开");
+            if let Some(s) = self.write.lock().unwrap().as_ref() {
+                let _ = s.shutdown(Shutdown::Both);
+            }
+        }
+    }
+
+    fn status(&self) -> ConnStatus {
+        match self.status.load(Ordering::SeqCst) {
+            ST_OPEN => ConnStatus::Open,
+            ST_CLOSED => ConnStatus::Closed(self.close_msg.lock().unwrap().clone()),
+            _ => ConnStatus::Connecting,
+        }
+    }
+
+    fn status_line(&self) -> Option<String> {
+        match self.status.load(Ordering::SeqCst) {
+            ST_OPEN => Some(format!("已连接 {}:{}", self.host, self.port)),
+            ST_CONNECTING => Some("连接断开，重连中…".into()),
+            _ => None,
+        }
+    }
+
+    fn close(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // 先置 Closed，读线程的 close_if_open 只认 Open，不会覆盖。
+        if self.status.load(Ordering::SeqCst) != ST_CLOSED {
+            *self.close_msg.lock().unwrap() = String::new();
+            self.status.store(ST_CLOSED, Ordering::SeqCst);
+        }
+        if let Some(s) = self.write.lock().unwrap().as_ref() {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reader_loop(
+    host: String,
+    port: i32,
+    timeout: Duration,
+    auto_reconnect: bool,
+    interval: Duration,
+    mut stream: TcpStream,
+    write: Arc<Mutex<Option<TcpStream>>>,
+    tx: mpsc::Sender<Vec<u8>>,
+    stop: &AtomicBool,
+    status: &AtomicU8,
+    msg: &Mutex<String>,
+    reconnecting: &AtomicBool,
+) {
+    let mut buf = [0u8; READ_CHUNK];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => {
+                *write.lock().unwrap() = None;
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                if !auto_reconnect {
+                    close_if_open(status, msg, "连接已断开");
+                    break;
+                }
+                set_connecting(status);
+                reconnecting.store(true, Ordering::SeqCst);
+
+                let mut reconnected = false;
+                while !stop.load(Ordering::SeqCst) {
+                    if !sleep_interruptible(interval, stop) {
+                        break;
+                    }
+                    if let Ok(s) = connect_once(&host, port, timeout) {
+                        if stop.load(Ordering::SeqCst) {
+                            let _ = s.shutdown(Shutdown::Both);
+                            break;
+                        }
+                        if let Ok(w) = s.try_clone() {
+                            *write.lock().unwrap() = Some(w);
+                        }
+                        stream = s;
+                        reconnecting.store(false, Ordering::SeqCst);
+                        status.store(ST_OPEN, Ordering::SeqCst);
+                        reconnected = true;
+                        break;
+                    }
+                }
+                if !reconnected {
+                    reconnecting.store(false, Ordering::SeqCst);
+                    break;
+                }
+            }
+            Ok(n) => {
+                if tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    *write.lock().unwrap() = None;
+}
+
+/// 打开 TCP 客户端：同步建连成功才返回（C# `TcpClientSession.ConnectAsync`）。
+pub fn open_tcp_client(opts: &TcpClientOptions) -> Result<TcpClientConn, AppError> {
+    let host = opts.host.trim();
+    if host.is_empty() {
+        return Err(AppError::Other("TCP target host must not be empty.".into()));
+    }
+    if !(1..=65535).contains(&opts.port) {
+        return Err(AppError::Other(
+            "TCP target port must be between 1 and 65535.".into(),
+        ));
+    }
+    let timeout = if opts.timeout.is_zero() {
+        Duration::from_secs(10)
+    } else {
+        opts.timeout
+    };
+    let interval = if opts.reconnect_interval.is_zero() {
+        Duration::from_secs(1)
+    } else {
+        opts.reconnect_interval
+    };
+
+    let read_stream =
+        connect_once(host, opts.port, timeout).map_err(|e| AppError::Other(format!("TCP 连接失败: {e}")))?;
+    let write_stream = read_stream.try_clone().map_err(|e| {
+        AppError::Other(format!("TCP 连接失败: {e}"))
+    })?;
+
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let write = Arc::new(Mutex::new(Some(write_stream)));
+    let stop = Arc::new(AtomicBool::new(false));
+    let status = Arc::new(AtomicU8::new(ST_OPEN));
+    let msg = Arc::new(Mutex::new(String::new()));
+    let reconnecting = Arc::new(AtomicBool::new(false));
+    let port = opts.port;
+    let auto_reconnect = opts.auto_reconnect;
+
+    thread::Builder::new()
+        .name("tcp-rx".into())
+        .spawn({
+            let host = host.to_string();
+            let write = Arc::clone(&write);
+            let stop = Arc::clone(&stop);
+            let status = Arc::clone(&status);
+            let msg = Arc::clone(&msg);
+            let reconnecting = Arc::clone(&reconnecting);
+            move || {
+                reader_loop(
+                    host,
+                    port,
+                    timeout,
+                    auto_reconnect,
+                    interval,
+                    read_stream,
+                    write,
+                    tx,
+                    &stop,
+                    &status,
+                    &msg,
+                    &reconnecting,
+                )
+            }
+        })
+        .map_err(|e| AppError::Other(format!("spawn tcp-rx thread failed: {e}")))?;
+
+    Ok(TcpClientConn {
+        host: host.to_string(),
+        port: opts.port,
+        write,
+        status,
+        close_msg: msg,
+        stop,
+        reconnecting,
+        rx,
+    })
+}
