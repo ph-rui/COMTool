@@ -1646,6 +1646,61 @@ mod tests {
         assert_eq!(raw["sshSessions"].as_array().unwrap().len(), 0);
     }
 
+    /// TCP 服务端 tab 的完整数据面：外部客户端连入 → 服务端 tab 终端出现数据，
+    /// 状态栏出现客户端计数。覆盖 ConPTY/UI 之外的 wiring（accept 线程 → rx → term）。
+    #[test]
+    fn tcp_server_tab_receives_client_data() {
+        use std::io::Write;
+        use std::time::{Duration, Instant};
+
+        let (mut app, _p) = test_app();
+        // 取一个空闲端口（bind 0 后立即释放，回环上足够）
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port() as i32;
+        let s = TcpSession {
+            protocol: "tcp".into(),
+            key: format!("tcp:server:{port}"),
+            mode: "server".into(),
+            port,
+            ..Default::default()
+        };
+        app.open_tcp_session(&s);
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.tabs[0].status, ConnStatus::Open);
+
+        let mut client = std::net::TcpStream::connect(("127.0.0.1", port as u16)).unwrap();
+        client.write_all(b"CLIENT-1").unwrap();
+        client.flush().unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            app.pump_all();
+            let shown = app.tabs[0]
+                .term
+                .visible_text()
+                .iter()
+                .any(|l| l.contains("CLIENT-1"));
+            if shown {
+                break;
+            }
+            assert!(Instant::now() < deadline, "3s 内未收到客户端数据");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let line = app.tabs[0]
+            .conn
+            .as_ref()
+            .and_then(|c| c.status_line())
+            .unwrap();
+        assert!(
+            line.contains("1 个客户端"),
+            "状态栏应显示客户端计数: {line}"
+        );
+        assert_eq!(app.tabs[0].conn.as_ref().unwrap().clients().len(), 1);
+    }
+
     #[test]
     fn open_serial_session_sets_id_and_title() {
         let (mut app, _p) = test_app();

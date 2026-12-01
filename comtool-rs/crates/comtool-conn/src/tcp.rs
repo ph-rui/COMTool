@@ -483,6 +483,14 @@ fn accept_loop(reg: Arc<Mutex<Reg>>, tx: mpsc::Sender<Vec<u8>>, stop: Arc<Atomic
             }
         };
         if let Some((stream, addr)) = accepted {
+            // Windows：accept 出来的 socket 会继承监听端的非阻塞状态。监听端是
+            // 非阻塞的，若客户端 socket 也非阻塞，client_loop 第一次 read 会立刻
+            // 拿到 WouldBlock；把它当作断开就会导致连上即被服务端关闭
+            // （表现为 netstat 里服务端 FIN_WAIT_2、终端收不到数据）。
+            if stream.set_nonblocking(false).is_err() {
+                let _ = stream.shutdown(Shutdown::Both);
+                continue;
+            }
             let _ = stream.set_nodelay(true);
             let key = addr.to_string();
             let Ok(read_stream) = stream.try_clone() else {
@@ -520,7 +528,12 @@ fn client_loop(
             break;
         }
         match stream.read(&mut buf) {
-            Ok(0) | Err(_) => break,
+            Ok(0) => break,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(SERVER_POLL);
+                continue;
+            }
+            Err(_) => break,
             Ok(n) => {
                 let deliver = {
                     let reg = reg.lock().unwrap();

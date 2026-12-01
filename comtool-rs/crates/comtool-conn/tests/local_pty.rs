@@ -4,11 +4,18 @@ use std::time::{Duration, Instant};
 
 use comtool_conn::{Conn, ConnStatus, open_local_command};
 
+/// 读到 needle 或超时。测试同时扮演终端：Windows ConPTY 启动 shell 前会发
+/// `ESC[6n` 并阻塞等待光标位置回报（应用侧由 `Term::take_pty_writes` 负责）。
 fn collect_until(c: &dyn Conn, needle: &[u8], ms: u64) -> Vec<u8> {
     let deadline = Instant::now() + Duration::from_millis(ms);
     let mut got = Vec::new();
     while Instant::now() < deadline {
-        if let Ok(chunk) = c.rx().try_recv() {
+        while let Ok(chunk) = c.rx().try_recv() {
+            // 每个 DSR（ESC[6n）回一次光标位置
+            let n = chunk.windows(4).filter(|w| *w == b"\x1b[6n").count();
+            for _ in 0..n {
+                c.tx(b"\x1b[1;1R");
+            }
             got.extend_from_slice(&chunk);
             if got.windows(needle.len()).any(|w| w == needle) {
                 return got;

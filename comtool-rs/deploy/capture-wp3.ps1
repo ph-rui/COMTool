@@ -53,6 +53,11 @@ function FullShot([string]$name) {
     W ("shot " + $name + " " + $bounds.Width + "x" + $bounds.Height)
 }
 
+trap {
+    W ("WP3-ERROR " + $_.Exception.GetType().Name + ": " + $_.Exception.Message)
+    W "WP3-DONE"
+    exit 1
+}
 $appdir = "C:\Users\zhangrui\COMTool-Rust"
 $exe = Join-Path $appdir "comtool-app.exe"
 $cfgdir = "$OutDir\wp3cfg"
@@ -62,8 +67,10 @@ W ("session id=" + (Get-Process -Id $PID).SessionId + " user=" + $env:USERNAME +
 if (-not (Test-Path $exe)) { W "WP3-FAIL missing exe"; W "WP3-DONE"; exit 0 }
 if (-not (Test-Path "$cfgdir\config.json")) { W "WP3-FAIL missing config"; W "WP3-DONE"; exit 0 }
 
+W "phase: kill stale app"
 taskkill /f /im comtool-app.exe 2>$null | Out-Null
 Start-Sleep -Seconds 1
+W "phase: clean files"
 Remove-Item Env:EFRAME_SCREENSHOT_TO -ErrorAction SilentlyContinue
 Remove-Item Env:COMTOOL_RS_RENDERER -ErrorAction SilentlyContinue
 Remove-Item "$appdir\app-stderr.log","$appdir\app-stdout.log" -ErrorAction SilentlyContinue
@@ -75,6 +82,7 @@ Set-Item Env:COMTOOL_AVALONIA_CONFIG_DIR $cfgdir
 Remove-Item Env:COMTOOL_RS_DEMO_OPEN -ErrorAction SilentlyContinue
 Remove-Item Env:COMTOOL_RS_DEMO_DIALOG -ErrorAction SilentlyContinue
 
+W "phase: start mock jobs"
 # --- mock Telnet server: handshake, login, password, welcome ---
 $telnetJob = Start-Job -ArgumentList $telnetLog -ScriptBlock {
     param($logPath)
@@ -137,6 +145,7 @@ $echoJob = Start-Job -ScriptBlock {
     } catch {
     }
 }
+W "phase: jobs started"
 Start-Sleep -Seconds 1
 
 function StartApp([hashtable]$EnvVars) {
@@ -159,7 +168,7 @@ function StartApp([hashtable]$EnvVars) {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
         return $null
     }
-    [void][SW3]::SetWindowPos($main, [IntPtr]::Zero, 0, 0, 1024, 700, 0x14)
+    [void][SW3]::SetWindowPos($main, [IntPtr]::Zero, 0, 0, 1600, 1000, 0x14)
     [void][SW3]::SetForegroundWindow($main)
     return $p
 }
@@ -169,14 +178,17 @@ function StopApp($p) {
     Start-Sleep -Seconds 1
 }
 
+W "phase: telnet shot"
 # 1) Telnet with auto-login
 $p = StartApp @{ "COMTOOL_RS_DEMO_OPEN" = "telnet:telnet:root@127.0.0.1:2323" }
 if ($p) { Start-Sleep -Seconds 6; FullShot "win-wp3-telnet"; StopApp $p } else { W "WP3-FAIL telnet window" }
 
+W "phase: tcp client shot"
 # 2) TCP client
 $p = StartApp @{ "COMTOOL_RS_DEMO_OPEN" = "tcp:tcp:client:127.0.0.1:2399" }
 if ($p) { Start-Sleep -Seconds 5; FullShot "win-wp3-tcp-client"; StopApp $p } else { W "WP3-FAIL tcp client window" }
 
+W "phase: tcp server shot"
 # 3) TCP server + one external client
 $p = StartApp @{ "COMTOOL_RS_DEMO_OPEN" = "tcp:tcp:server:2398" }
 if ($p) {
@@ -200,6 +212,8 @@ if ($p) {
     }
     Start-Sleep -Seconds 15
     FullShot "win-wp3-tcp-server"
+    Start-Sleep -Seconds 6
+    FullShot "win-wp3-tcp-server-late"
     Stop-Job $clientJob -ErrorAction SilentlyContinue
     Remove-Job $clientJob -Force -ErrorAction SilentlyContinue
     if (Test-Path $tcpClientLog) {
@@ -211,14 +225,17 @@ if ($p) {
     StopApp $p
 } else { W "WP3-FAIL tcp server window" }
 
+W "phase: local shot"
 # 4) Local terminal
 $p = StartApp @{ "COMTOOL_RS_DEMO_OPEN" = "local" }
 if ($p) { Start-Sleep -Seconds 6; FullShot "win-wp3-local"; StopApp $p } else { W "WP3-FAIL local window" }
 
+W "phase: sidebar shot"
 # 5) Sidebar with 4 groups (no session open)
 $p = StartApp @{}
 if ($p) { Start-Sleep -Seconds 3; FullShot "win-wp3-sidebar"; StopApp $p } else { W "WP3-FAIL sidebar window" }
 
+W "phase: dialog shot"
 # 6) New-session dialog, Telnet panel
 $p = StartApp @{ "COMTOOL_RS_DEMO_DIALOG" = "telnet" }
 if ($p) { Start-Sleep -Seconds 3; FullShot "win-wp3-dialog-telnet"; StopApp $p } else { W "WP3-FAIL dialog window" }
