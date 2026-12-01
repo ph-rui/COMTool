@@ -152,7 +152,8 @@ M1 已交付串口 + SSH 终端核心（VT 仿真 / 256 色 + truecolor / 回滚
 ```
 comtool-rs/crates/
 ├── comtool-core      M1 ✓ 配置/凭据（新服务器/会话配置项在此扩展，extra 保留）
-├── comtool-term      M1 ✓ 仿真/CJK/光栅 → M2 +Zmodem 协议引擎（检测/收发/校验）→ M4 +搜索/语法高亮
+├── comtool-term      M1 ✓ 仿真/CJK/光栅 → M4 +搜索/语法高亮
+├── comtool-zmodem    M2 新建：Zmodem 协议（检测/收发/校验），对应 C# COMTool.Zmodem
 ├── comtool-conn      M1 串口/SSH → M2 +Telnet/TCP/Local/SFTP 客户端
 ├── comtool-servers   M2 新建：TFTP/FTP/HTTP → M3 +SSH 服务端/Telnet/Cron/Iperf/NFS/VNC 占位
 ├── comtool-net       M3 新建：网络扫描/端口扫描

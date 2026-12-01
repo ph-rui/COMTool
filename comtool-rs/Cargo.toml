@@ -5,6 +5,7 @@ members = [
     "crates/comtool-term",
     "crates/comtool-conn",
     "crates/comtool-servers",
+    "crates/comtool-zmodem",
     "crates/comtool-app",
 ]
 
@@ -35,6 +36,7 @@ comtool-core = { path = "crates/comtool-core" }
 comtool-term = { path = "crates/comtool-term" }
 comtool-conn = { path = "crates/comtool-conn" }
 comtool-servers = { path = "crates/comtool-servers" }
+comtool-zmodem = { path = "crates/comtool-zmodem" }
 
 [profile.release]
 opt-level = 3
