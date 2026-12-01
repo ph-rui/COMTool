@@ -79,7 +79,7 @@ license.workspace = true
 - 两张 256 项表在首次使用时用 `std::sync::OnceLock` 构建（或 `const fn` 生成）；`crc16` 的移位方式照 C#：`crc = (crc << 8) ^ TABLE[((crc >> 8) ^ b) & 0xFF]`（对 16 位截断）。
 - `pk_crc16(0x31C3) == [0x31, 0xC3]`；`pack_crc32(0xCBF43926) == [0x26, 0x39, 0xF4, 0xCB]`。
 
-- [ ] **Step 1: 写失败测试**（放在 `crc.rs` 的 `#[cfg(test)] mod tests`）
+- [x] **Step 1: 写失败测试**（放在 `crc.rs` 的 `#[cfg(test)] mod tests`）
 
 ```rust
 #[test]
@@ -106,7 +106,7 @@ fn crc_handles_every_byte_value() {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 ```bash
 cd /tmp/opencode/COMTool/comtool-rs && export PATH="$HOME/.cargo/bin:$PATH" && cargo test -p comtool-zmodem
@@ -114,9 +114,9 @@ cd /tmp/opencode/COMTool/comtool-rs && export PATH="$HOME/.cargo/bin:$PATH" && c
 
 Expected: 找不到 package（workspace 尚未加入）。
 
-- [ ] **Step 3: 建 crate、实现 CRC**
+- [x] **Step 3: 建 crate、实现 CRC**
 
-- [ ] **Step 4: 通过并提交**
+- [x] **Step 4: 通过并提交**
 
 ```bash
 cargo test -p comtool-zmodem
@@ -244,7 +244,7 @@ pub fn unpack_offset(data: &[u8; 4]) -> u32;
 - `parse_subpacket`：找未被转义的 `ZDLE + 结束符` 作为分隔；payload 用 `zdle_decode(..., ignore_xon_off=true)`；CRC 解码同样跳过 XON/XOFF；CRC 不匹配 → `Err(Protocol("bad subpacket CRC"))`；数据不足 → `Ok(None)`。
 - `pack_offset` 只接受 `0..=u32::MAX`；C# 用 `long` 上限是 `uint.MaxValue`，Rust 用 `u32`。
 
-- [ ] **Step 1: 写失败测试**（`codec.rs` 内）
+- [x] **Step 1: 写失败测试**（`codec.rs` 内）
 
 ```rust
 #[test]
@@ -333,13 +333,13 @@ fn offsets_are_little_endian() {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败 → 实现 → 通过**
+- [x] **Step 2: 运行确认失败 → 实现 → 通过**
 
 ```bash
 cargo test -p comtool-zmodem
 ```
 
-- [ ] **Step 3: 提交**
+- [x] **Step 3: 提交**
 
 ```bash
 git add comtool-rs/crates/comtool-zmodem
@@ -392,7 +392,7 @@ impl Detector {
 - `Invalid`：只输出 `buffer[star]`（`ZPAD` 本身），`index = star + 1` 继续（后续字节重新扫描）。
 - 命中检测后 `pending` 必须清空；调用方负责 `reset`（C# 在启动会话时 reset，本计划在 `TabZmodem::feed` 命中后 reset）。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```rust
 fn zrq() -> Vec<u8> { encode_hex_header(FRAME_ZRQINIT, [0; 4]) }
@@ -463,13 +463,13 @@ fn other_valid_header_is_terminal_text() {
 }
 ```
 
-- [ ] **Step 2: 实现并跑通**
+- [x] **Step 2: 实现并跑通**
 
 ```bash
 cargo test -p comtool-zmodem
 ```
 
-- [ ] **Step 3: 提交**
+- [x] **Step 3: 提交**
 
 ```bash
 git commit -am "feat(rust): Zmodem 流内检测器（ZRQINIT/ZRINIT、跨块头）"
@@ -511,7 +511,7 @@ pub fn parse_metadata(payload: &[u8]) -> FileMeta;
 - `parse_metadata`：第一个 `NUL` 前为名字（净化），其后按空白切分；`size` 十进制、`mtime` 八进制、`mode` 八进制、`serial` 十进制；缺失/非法/溢出 → `None`（C# `ParseInt` 对负值返回 null）。
 - 偏离：不做 Unicode NFC 归一；长度按 `chars().count()` 计（C# 按 UTF-16 code unit）。
 
-- [ ] **Step 1: 写失败测试**（移植 `tests/test_zmodem_filename.py`，断言按 C# 语义）
+- [x] **Step 1: 写失败测试**（移植 `tests/test_zmodem_filename.py`，断言按 C# 语义）
 
 ```rust
 #[test]
@@ -570,13 +570,13 @@ fn metadata_uses_octal_time_and_mode() {
 }
 ```
 
-- [ ] **Step 2: 实现并通过**
+- [x] **Step 2: 实现并通过**
 
 ```bash
 cargo test -p comtool-zmodem
 ```
 
-- [ ] **Step 3: 提交**
+- [x] **Step 3: 提交**
 
 ```bash
 git commit -am "feat(rust): Zmodem 文件名净化、去重与 ZFILE 元数据"
@@ -635,7 +635,7 @@ impl Reader {
 - 每次循环检查取消：缓冲区连续 8 个 `ZDLE` → `Abort("peer cancelled the transfer")`。
 - `Reader::drain` 与 C# 相同：先取内部缓冲，再接 `io.drain()`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```rust
 #[test]
@@ -690,13 +690,13 @@ fn reader_detects_peer_cancel_run() {
 }
 ```
 
-- [ ] **Step 2: 实现 `io.rs` / `reader.rs`，并通过**
+- [x] **Step 2: 实现 `io.rs` / `reader.rs`，并通过**
 
 ```bash
 cargo test -p comtool-zmodem
 ```
 
-- [ ] **Step 3: 提交**
+- [x] **Step 3: 提交**
 
 ```bash
 git commit -am "feat(rust): Zmodem 阻塞队列与读缓冲（超时、取消、跨块头）"
@@ -758,7 +758,7 @@ impl Receiver {
 - 文件完成后：`files.push(...)`；`file_complete`；`finish_after_file` → `"finish"`，否则发 ZRINIT 返回 `"ok"`。
 - `ReadOo`：`read_raw(2)` 超时/EOF 容忍；不等于 `"OO"` 时 `prepend` 回去。
 
-- [ ] **Step 1: 测试辅助 `testutil::wire()`**
+- [x] **Step 1: 测试辅助 `testutil::wire()`**
 
 ```rust
 pub fn wire() -> (Io, Io) {
@@ -776,7 +776,7 @@ fn forward(rx: mpsc::Receiver<Vec<u8>>, dst: Io) {
 }
 ```
 
-- [ ] **Step 2: 写失败测试**（脚本对端只发字节，不调用本 crate 的 Sender）
+- [x] **Step 2: 写失败测试**（脚本对端只发字节，不调用本 crate 的 Sender）
 
 ```rust
 struct Null;
@@ -830,13 +830,13 @@ fn receives_one_file_with_crc32() {
 - `abort_deletes_partial`: 发 ZDATA 后 ZCAN，`run` 返回 `Abort`，目录为空。
 - `trailing_prompt_survives`: ZFIN 后发 `$ `，断言 `trailing` 以 `$ ` 结尾。
 
-- [ ] **Step 3: 实现并通过**
+- [x] **Step 3: 实现并通过**
 
 ```bash
 cargo test -p comtool-zmodem
 ```
 
-- [ ] **Step 4: 提交**
+- [x] **Step 4: 提交**
 
 ```bash
 git commit -am "feat(rust): Zmodem 接收器（ZRPOS 重试、ZSKIP、半成品清理）"
@@ -892,7 +892,7 @@ impl Sender {
 - `finish`：发 `ZFIN`；收到 `ZFIN` → 写 `OO` 返回；超时重发，最多 5 次。
 - 无依赖的随机/时间辅助不需要；`Instant` 只用于超时。
 
-- [ ] **Step 1: 写失败测试**（脚本接收端用 codec 手工应答）
+- [x] **Step 1: 写失败测试**（脚本接收端用 codec 手工应答）
 
 ```rust
 #[test]
@@ -950,13 +950,13 @@ fn sends_one_file_with_acks() {
 - `aborts_when_peer_sends_zcan`: `run` 返回 `Abort`。
 - `zfile_metadata_is_octal`: 解析脚本收到的元数据，断言 size 十进制、mtime/mode 八进制。
 
-- [ ] **Step 2: 实现并通过**
+- [x] **Step 2: 实现并通过**
 
 ```bash
 cargo test -p comtool-zmodem
 ```
 
-- [ ] **Step 3: 提交**
+- [x] **Step 3: 提交**
 
 ```bash
 git commit -am "feat(rust): Zmodem 发送器（1 KiB 停止等待、续传、ZNAK 重发）"
@@ -1022,7 +1022,7 @@ pub fn temp_output_dir() -> PathBuf;
 - `temp_output_dir` 用 `AtomicU64` 序号 + `SystemTime` 纳秒 + pid，避免依赖 `rand`；创建目录失败时 panic 前返回带 `.fallback` 后缀的路径并 `create_dir_all`（与 C# 直接 `Directory.CreateDirectory` 一致的失败语义：调用方处理）。
 - 发送的 `initial` 为检测器 remainder；接收的 `initial` 为 remainder。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```rust
 /// 会话自带 Io；测试线程把会话出站字节写给对端，直到会话结束。
@@ -1091,13 +1091,13 @@ fn trailing_is_capped_at_4096() { /* 构造 >4096 的 trailing，断言长度 */
 
 **可测试性：** 为 `start_receive` / `start_send` 增加 `pub fn start_receive_with_timeouts(output_dir, initial, header_timeout, data_timeout)` 与 `start_send_with_options`（`SenderOptions`），测试用 50 ms 超时验证 `Failed("timed out...")`。生产入口用默认值。
 
-- [ ] **Step 2: 实现并通过**
+- [x] **Step 2: 实现并通过**
 
 ```bash
 cargo test -p comtool-zmodem
 ```
 
-- [ ] **Step 3: 提交**
+- [x] **Step 3: 提交**
 
 ```bash
 git commit -am "feat(rust): Zmodem 会话线程（进度、完成、取消、超时事件）"
@@ -1147,7 +1147,7 @@ export COMTOOL_LRZSZ_DIR=/tmp/opencode/lrzsz-bin   # sz/rz 符号链接目录
 cargo test -p comtool-zmodem --test lrzsz -- --nocapture
 ```
 
-- [ ] **Step 1: 建符号链接与失败测试**
+- [x] **Step 1: 建符号链接与失败测试**
 
 ```bash
 mkdir -p /tmp/opencode/lrzsz-bin
@@ -1156,9 +1156,9 @@ ln -sf /tmp/opencode/lrzsz-src/src/lrz /tmp/opencode/lrzsz-bin/rz
 COMTOOL_LRZSZ_DIR=/tmp/opencode/lrzsz-bin cargo test -p comtool-zmodem --test lrzsz
 ```
 
-- [ ] **Step 2: 实现 support 与用例，跑通**
+- [x] **Step 2: 实现 support 与用例，跑通**
 
-- [ ] **Step 3: 提交**
+- [x] **Step 3: 提交**
 
 ```bash
 git commit -am "test(rust): Zmodem 与 lrzsz 双向互通（256K/1M/多文件/空文件）"
@@ -1243,7 +1243,7 @@ pub fn cancel_sequence() -> Vec<u8>; // 0x18*8 + 0x08*8
 - 进度：`file_start` 发 `Progress{total: Some(size)}`；每个子包更新 `sent`；`detail` 由 `Instant` 计算速率与 ETA（T11 的 `format_rate`/`format_eta`），标签与 C# 同为 `Sending/Receiving <name> <pct>%`。
 - 结果中的 `trailing` 已由 `poll` 写终端；`Trailing` 不重复写。
 
-- [ ] **Step 1: 写失败测试**（`zmodem_tab.rs` 内，使用与 `tabs.rs` 相同的 `LoopConn` 模式）
+- [x] **Step 1: 写失败测试**（`zmodem_tab.rs` 内，使用与 `tabs.rs` 相同的 `LoopConn` 模式）
 
 ```rust
 struct LoopConn {
@@ -1307,13 +1307,13 @@ fn cancel_writes_csharp_sequence() {
 }
 ```
 
-- [ ] **Step 2: 实现并通过**
+- [x] **Step 2: 实现并通过**
 
 ```bash
 cargo test -p comtool-app
 ```
 
-- [ ] **Step 3: 提交**
+- [x] **Step 3: 提交**
 
 ```bash
 git commit -am "feat(rust): 终端接入 Zmodem（检测、会话、出站回写、按键门控）"
@@ -1348,7 +1348,7 @@ git commit -am "feat(rust): 终端接入 Zmodem（检测、会话、出站回写
 - 发送完成 → `"Files sent"`；失败 → `"ZMODEM error: {msg}"`；取消 → `"File transfer cancelled"`。
 - `format_rate` / `format_eta` 照 C#：`>= 1 MiB` → `x.x MB/s`，`>= 1 KiB` → `x.x KB/s`，否则 `x B/s`；ETA `h:mm:ss`（>=1h）或 `m:ss`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```rust
 #[test]
@@ -1371,13 +1371,13 @@ fn send_hook_paths_split_on_semicolon() {
 }
 ```
 
-- [ ] **Step 2: 实现并通过**
+- [x] **Step 2: 实现并通过**
 
 ```bash
 cargo test -p comtool-app
 ```
 
-- [ ] **Step 3: 提交**
+- [x] **Step 3: 提交**
 
 ```bash
 git commit -am "feat(rust): Zmodem 进度条、取消按钮与收发文件对话框"
