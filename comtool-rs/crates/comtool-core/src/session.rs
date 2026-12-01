@@ -9,7 +9,7 @@ use std::iter::Peekable;
 use std::str::Chars;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::config::{AppConfig, SerialParams, SerialSession, SshSession};
+use crate::config::{AppConfig, SerialParams, SerialSession, SshSession, TelnetSession};
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -266,6 +266,165 @@ pub fn upsert_ssh_session(
 pub fn remove_ssh_session(cfg: &mut AppConfig, key: &str) -> bool {
     if let Some(pos) = cfg.ssh_sessions.iter().position(|s| s.key == key) {
         cfg.ssh_sessions.remove(pos);
+        true
+    } else {
+        false
+    }
+}
+
+// ── Telnet（C# `TelnetSessionRules` / `TelnetSessionStore`）──
+
+/// Telnet 主机归一：trim + 小写（C# `NormalizeHost`）。
+pub fn normalize_telnet_host(host: &str) -> String {
+    host.trim().to_lowercase()
+}
+
+/// Telnet 端口归一：1..=65535 保留，越界回落 23（C# `NormalizePort`）。
+pub fn normalize_telnet_port(port: i32) -> i32 {
+    if (1..=65535).contains(&port) {
+        port
+    } else {
+        23
+    }
+}
+
+/// Telnet 会话 key：`telnet:{user}@{lower(host)}:{port}`（C# `Key`）。
+pub fn telnet_key(host: &str, port: i32, user: &str) -> String {
+    format!(
+        "telnet:{}@{}:{}",
+        user.trim(),
+        normalize_telnet_host(host),
+        normalize_telnet_port(port)
+    )
+}
+
+/// Telnet 显示名：alias 非空取 alias，否则 host（C# `DisplayName`）。
+pub fn telnet_display_name(s: &TelnetSession) -> String {
+    let alias = s.alias.trim();
+    if alias.is_empty() {
+        s.host.trim().to_string()
+    } else {
+        alias.to_string()
+    }
+}
+
+/// Telnet detail：`user@host:port`，无 user 时 `host:port`（host 保持原大小写，
+/// C# `Detail`）。
+pub fn telnet_detail(s: &TelnetSession) -> String {
+    let host = s.host.trim();
+    let port = normalize_telnet_port(s.port);
+    let user = s.user.trim();
+    if user.is_empty() {
+        format!("{host}:{port}")
+    } else {
+        format!("{user}@{host}:{port}")
+    }
+}
+
+/// Telnet 行首行标题：`lab (root@host:23)`；name 与 detail 相同时只出 name
+/// （C# `SessionItem.RowTitle`）。
+pub fn telnet_row_title(s: &TelnetSession) -> String {
+    let name = telnet_display_name(s);
+    let detail = telnet_detail(s);
+    if name.eq_ignore_ascii_case(&detail) {
+        name
+    } else {
+        format!("{name} ({detail})")
+    }
+}
+
+/// 归一单个 Telnet 会话（C# `Clean`）：host 空 → None；key 用归一 host/port
+/// 重算；host 显示值保留原大小写；`updated`/`extra` 原样保留。
+pub fn clean_telnet_session(raw: &TelnetSession) -> Option<TelnetSession> {
+    let host = raw.host.trim();
+    if host.is_empty() {
+        return None;
+    }
+    let port = normalize_telnet_port(raw.port);
+    Some(TelnetSession {
+        transport: "telnet".into(),
+        key: telnet_key(host, port, &raw.user),
+        host: host.to_string(),
+        port,
+        user: raw.user.trim().to_string(),
+        alias: raw.alias.trim().to_string(),
+        passwd_enc: raw.passwd_enc.trim().to_string(),
+        updated: raw.updated,
+        extra: raw.extra.clone(),
+    })
+}
+
+/// 装载时归一：丢弃无效项，按 key 去重（保留首次位置、写入末次值，
+/// C# `TelnetSessionStore.Load`）。
+pub fn normalize_telnet_sessions(cfg: &mut AppConfig) {
+    let mut by_key: HashMap<String, usize> = HashMap::new();
+    let mut loaded: Vec<TelnetSession> = Vec::new();
+    for raw in std::mem::take(&mut cfg.telnet_sessions) {
+        let Some(cleaned) = clean_telnet_session(&raw) else {
+            continue;
+        };
+        if let Some(&idx) = by_key.get(&cleaned.key) {
+            loaded[idx] = cleaned;
+        } else {
+            by_key.insert(cleaned.key.clone(), loaded.len());
+            loaded.push(cleaned);
+        }
+    }
+    cfg.telnet_sessions = loaded;
+}
+
+/// 新增/更新 Telnet 会话（按 key 去重，C# `TelnetSessionStore.Upsert`）。
+/// `passwd_enc = None` 保留旧 token；`Some("")` 清空。命中时保留 `extra`
+/// （C# 新建对象会丢，登记偏离）。返回下标；host 空 → None。
+pub fn upsert_telnet_session(
+    cfg: &mut AppConfig,
+    host: &str,
+    port: i32,
+    user: &str,
+    alias: &str,
+    passwd_enc: Option<&str>,
+) -> Option<usize> {
+    let host = host.trim();
+    if host.is_empty() {
+        return None;
+    }
+    let port = normalize_telnet_port(port);
+    let user = user.trim();
+    let key = telnet_key(host, port, user);
+    let now = now_ms();
+    if let Some(pos) = cfg.telnet_sessions.iter().position(|s| s.key == key) {
+        let s = &mut cfg.telnet_sessions[pos];
+        s.transport = "telnet".into();
+        s.host = host.to_string();
+        s.port = port;
+        s.user = user.to_string();
+        s.alias = alias.trim().to_string();
+        if let Some(enc) = passwd_enc {
+            s.passwd_enc = enc.trim().to_string();
+        }
+        s.updated = now;
+        Some(pos)
+    } else {
+        let s = TelnetSession {
+            transport: "telnet".into(),
+            key,
+            host: host.to_string(),
+            port,
+            user: user.to_string(),
+            alias: alias.trim().to_string(),
+            passwd_enc: passwd_enc.map(|e| e.trim().to_string()).unwrap_or_default(),
+            updated: now,
+            extra: HashMap::new(),
+        };
+        cfg.telnet_sessions.push(s);
+        Some(cfg.telnet_sessions.len() - 1)
+    }
+}
+
+/// 按 key 精确移除 Telnet 会话。返回是否命中。
+pub fn remove_telnet_session(cfg: &mut AppConfig, key: &str) -> bool {
+    if let Some(pos) = cfg.telnet_sessions.iter().position(|s| s.key == key) {
+        cfg.telnet_sessions.remove(pos);
         true
     } else {
         false

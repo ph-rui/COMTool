@@ -7,14 +7,20 @@ pub mod session;
 
 pub use config::{
     AppConfig, FtpServerSettings, HttpServerSettings, SerialParams, SerialSession, ServerSettings,
-    SshSession, TftpServerSettings,
+    SshSession, TcpSession, TelnetSession, TftpServerSettings,
 };
 pub use session::{
-    natural_cmp, normalize_port_name, normalize_ssh_port, remove_serial_session, remove_ssh_session,
-    serial_connection_summary, serial_detail, serial_row_title, ssh_detail, ssh_display_name,
-    ssh_key, ssh_row_title, upsert_serial_session, upsert_ssh_session,
+    clean_telnet_session, natural_cmp, normalize_port_name, normalize_ssh_port,
+    normalize_telnet_host, normalize_telnet_port, normalize_telnet_sessions, remove_serial_session,
+    remove_ssh_session, remove_telnet_session, serial_connection_summary, serial_detail,
+    serial_row_title, ssh_detail, ssh_display_name, ssh_key, ssh_row_title, telnet_detail,
+    telnet_display_name, telnet_key, telnet_row_title, upsert_serial_session, upsert_ssh_session,
+    upsert_telnet_session,
 };
-pub use cred::{decrypt_password, encrypt_password, resolve_session_password, store_session_password, CredError};
+pub use cred::{
+    decrypt_password, encrypt_password, resolve_passwd_enc, resolve_session_password,
+    store_passwd_enc, store_session_password, CredError,
+};
 pub use error::{AppError, Result};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

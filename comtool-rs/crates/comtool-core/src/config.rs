@@ -418,7 +418,10 @@ impl AppConfig {
             return Ok(Self::default());
         }
         let raw = std::fs::read_to_string(path)?;
-        Ok(serde_json::from_str(&raw)?)
+        let mut cfg: Self = serde_json::from_str(&raw)?;
+        // 装载归一（C# 在 *SessionStore.Load 里做）：丢弃无效项、按 key 去重。
+        crate::session::normalize_telnet_sessions(&mut cfg);
+        Ok(cfg)
     }
 
     /// 写回磁盘；未知字段经 `extra` 原样保留。
