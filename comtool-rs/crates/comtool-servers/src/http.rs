@@ -7,12 +7,12 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use crate::pathguard::{join_under_root, JoinMode};
+use crate::pathguard::{JoinMode, join_under_root};
 use crate::{LogQueue, ServerError, ServerHost};
 
 const ACCEPT_POLL: Duration = Duration::from_millis(25);
@@ -73,7 +73,9 @@ impl ServerHost for HttpFileServer {
         let stop = running.clone();
         let logs = self.logs.clone();
         let cfg = self.cfg.clone();
-        self.thread = Some(thread::spawn(move || accept_loop(listener, cfg, logs, stop)));
+        self.thread = Some(thread::spawn(move || {
+            accept_loop(listener, cfg, logs, stop)
+        }));
         self.running = running;
         self.logs.push("HTTP server started");
         Ok(())
@@ -156,13 +158,7 @@ fn handle_client(mut stream: TcpStream, cfg: &HttpConfig, logs: &LogQueue, stop:
     serve(&mut stream, &method, target, cfg, logs);
 }
 
-fn serve(
-    stream: &mut TcpStream,
-    method: &str,
-    target: &str,
-    cfg: &HttpConfig,
-    logs: &LogQueue,
-) {
+fn serve(stream: &mut TcpStream, method: &str, target: &str, cfg: &HttpConfig, logs: &LogQueue) {
     let head_only = method == "HEAD";
     let path_part = target.split('?').next().unwrap_or(target);
     let Some(decoded) = percent_decode(path_part) else {
@@ -174,8 +170,7 @@ fn serve(
         return;
     }
 
-    let Some(full_path) = join_under_root(&cfg.root, &decoded, JoinMode::StripLeadingSlash)
-    else {
+    let Some(full_path) = join_under_root(&cfg.root, &decoded, JoinMode::StripLeadingSlash) else {
         logs.push(format!("{method} {target} 403"));
         write_status(stream, 403, "Forbidden", head_only);
         return;
@@ -440,10 +435,8 @@ mod tests {
     impl TempDir {
         fn new() -> Self {
             let n = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
-            let path = std::env::temp_dir().join(format!(
-                "comtool-http-{}-{n}",
-                std::process::id()
-            ));
+            let path =
+                std::env::temp_dir().join(format!("comtool-http-{}-{n}", std::process::id()));
             fs::create_dir_all(&path).unwrap();
             Self(path)
         }
@@ -511,7 +504,10 @@ mod tests {
         let (mut server, _logs) = start(dir.path(), true);
         let (status, headers, body) = get(server.port(), "/hello.txt");
         assert!(status.starts_with("HTTP/1.1 200 OK"), "{status}");
-        assert_eq!(headers.get("content-type").unwrap(), "text/plain; charset=utf-8");
+        assert_eq!(
+            headers.get("content-type").unwrap(),
+            "text/plain; charset=utf-8"
+        );
         assert_eq!(headers.get("content-length").unwrap(), "5");
         assert_eq!(body, b"hello");
         server.stop();
@@ -540,7 +536,10 @@ mod tests {
         fs::create_dir(dir.path().join("sub")).unwrap();
         let (mut server, _logs) = start(dir.path(), true);
         let (status, headers, _body) = get(server.port(), "/sub");
-        assert!(status.starts_with("HTTP/1.1 301 Moved Permanently"), "{status}");
+        assert!(
+            status.starts_with("HTTP/1.1 301 Moved Permanently"),
+            "{status}"
+        );
         assert_eq!(headers.get("location").unwrap(), "/sub/");
         server.stop();
     }
@@ -552,7 +551,10 @@ mod tests {
         let (mut server, _logs) = start(dir.path(), true);
         for path in ["/../secret.txt", "/%2e%2e/secret.txt"] {
             let (status, _headers, body) = get(server.port(), path);
-            assert!(status.starts_with("HTTP/1.1 403 Forbidden"), "{path}: {status}");
+            assert!(
+                status.starts_with("HTTP/1.1 403 Forbidden"),
+                "{path}: {status}"
+            );
             assert!(!String::from_utf8_lossy(&body).contains("secret"));
         }
         server.stop();
@@ -593,10 +595,8 @@ mod tests {
         let dir = TempDir::new();
         fs::write(dir.path().join("hello.txt"), b"hello").unwrap();
         let (mut server, _logs) = start(dir.path(), true);
-        let (status, headers, body) = raw_request(
-            server.port(),
-            "HEAD /hello.txt HTTP/1.1\r\nHost: x\r\n\r\n",
-        );
+        let (status, headers, body) =
+            raw_request(server.port(), "HEAD /hello.txt HTTP/1.1\r\nHost: x\r\n\r\n");
         assert!(status.starts_with("HTTP/1.1 200 OK"));
         assert_eq!(headers.get("content-length").unwrap(), "5");
         assert!(body.is_empty(), "{body:?}");
@@ -623,7 +623,10 @@ mod tests {
         let dir_pos = body.find("adir/").unwrap();
         let file_pos = body.find("b.txt").unwrap();
         assert!(dir_pos < file_pos, "{body}");
-        assert!(!body.contains("href=\"../\""), "root should not link parent");
+        assert!(
+            !body.contains("href=\"../\""),
+            "root should not link parent"
+        );
         server.stop();
     }
 

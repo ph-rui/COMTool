@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::time::{Duration, Instant};
 
-use comtool_conn::{open_tcp_client, Conn, ConnStatus, TcpClientOptions};
+use comtool_conn::{Conn, ConnStatus, TcpClientOptions, open_tcp_client};
 
 fn wait_rx(conn: &dyn Conn, needle: &[u8], ms: u64) -> Vec<u8> {
     let deadline = Instant::now() + Duration::from_millis(ms);

@@ -9,7 +9,9 @@ use std::iter::Peekable;
 use std::str::Chars;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::config::{AppConfig, SerialParams, SerialSession, SshSession, TcpSession, TelnetSession};
+use crate::config::{
+    AppConfig, SerialParams, SerialSession, SshSession, TcpSession, TelnetSession,
+};
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -47,7 +49,11 @@ pub fn ssh_key(user: &str, host: &str, port: u16) -> String {
 /// flowcontrol 非空且 ≠None（不区分大小写）时追加 ` · {原值}`。
 pub fn serial_connection_summary(p: &SerialParams) -> String {
     let baud = if p.baudrate > 0 { p.baudrate } else { 115200 };
-    let bytes = if (5..=8).contains(&p.bytesize) { p.bytesize } else { 8 };
+    let bytes = if (5..=8).contains(&p.bytesize) {
+        p.bytesize
+    } else {
+        8
+    };
     let parity = match p.parity.trim().to_lowercase().as_str() {
         "" | "none" => "N",
         "even" => "E",
@@ -809,21 +815,46 @@ mod tests {
     #[test]
     fn summary_fallbacks() {
         // baud≤0 → 115200；bytesize∉5..=8 → 8；parity 映射 Mark→M、未知→?；stopbits 空 → 1
-        assert_eq!(serial_connection_summary(&sp("c", 0, 8, "None", "1", "None")), "115200 8N1");
-        assert_eq!(serial_connection_summary(&sp("c", 9600, 4, "None", "1", "None")), "9600 8N1");
-        assert_eq!(serial_connection_summary(&sp("c", 9600, 8, "Mark", "1", "None")), "9600 8M1");
-        assert_eq!(serial_connection_summary(&sp("c", 9600, 8, "weird", "1", "None")), "9600 8?1");
-        assert_eq!(serial_connection_summary(&sp("c", 9600, 8, "None", "", "None")), "9600 8N1");
+        assert_eq!(
+            serial_connection_summary(&sp("c", 0, 8, "None", "1", "None")),
+            "115200 8N1"
+        );
+        assert_eq!(
+            serial_connection_summary(&sp("c", 9600, 4, "None", "1", "None")),
+            "9600 8N1"
+        );
+        assert_eq!(
+            serial_connection_summary(&sp("c", 9600, 8, "Mark", "1", "None")),
+            "9600 8M1"
+        );
+        assert_eq!(
+            serial_connection_summary(&sp("c", 9600, 8, "weird", "1", "None")),
+            "9600 8?1"
+        );
+        assert_eq!(
+            serial_connection_summary(&sp("c", 9600, 8, "None", "", "None")),
+            "9600 8N1"
+        );
     }
 
     #[test]
     fn detail_and_row_title() {
         // 自定义名（≠port，不区分大小写）优先
-        assert_eq!(serial_detail("my-board", "COM99", &[]), Some("my-board".into()));
-        assert_eq!(serial_detail("com99", "COM99", &[]), None, "name==port 回落");
+        assert_eq!(
+            serial_detail("my-board", "COM99", &[]),
+            Some("my-board".into())
+        );
+        assert_eq!(
+            serial_detail("com99", "COM99", &[]),
+            None,
+            "name==port 回落"
+        );
         // 实时端口描述（port 大小写不同也应命中）
         let live = vec![("COM99".to_string(), "USB-SERIAL CH340".to_string())];
-        assert_eq!(serial_detail("", "com99", &live), Some("USB-SERIAL CH340".into()));
+        assert_eq!(
+            serial_detail("", "com99", &live),
+            Some("USB-SERIAL CH340".into())
+        );
         assert_eq!(serial_detail("", "COM1", &live), None);
         // 描述为空 → None
         let live2 = vec![("COM1".to_string(), "  ".to_string())];
@@ -839,13 +870,25 @@ mod tests {
 
     #[test]
     fn ssh_rules() {
-        assert_eq!(ssh_key("root", "Example.com", 2222), "root@example.com:2222");
+        assert_eq!(
+            ssh_key("root", "Example.com", 2222),
+            "root@example.com:2222"
+        );
         assert_eq!(normalize_ssh_port(0), 22, "0 越界回落 22");
         assert_eq!(normalize_ssh_port(65535), 65535, "边界内保留");
         assert_eq!(normalize_ssh_port(2222), 2222);
-        assert_eq!(ssh_display_name(&ss("k", "192.168.1.10", 22, "root", "lab")), "lab");
-        assert_eq!(ssh_display_name(&ss("k", "192.168.1.10", 22, "root", "  ")), "192.168.1.10");
-        assert_eq!(ssh_detail(&ss("k", "192.168.1.10", 22, "root", "lab")), "root@192.168.1.10:22");
+        assert_eq!(
+            ssh_display_name(&ss("k", "192.168.1.10", 22, "root", "lab")),
+            "lab"
+        );
+        assert_eq!(
+            ssh_display_name(&ss("k", "192.168.1.10", 22, "root", "  ")),
+            "192.168.1.10"
+        );
+        assert_eq!(
+            ssh_detail(&ss("k", "192.168.1.10", 22, "root", "lab")),
+            "root@192.168.1.10:22"
+        );
         assert_eq!(
             ssh_row_title(&ss("k", "192.168.1.10", 22, "root", "lab")),
             "lab (root@192.168.1.10:22)"
@@ -860,7 +903,11 @@ mod tests {
         assert_eq!(natural_cmp("COM2", "COM10"), Ordering::Less);
         assert_eq!(natural_cmp("COM4210", "COM4211"), Ordering::Less);
         assert_eq!(natural_cmp("COM10", "COM9"), Ordering::Greater);
-        assert_eq!(natural_cmp("a10b", "a9b"), Ordering::Greater, "数字段 10 > 9");
+        assert_eq!(
+            natural_cmp("a10b", "a9b"),
+            Ordering::Greater,
+            "数字段 10 > 9"
+        );
         assert_eq!(natural_cmp("COM99", "COM99"), Ordering::Equal);
         assert_eq!(natural_cmp("COM9", "COM9A"), Ordering::Less);
     }
@@ -868,13 +915,15 @@ mod tests {
     #[test]
     fn upsert_serial() {
         let mut cfg = AppConfig::default();
-        let i0 = upsert_serial_session(&mut cfg, &sp("COM99", 115200, 8, "None", "1", "None")).unwrap();
+        let i0 =
+            upsert_serial_session(&mut cfg, &sp("COM99", 115200, 8, "None", "1", "None")).unwrap();
         assert_eq!(i0, 0);
         assert_eq!(cfg.serial_sessions.len(), 1);
         assert_eq!(cfg.serial_sessions[0].name, "COM99");
         assert!(cfg.serial_sessions[0].updated > 0);
         // 大小写不敏感去重：二次 upsert 不新增，更新波特率
-        let i1 = upsert_serial_session(&mut cfg, &sp("com99", 57600, 8, "None", "1", "None")).unwrap();
+        let i1 =
+            upsert_serial_session(&mut cfg, &sp("com99", 57600, 8, "None", "1", "None")).unwrap();
         assert_eq!(i1, 0);
         assert_eq!(cfg.serial_sessions.len(), 1);
         assert_eq!(cfg.serial_sessions[0].serial.baudrate, 57600);
@@ -904,7 +953,8 @@ mod tests {
         assert_eq!(i0, 0);
         assert_eq!(cfg.ssh_sessions[0].key, "root@10.0.0.5:22");
         // 同 key 更新（alias/ssh_key/passwd_enc 更新，数量不变）
-        let i1 = upsert_ssh_session(&mut cfg, "10.0.0.5", 22, "root", "rk2", "/k.pem", "enc2").unwrap();
+        let i1 =
+            upsert_ssh_session(&mut cfg, "10.0.0.5", 22, "root", "rk2", "/k.pem", "enc2").unwrap();
         assert_eq!(i1, 0);
         assert_eq!(cfg.ssh_sessions.len(), 1);
         assert_eq!(cfg.ssh_sessions[0].alias, "rk2");
@@ -943,7 +993,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
-        cfg.extra.insert("legacySessions".into(), serde_json::json!([{"host": "1.2.3.4"}]));
+        cfg.extra.insert(
+            "legacySessions".into(),
+            serde_json::json!([{"host": "1.2.3.4"}]),
+        );
         cfg.extra.insert("legacyFlag".into(), serde_json::json!(42));
         upsert_serial_session(&mut cfg, &sp("COM2", 9600, 8, "None", "1", "None")).unwrap();
         upsert_ssh_session(&mut cfg, "10.0.0.9", 22, "zhangrui", "", "", "enc").unwrap();

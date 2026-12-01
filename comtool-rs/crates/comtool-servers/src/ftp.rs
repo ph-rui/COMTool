@@ -7,12 +7,12 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::pathguard::{join_under_root, JoinMode};
+use crate::pathguard::{JoinMode, join_under_root};
 use crate::{LogQueue, ServerError, ServerHost};
 
 const ACCEPT_POLL: Duration = Duration::from_millis(25);
@@ -75,7 +75,9 @@ impl ServerHost for FtpServer {
         let stop = running.clone();
         let logs = self.logs.clone();
         let cfg = self.cfg.clone();
-        self.thread = Some(thread::spawn(move || accept_loop(listener, cfg, logs, stop)));
+        self.thread = Some(thread::spawn(move || {
+            accept_loop(listener, cfg, logs, stop)
+        }));
         self.running = running;
         self.logs
             .push(format!("FTP server started on port {}", self.port));
@@ -176,7 +178,10 @@ fn handle_client(mut stream: TcpStream, cfg: &FtpConfig, logs: &LogQueue, stop: 
                 true
             }
             "FEAT" => {
-                reply_raw(&mut stream, "211-Features:\r\n PASV\r\n UTF8\r\n211 End\r\n");
+                reply_raw(
+                    &mut stream,
+                    "211-Features:\r\n PASV\r\n UTF8\r\n211 End\r\n",
+                );
                 true
             }
             "TYPE" => {
@@ -198,9 +203,7 @@ fn handle_client(mut stream: TcpStream, cfg: &FtpConfig, logs: &LogQueue, stop: 
                 true
             }
             "CWD" => {
-                match resolve(&cfg.root, &session.current_dir, arg)
-                    .filter(|path| path.is_dir())
-                {
+                match resolve(&cfg.root, &session.current_dir, arg).filter(|path| path.is_dir()) {
                     Some(path) => {
                         session.current_dir = make_relative(&cfg.root, &path);
                         reply(&mut stream, "250 Directory changed.");
@@ -218,33 +221,30 @@ fn handle_client(mut stream: TcpStream, cfg: &FtpConfig, logs: &LogQueue, stop: 
                 reply(&mut stream, "250 Directory changed.");
                 true
             }
-            "PASV" => {
-                match TcpListener::bind(("0.0.0.0", 0)) {
-                    Ok(listener) => {
-                        let _ = listener.set_nonblocking(true);
-                        let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
-                        session.passive = Some(listener);
-                        let ip = stream
-                            .local_addr()
-                            .map(|a| a.ip())
-                            .unwrap_or(IpAddr::from([127, 0, 0, 1]));
-                        reply(&mut stream, &format!("227 {}", passive_reply(ip, port)));
-                        true
-                    }
-                    Err(_) => {
-                        reply(&mut stream, "425 Use PASV first.");
-                        true
-                    }
+            "PASV" => match TcpListener::bind(("0.0.0.0", 0)) {
+                Ok(listener) => {
+                    let _ = listener.set_nonblocking(true);
+                    let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+                    session.passive = Some(listener);
+                    let ip = stream
+                        .local_addr()
+                        .map(|a| a.ip())
+                        .unwrap_or(IpAddr::from([127, 0, 0, 1]));
+                    reply(&mut stream, &format!("227 {}", passive_reply(ip, port)));
+                    true
                 }
-            }
+                Err(_) => {
+                    reply(&mut stream, "425 Use PASV first.");
+                    true
+                }
+            },
             "LIST" | "NLST" => {
                 let target = if cmd == "LIST" && !arg.trim().is_empty() {
                     arg
                 } else {
                     "."
                 };
-                match resolve(&cfg.root, &session.current_dir, target)
-                    .filter(|path| path.is_dir())
+                match resolve(&cfg.root, &session.current_dir, target).filter(|path| path.is_dir())
                 {
                     Some(dir) => {
                         if let Some(mut data) = open_data(
@@ -265,9 +265,7 @@ fn handle_client(mut stream: TcpStream, cfg: &FtpConfig, logs: &LogQueue, stop: 
                 true
             }
             "RETR" => {
-                match resolve(&cfg.root, &session.current_dir, arg)
-                    .filter(|path| path.is_file())
-                {
+                match resolve(&cfg.root, &session.current_dir, arg).filter(|path| path.is_file()) {
                     Some(path) => {
                         let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                         if let Some(mut data) = open_data(
@@ -359,9 +357,7 @@ fn handle_client(mut stream: TcpStream, cfg: &FtpConfig, logs: &LogQueue, stop: 
                 true
             }
             "RMD" => {
-                match resolve(&cfg.root, &session.current_dir, arg)
-                    .filter(|path| path.is_dir())
-                {
+                match resolve(&cfg.root, &session.current_dir, arg).filter(|path| path.is_dir()) {
                     Some(path) => match fs::remove_dir(&path) {
                         Ok(()) => reply(&mut stream, "250 Directory deleted."),
                         Err(_) => reply(&mut stream, "550 Directory not available."),
@@ -371,9 +367,7 @@ fn handle_client(mut stream: TcpStream, cfg: &FtpConfig, logs: &LogQueue, stop: 
                 true
             }
             "DELE" => {
-                match resolve(&cfg.root, &session.current_dir, arg)
-                    .filter(|path| path.is_file())
-                {
+                match resolve(&cfg.root, &session.current_dir, arg).filter(|path| path.is_file()) {
                     Some(path) => match fs::remove_file(&path) {
                         Ok(()) => {
                             reply(&mut stream, "250 Delete operation successful.");
@@ -563,11 +557,7 @@ fn build_listing(dir: &Path, nlst: bool) -> Vec<u8> {
             listing.push_str(&name);
             listing.push('\n');
         } else {
-            listing.push_str(if is_dir {
-                "drwxr-xr-x"
-            } else {
-                "-rw-r--r--"
-            });
+            listing.push_str(if is_dir { "drwxr-xr-x" } else { "-rw-r--r--" });
             listing.push_str("    1 ftp      ftp      ");
             listing.push_str(&format!("{size:>12}"));
             listing.push_str(" Oct 26 12:00 ");
@@ -619,10 +609,7 @@ mod tests {
     impl TempDir {
         fn new() -> Self {
             let n = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
-            let path = std::env::temp_dir().join(format!(
-                "comtool-ftp-{}-{n}",
-                std::process::id()
-            ));
+            let path = std::env::temp_dir().join(format!("comtool-ftp-{}-{n}", std::process::id()));
             fs::create_dir_all(&path).unwrap();
             Self(path)
         }
@@ -667,7 +654,9 @@ mod tests {
         }
 
         fn cmd(&mut self, text: &str) -> String {
-            self.writer.write_all(format!("{text}\r\n").as_bytes()).unwrap();
+            self.writer
+                .write_all(format!("{text}\r\n").as_bytes())
+                .unwrap();
             self.writer.flush().unwrap();
             self.line()
         }
@@ -758,7 +747,10 @@ mod tests {
         data.write_all(b"hello ftp").unwrap();
         drop(data);
         assert_eq!(client.line(), "226 Transfer complete (9 bytes).");
-        assert_eq!(fs::read(dir.path().join("uploaded.txt")).unwrap(), b"hello ftp");
+        assert_eq!(
+            fs::read(dir.path().join("uploaded.txt")).unwrap(),
+            b"hello ftp"
+        );
         // 226 先于日志写入，轮询等待日志落地。
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {

@@ -40,7 +40,9 @@ pub struct CjkOffset {
 
 impl CjkOffset {
     pub fn new() -> Self {
-        Self { cache: HashMap::new() }
+        Self {
+            cache: HashMap::new(),
+        }
     }
 
     pub fn len(&self) -> usize {

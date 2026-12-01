@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use comtool_conn::{open_local_command, Conn, ConnStatus};
+use comtool_conn::{Conn, ConnStatus, open_local_command};
 
 fn collect_until(c: &dyn Conn, needle: &[u8], ms: u64) -> Vec<u8> {
     let deadline = Instant::now() + Duration::from_millis(ms);
@@ -23,13 +23,17 @@ fn collect_until(c: &dyn Conn, needle: &[u8], ms: u64) -> Vec<u8> {
 #[test]
 fn runs_command_and_forwards_input() {
     let mut c = open_local_command("sh", &["-c", "printf READY; cat"], 80, 24).unwrap();
-    assert!(collect_until(&c, b"READY", 3000)
-        .windows(5)
-        .any(|w| w == b"READY"));
+    assert!(
+        collect_until(&c, b"READY", 3000)
+            .windows(5)
+            .any(|w| w == b"READY")
+    );
     c.tx(b"ping\n");
-    assert!(collect_until(&c, b"ping", 3000)
-        .windows(4)
-        .any(|w| w == b"ping"));
+    assert!(
+        collect_until(&c, b"ping", 3000)
+            .windows(4)
+            .any(|w| w == b"ping")
+    );
     c.resize(100, 40);
     c.close();
     assert!(matches!(c.status(), ConnStatus::Closed(_)));
@@ -39,9 +43,11 @@ fn runs_command_and_forwards_input() {
 #[test]
 fn runs_cmd_and_reports_exit() {
     let mut c = open_local_command("cmd.exe", &["/c", "echo READY"], 80, 24).unwrap();
-    assert!(collect_until(&c, b"READY", 5000)
-        .windows(5)
-        .any(|w| w == b"READY"));
+    assert!(
+        collect_until(&c, b"READY", 5000)
+            .windows(5)
+            .any(|w| w == b"READY")
+    );
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline && matches!(c.status(), ConnStatus::Open) {
         std::thread::sleep(Duration::from_millis(20));

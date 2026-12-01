@@ -14,11 +14,13 @@ pub mod keys;
 pub mod selftest;
 pub mod term;
 
-pub use cjk::{ink_center_em, CjkOffset};
-pub use draw::{build_frame, rasterize, FrameDraw, GlyphDraw, RasterMetrics};
-pub use fontmap::{FontKey, FontMetrics, FontSet, DEFAULT_SIZE_PX};
-pub use keys::{key_to_bytes, Key, Modifiers};
-pub use selftest::{raw4_bytes, replay_raw4, measure_rows, CjkState, RowMetric, EXPECTED_LEN, SPLIT_AT};
+pub use cjk::{CjkOffset, ink_center_em};
+pub use draw::{FrameDraw, GlyphDraw, RasterMetrics, build_frame, rasterize};
+pub use fontmap::{DEFAULT_SIZE_PX, FontKey, FontMetrics, FontSet};
+pub use keys::{Key, Modifiers, key_to_bytes};
+pub use selftest::{
+    CjkState, EXPECTED_LEN, RowMetric, SPLIT_AT, measure_rows, raw4_bytes, replay_raw4,
+};
 pub use term::{CellInfo, CursorState, Term};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

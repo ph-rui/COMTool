@@ -19,9 +19,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use comtool_core::{resolve_session_password, AppError, SshSession};
-use russh::keys::{load_secret_key, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
-use russh::{client, ChannelMsg};
+use comtool_core::{AppError, SshSession, resolve_session_password};
+use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate, load_secret_key};
+use russh::{ChannelMsg, client};
 
 use crate::conn::{Conn, ConnStatus};
 
@@ -219,10 +219,7 @@ async fn run_session(
                     }
                 }
                 Cmd::Resize(cols, rows) => {
-                    if let Err(e) = channel
-                        .window_change(cols as u32, rows as u32, 0, 0)
-                        .await
-                    {
+                    if let Err(e) = channel.window_change(cols as u32, rows as u32, 0, 0).await {
                         eprintln!("ssh window_change failed: {e}");
                     }
                 }
@@ -236,12 +233,7 @@ async fn run_session(
             break;
         }
 
-        match tokio::time::timeout(
-            Duration::from_millis(CMD_POLL_MS),
-            channel.wait(),
-        )
-        .await
-        {
+        match tokio::time::timeout(Duration::from_millis(CMD_POLL_MS), channel.wait()).await {
             Err(_) => continue, // 超时：回到循环检查命令/stop
             Ok(None) => {
                 close_if_open(status, msg, "ssh: connection closed by peer");
@@ -282,7 +274,7 @@ pub fn open_ssh(s: &SshSession) -> Result<Box<dyn Conn>, AppError> {
         Err(e) => {
             return Err(AppError::Other(format!(
                 "ssh: 密码解密失败（非 DPAPI 加密或跨机器？）: {e:?}"
-            )))
+            )));
         }
     };
 

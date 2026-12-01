@@ -10,18 +10,18 @@
 //!   Tab::pump_rx 直接消费 conn.rx()。
 
 use comtool_conn::{
-    list_serial_ports, open_local, open_serial, open_ssh, open_tcp_client, open_tcp_server,
-    open_telnet, Conn, ConnStatus, TcpClientOptions, TelnetOpenOptions,
+    Conn, ConnStatus, TcpClientOptions, TelnetOpenOptions, list_serial_ports, open_local,
+    open_serial, open_ssh, open_tcp_client, open_tcp_server, open_telnet,
 };
 use comtool_core::{
-    resolve_passwd_enc, resolve_session_password, store_passwd_enc, store_session_password,
-    AppConfig, SerialSession, SshSession, TcpSession, TcpTarget, TelnetSession,
+    AppConfig, SerialSession, SshSession, TcpSession, TcpTarget, TelnetSession, resolve_passwd_enc,
+    resolve_session_password, store_passwd_enc, store_session_password,
 };
 use comtool_term::FontSet;
 
 use crate::servers_ui::{ServerKind, ServerManager};
 use crate::sidebar::{ConnState, SessionKind, SidebarTab};
-use crate::tabs::{status_text, Tab};
+use crate::tabs::{Tab, status_text};
 
 const SCROLLBACK: u32 = 10000;
 /// 对话框输入框统一宽度（C# ConnectionSettingsWindow 字段列 155px，取 200 便于读长主机名）。
@@ -232,7 +232,8 @@ impl ComtoolApp {
         let id = self.next_id;
         self.next_id += 1;
         let idx = self.tabs.len();
-        self.tabs.push(Tab::new(id, title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK));
+        self.tabs
+            .push(Tab::new(id, title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK));
         self.active = idx;
         idx
     }
@@ -313,8 +314,7 @@ impl ComtoolApp {
             .ssh_sessions
             .iter()
             .find(|s| {
-                s.key
-                    == comtool_core::ssh_key(user, host, comtool_core::normalize_ssh_port(port))
+                s.key == comtool_core::ssh_key(user, host, comtool_core::normalize_ssh_port(port))
             })
             .map(|s| s.passwd_enc.clone())
             .unwrap_or_default();
@@ -352,8 +352,14 @@ impl ComtoolApp {
             .map(|s| s.passwd_enc.clone())
             .unwrap_or_default();
         let enc = Self::next_enc(&existing_enc, remember_password, password);
-        let idx =
-            comtool_core::upsert_telnet_session(&mut self.cfg, host, port, user, alias, Some(&enc))?;
+        let idx = comtool_core::upsert_telnet_session(
+            &mut self.cfg,
+            host,
+            port,
+            user,
+            alias,
+            Some(&enc),
+        )?;
         self.save_config();
         Some(self.cfg.telnet_sessions[idx].clone())
     }
@@ -528,9 +534,8 @@ impl ComtoolApp {
             match TcpTarget::parse(&s.target) {
                 None => Err("TCP target must be host[:port].".into()),
                 Some(target) => {
-                    let interval = comtool_core::normalize_reconnect_interval(
-                        s.auto_reconnect_interval,
-                    );
+                    let interval =
+                        comtool_core::normalize_reconnect_interval(s.auto_reconnect_interval);
                     match open_tcp_client(&TcpClientOptions {
                         host: target.host,
                         port: target.port,
@@ -753,7 +758,10 @@ impl ComtoolApp {
                 continue;
             }
             if !out.iter().any(|(_, p)| p == &s.serial.port) {
-                out.push((format!("{}  ({})", s.name, s.serial.port), s.serial.port.clone()));
+                out.push((
+                    format!("{}  ({})", s.name, s.serial.port),
+                    s.serial.port.clone(),
+                ));
             }
         }
         out
@@ -779,15 +787,10 @@ impl ComtoolApp {
                         extra: Default::default(),
                     };
                     self.add_serial_session(&params);
-                    match self
-                        .cfg
-                        .serial_sessions
-                        .iter()
-                        .find(|s| {
-                            comtool_core::normalize_port_name(&s.port)
-                                == comtool_core::normalize_port_name(&d.port)
-                        })
-                    {
+                    match self.cfg.serial_sessions.iter().find(|s| {
+                        comtool_core::normalize_port_name(&s.port)
+                            == comtool_core::normalize_port_name(&d.port)
+                    }) {
                         Some(s) => {
                             let s = s.clone();
                             self.open_serial_session(&s);
@@ -856,7 +859,8 @@ impl ComtoolApp {
                 }
             }
             DialogMode::Tcp => {
-                if let Some(err) = validate_tcp(&d.tcp_mode, &d.tcp_target, &d.tcp_port, &d.tcp_interval)
+                if let Some(err) =
+                    validate_tcp(&d.tcp_mode, &d.tcp_target, &d.tcp_port, &d.tcp_interval)
                 {
                     Err(err)
                 } else {
@@ -1018,7 +1022,10 @@ impl ComtoolApp {
                     let close_id = format!("close_{}", tab.id);
                     ui.push_id(close_id, |ui| {
                         if ui
-                            .add_sized([16.0, 16.0], egui::Button::new(egui::RichText::new("×").size(11.0)))
+                            .add_sized(
+                                [16.0, 16.0],
+                                egui::Button::new(egui::RichText::new("×").size(11.0)),
+                            )
                             .clicked()
                         {
                             close_idx = Some(i);
@@ -1071,7 +1078,11 @@ impl ComtoolApp {
         crate::servers_view::draw_servers_window(self, &ctx);
 
         // 有活动连接时保持低频重绘（光标/状态栏刷新）
-        if self.tabs.iter().any(|t| matches!(t.status, ConnStatus::Open)) {
+        if self
+            .tabs
+            .iter()
+            .any(|t| matches!(t.status, ConnStatus::Open))
+        {
             ctx.request_repaint_after_secs(0.1);
         }
         if self.servers.any_running() {
@@ -1466,7 +1477,7 @@ fn draw_tcp_client_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
 /// 类型顺序对齐 C# Connection 下拉：Serial / SSH / Telnet / TCP；Local terminal
 /// 无对话框，直接开本地终端。
 pub fn show_new_session_menu(app: &mut ComtoolApp, ui: &mut egui::Ui) {
-    ui.menu_button("＋", |ui| {
+    ui.menu_button("+", |ui| {
         if ui.button("Serial").clicked() {
             app.dialog = NewTabDialog::default();
             app.dialog.mode = DialogMode::Serial;
@@ -1541,11 +1552,7 @@ mod tests {
     fn test_app() -> (ComtoolApp, std::path::PathBuf) {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "comtool-app-t3-{}-{}",
-            std::process::id(),
-            n
-        ));
+        let dir = std::env::temp_dir().join(format!("comtool-app-t3-{}-{}", std::process::id(), n));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
@@ -1574,7 +1581,10 @@ mod tests {
     fn tab_states_maps_session_id() {
         let (mut app, _p) = test_app();
         app.new_tab_plain("t");
-        assert!(app.tab_states().is_empty(), "本地空 tab 无 session_id，不入列");
+        assert!(
+            app.tab_states().is_empty(),
+            "本地空 tab 无 session_id，不入列"
+        );
         app.tabs[0].session_id = Some("/dev/ttyusb0".into());
         app.tabs[0].status = ConnStatus::Open;
         app.new_tab_plain("t2");
@@ -1600,7 +1610,11 @@ mod tests {
         app.new_tab_plain("t3");
         app.close_tabs_for_session("/dev/ttyusb0");
         assert_eq!(app.tabs.len(), 2);
-        assert!(app.tabs.iter().all(|t| t.session_id.as_deref() != Some("/dev/ttyusb0")));
+        assert!(
+            app.tabs
+                .iter()
+                .all(|t| t.session_id.as_deref() != Some("/dev/ttyusb0"))
+        );
         assert!(app.active < app.tabs.len(), "active 指向有效 tab");
         app.close_tabs_for_session("root@10.0.0.5:22");
         assert_eq!(app.tabs.len(), 1);
@@ -1622,7 +1636,10 @@ mod tests {
         assert!(app.tabs.is_empty(), "会话 tab 连带关闭，无兜底空 tab");
         assert!(app.remove_session(SessionKind::Ssh, "root@10.0.0.5:22"));
         assert!(app.cfg.ssh_sessions.is_empty());
-        assert!(!app.remove_session(SessionKind::Serial, "/dev/ttyusb0"), "二次移除不命中");
+        assert!(
+            !app.remove_session(SessionKind::Serial, "/dev/ttyusb0"),
+            "二次移除不命中"
+        );
         let raw: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(raw["serialSessions"].as_array().unwrap().len(), 0);
@@ -1641,8 +1658,14 @@ mod tests {
 
     #[test]
     fn validate_serial_errors() {
-        assert_eq!(validate_serial("", 115200).as_deref(), Some("Port must not be empty."));
-        assert_eq!(validate_serial("   ", 115200).as_deref(), Some("Port must not be empty."));
+        assert_eq!(
+            validate_serial("", 115200).as_deref(),
+            Some("Port must not be empty.")
+        );
+        assert_eq!(
+            validate_serial("   ", 115200).as_deref(),
+            Some("Port must not be empty.")
+        );
         assert_eq!(
             validate_serial("COM1", 0).as_deref(),
             Some("Baudrate must be a positive integer.")
@@ -1652,14 +1675,27 @@ mod tests {
 
     #[test]
     fn validate_ssh_errors() {
-        assert_eq!(validate_ssh("", "22", "root").as_deref(), Some("Host must not be empty."));
-        assert_eq!(validate_ssh("10.0.0.1", "22", " ").as_deref(), Some("User must not be empty."));
-        assert_eq!(validate_ssh("10.0.0.1", "abc", "root"), None, "port 非法不报错，连接时回落 22");
+        assert_eq!(
+            validate_ssh("", "22", "root").as_deref(),
+            Some("Host must not be empty.")
+        );
+        assert_eq!(
+            validate_ssh("10.0.0.1", "22", " ").as_deref(),
+            Some("User must not be empty.")
+        );
+        assert_eq!(
+            validate_ssh("10.0.0.1", "abc", "root"),
+            None,
+            "port 非法不报错，连接时回落 22"
+        );
     }
 
     #[test]
     fn next_enc_remember_false_keeps_existing() {
-        assert_eq!(ComtoolApp::next_enc("ZXhwb3J0ZWQ=", false, "tmp"), "ZXhwb3J0ZWQ=");
+        assert_eq!(
+            ComtoolApp::next_enc("ZXhwb3J0ZWQ=", false, "tmp"),
+            "ZXhwb3J0ZWQ="
+        );
     }
 
     #[test]
@@ -1680,7 +1716,10 @@ mod tests {
 
     #[test]
     fn validate_telnet_cases() {
-        assert_eq!(validate_telnet("", "23").as_deref(), Some("Host must not be empty."));
+        assert_eq!(
+            validate_telnet("", "23").as_deref(),
+            Some("Host must not be empty.")
+        );
         assert_eq!(
             validate_telnet("h", "0").as_deref(),
             Some("Telnet port must be between 1 and 65535.")
@@ -1715,7 +1754,11 @@ mod tests {
             Some("Reconnect interval must be a positive number of seconds.")
         );
         assert_eq!(validate_tcp("client", "h", "1", "1.5"), None);
-        assert_eq!(validate_tcp("server", "", "2345", ""), None, "server 不校验 interval");
+        assert_eq!(
+            validate_tcp("server", "", "2345", ""),
+            None,
+            "server 不校验 interval"
+        );
     }
 
     #[test]
@@ -1729,7 +1772,10 @@ mod tests {
         let raw: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(raw["telnetSessions"][0]["alias"], "lab");
-        assert_eq!(raw["telnetSessions"][0]["passwd_enc"], "", "不记住 → 不写盘");
+        assert_eq!(
+            raw["telnetSessions"][0]["passwd_enc"], "",
+            "不记住 → 不写盘"
+        );
     }
 
     #[test]

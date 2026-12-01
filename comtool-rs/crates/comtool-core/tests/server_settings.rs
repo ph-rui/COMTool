@@ -1,8 +1,6 @@
 //! M2-WP2 T1：`servers` 配置段显式建模 + 未知段/未知键保留。
 
-use comtool_core::config::{
-    AppConfig, FtpServerSettings, HttpServerSettings, TftpServerSettings,
-};
+use comtool_core::config::{AppConfig, FtpServerSettings, HttpServerSettings, TftpServerSettings};
 use std::path::Path;
 
 fn fixture() -> std::path::PathBuf {
@@ -47,10 +45,7 @@ fn fixture_servers_are_typed() {
     assert_eq!(cfg.servers.ftp.port, 21);
     assert!(cfg.servers.ftp.allow_anonymous);
     for key in ["ssh", "telnet", "nfs", "vnc", "cron", "iperf"] {
-        assert!(
-            cfg.servers.extra.contains_key(key),
-            "missing servers.{key}"
-        );
+        assert!(cfg.servers.extra.contains_key(key), "missing servers.{key}");
     }
 }
 

@@ -16,10 +16,15 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use comtool_conn::{open_ssh, Conn, ConnStatus};
+use comtool_conn::{Conn, ConnStatus, open_ssh};
 use comtool_core::SshSession;
 
 fn sshd_available() -> bool {
+    // 测试依赖 sshd + ssh-keygen + authorized_keys 权限，只在 Unix 跑；
+    // Windows 工作区测试直接 skip。
+    if cfg!(not(unix)) {
+        return false;
+    }
     [
         "/usr/sbin/sshd",
         "/usr/libexec/openssh/sshd",
@@ -31,7 +36,9 @@ fn sshd_available() -> bool {
 }
 
 fn current_user() -> Option<String> {
-    std::env::var("USER").ok().or_else(|| std::env::var("LOGNAME").ok())
+    std::env::var("USER")
+        .ok()
+        .or_else(|| std::env::var("LOGNAME").ok())
 }
 
 /// 临时公钥安装/恢复（Drop 时还原 authorized_keys 原内容）
@@ -50,15 +57,22 @@ impl KeyGuard {
         let had_file = ak_path.exists();
         let backup = std::fs::read(&ak_path).unwrap_or_default();
         std::fs::create_dir_all(&ssh_dir).ok()?;
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&ssh_dir, std::fs::Permissions::from_mode(0o700));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&ssh_dir, std::fs::Permissions::from_mode(0o700));
+        }
         let mut f = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&ak_path)
             .ok()?;
         let _ = writeln!(f, "{pub_line} # comtool-rust-ssh-test");
-        let _ = std::fs::set_permissions(&ak_path, std::fs::Permissions::from_mode(0o600));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&ak_path, std::fs::Permissions::from_mode(0o600));
+        }
         Some(KeyGuard {
             ak_path,
             had_file,

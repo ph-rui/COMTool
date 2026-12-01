@@ -3,11 +3,10 @@
 use std::path::Path;
 
 use comtool_core::config::{AppConfig, ConfigError};
-use comtool_core::cred::{decrypt_password, CredError};
+use comtool_core::cred::{CredError, decrypt_password};
 
 fn fixture_path() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/config-sample.json")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/config-sample.json")
 }
 
 #[test]
@@ -41,9 +40,20 @@ fn load_fixture_fields() {
 fn unknown_top_level_fields_preserved() {
     let cfg = AppConfig::load(&fixture_path()).unwrap();
     for key in [
-        "skipVersion", "pluginsInfo", "activeItem", "currItem", "serialSessionsMigrated",
-        "sshSessionsMigrated", "sessionSidebar",
-        "macros", "networkScan", "portScan", "remoteMonitor", "window", "terminal", "items",
+        "skipVersion",
+        "pluginsInfo",
+        "activeItem",
+        "currItem",
+        "serialSessionsMigrated",
+        "sshSessionsMigrated",
+        "sessionSidebar",
+        "macros",
+        "networkScan",
+        "portScan",
+        "remoteMonitor",
+        "window",
+        "terminal",
+        "items",
         "recentSessions",
     ] {
         assert!(cfg.extra.contains_key(key), "missing unknown field: {key}");
@@ -73,8 +83,14 @@ fn saved_file_keeps_unknown_fields() {
     cfg.save(&path).unwrap();
     let raw = std::fs::read_to_string(&path).unwrap();
     assert!(raw.contains("\"networkScan\""), "networkScan lost on save");
-    assert!(raw.contains("\"remoteMonitor\""), "remoteMonitor lost on save");
-    assert!(raw.contains("\"recentSessions\""), "recentSessions lost on save");
+    assert!(
+        raw.contains("\"remoteMonitor\""),
+        "remoteMonitor lost on save"
+    );
+    assert!(
+        raw.contains("\"recentSessions\""),
+        "recentSessions lost on save"
+    );
     let _ = std::fs::remove_file(&path);
 }
 
@@ -111,6 +127,9 @@ fn empty_password_ok() {
 #[test]
 fn garbage_password_err() {
     // 非法 base64 / 非法 DPAPI blob 都必须返回 Err，不得 panic
-    assert!(matches!(decrypt_password("!!!!").unwrap_err(), CredError::Base64(_)));
+    assert!(matches!(
+        decrypt_password("!!!!").unwrap_err(),
+        CredError::Base64(_)
+    ));
     assert!(decrypt_password("QVRFU1RfRFBBUElfQkxPQg==").is_err());
 }

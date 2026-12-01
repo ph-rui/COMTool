@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -61,9 +61,8 @@ pub(crate) fn connect_host(host: &str, port: u16, timeout: Duration) -> io::Resu
             Err(e) => last = Some(e),
         }
     }
-    Err(last.unwrap_or_else(|| {
-        io::Error::new(io::ErrorKind::AddrNotAvailable, "no resolved address")
-    }))
+    Err(last
+        .unwrap_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "no resolved address")))
 }
 
 fn connect_once(host: &str, port: i32, timeout: Duration) -> io::Result<TcpStream> {
@@ -245,11 +244,11 @@ pub fn open_tcp_client(opts: &TcpClientOptions) -> Result<TcpClientConn, AppErro
         opts.reconnect_interval
     };
 
-    let read_stream =
-        connect_once(host, opts.port, timeout).map_err(|e| AppError::Other(format!("TCP 连接失败: {e}")))?;
-    let write_stream = read_stream.try_clone().map_err(|e| {
-        AppError::Other(format!("TCP 连接失败: {e}"))
-    })?;
+    let read_stream = connect_once(host, opts.port, timeout)
+        .map_err(|e| AppError::Other(format!("TCP 连接失败: {e}")))?;
+    let write_stream = read_stream
+        .try_clone()
+        .map_err(|e| AppError::Other(format!("TCP 连接失败: {e}")))?;
 
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     let write = Arc::new(Mutex::new(Some(write_stream)));
@@ -467,11 +466,7 @@ impl Conn for TcpServerConn {
     }
 }
 
-fn accept_loop(
-    reg: Arc<Mutex<Reg>>,
-    tx: mpsc::Sender<Vec<u8>>,
-    stop: Arc<AtomicBool>,
-) {
+fn accept_loop(reg: Arc<Mutex<Reg>>, tx: mpsc::Sender<Vec<u8>>, stop: Arc<AtomicBool>) {
     loop {
         if stop.load(Ordering::SeqCst) {
             break;

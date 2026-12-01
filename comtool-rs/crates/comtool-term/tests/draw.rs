@@ -1,9 +1,9 @@
 //! FrameDraw 构建与 CPU 光栅化测试（T4）。
 
-use comtool_term::cjk::CjkOffset;
-use comtool_term::draw::{build_frame, rasterize, RasterMetrics};
-use comtool_term::fontmap::FontSet;
 use comtool_term::Term;
+use comtool_term::cjk::CjkOffset;
+use comtool_term::draw::{RasterMetrics, build_frame, rasterize};
+use comtool_term::fontmap::FontSet;
 
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -38,8 +38,16 @@ fn build_frame_wide_char_spacer_skipped() {
     let m = test_metrics();
     let mut off = CjkOffset::new();
     let frame = build_frame(&term, &fonts, &mut off, &m);
-    assert_eq!(frame.glyphs.len(), 5, "a b 中 c d 共 5 个字形，占位格不产生字形");
-    let mid = frame.glyphs.iter().find(|g| g.ch == '中').expect("中 glyph");
+    assert_eq!(
+        frame.glyphs.len(),
+        5,
+        "a b 中 c d 共 5 个字形，占位格不产生字形"
+    );
+    let mid = frame
+        .glyphs
+        .iter()
+        .find(|g| g.ch == '中')
+        .expect("中 glyph");
     assert_eq!(mid.col, 2);
     assert_eq!(mid.row, 0);
     assert_ne!(mid.dy, 0.0, "CJK 宽字符 dy 应非零（Noto 下符号可正可负）");
@@ -62,7 +70,11 @@ fn build_frame_bg_run_merged() {
     let mut off = CjkOffset::new();
     let frame = build_frame(&term, &fonts, &mut off, &m);
     let red = frame.fills.iter().find(|(_, _, _, _, c)| *c == 0x800000);
-    assert!(red.is_some(), "应有暗红(0x800000, SGR 41) bg fill，实际 {:?})", frame.fills);
+    assert!(
+        red.is_some(),
+        "应有暗红(0x800000, SGR 41) bg fill，实际 {:?})",
+        frame.fills
+    );
     let &(x, y, w, h, _) = red.unwrap();
     assert_eq!((x, y, w, h), (0u16, 0, 2, 1), "同行同色应合并为一个矩形");
     let xg = frame.glyphs.iter().find(|g| g.ch == 'x').unwrap();
@@ -83,7 +95,11 @@ fn build_frame_wide_wrap_to_next_row() {
     let mut off = CjkOffset::new();
     let frame = build_frame(&term, &fonts, &mut off, &m);
     let mid = frame.glyphs.iter().find(|g| g.ch == '中').unwrap();
-    assert_eq!((mid.col, mid.row), (0, 1), "宽字符应整体换行到下一行第 0 列");
+    assert_eq!(
+        (mid.col, mid.row),
+        (0, 1),
+        "宽字符应整体换行到下一行第 0 列"
+    );
 }
 
 #[test]
@@ -149,5 +165,8 @@ fn rasterize_cjk_dy_applied() {
     };
     let diff = centroid_y(&img_dy) - centroid_y(&img0);
     println!("rasterize 你: dy={dy:.3}, 质心 y 差={diff:.3}");
-    assert!((diff - dy as f64).abs() < 1.0, "dy 应使 ink 质心平移约 dy px：diff={diff}, dy={dy}");
+    assert!(
+        (diff - dy as f64).abs() < 1.0,
+        "dy 应使 ink 质心平移约 dy px：diff={diff}, dy={dy}"
+    );
 }

@@ -6,12 +6,12 @@
 use std::io::{ErrorKind, Write};
 use std::net::{SocketAddr, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use crate::pathguard::{has_parent_segment, join_under_root, JoinMode};
+use crate::pathguard::{JoinMode, has_parent_segment, join_under_root};
 use crate::{LogQueue, ServerError, ServerHost};
 
 const BLOCK_SIZE: usize = 512;
@@ -77,9 +77,7 @@ impl ServerHost for TftpServer {
         let stop = running.clone();
         let logs = self.logs.clone();
         let cfg = self.cfg.clone();
-        self.thread = Some(thread::spawn(move || {
-            receive_loop(socket, cfg, logs, stop)
-        }));
+        self.thread = Some(thread::spawn(move || receive_loop(socket, cfg, logs, stop)));
         self.running = running;
         self.logs.push("TFTP server started");
         Ok(())
@@ -383,10 +381,8 @@ mod tests {
     impl TempDir {
         fn new() -> Self {
             let n = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
-            let path = std::env::temp_dir().join(format!(
-                "comtool-tftp-{}-{n}",
-                std::process::id()
-            ));
+            let path =
+                std::env::temp_dir().join(format!("comtool-tftp-{}-{n}", std::process::id()));
             std::fs::create_dir_all(&path).unwrap();
             Self(path)
         }
@@ -423,7 +419,9 @@ mod tests {
     impl TestClient {
         fn new(port: u16) -> Self {
             let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
-            socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
             Self {
                 socket,
                 server: format!("127.0.0.1:{port}").parse().unwrap(),
@@ -599,7 +597,10 @@ mod tests {
         socket.ack(1);
         thread::sleep(Duration::from_millis(100));
         let lines = logs.drain();
-        assert!(!lines.iter().any(|l| l.starts_with("Download:")), "{lines:?}");
+        assert!(
+            !lines.iter().any(|l| l.starts_with("Download:")),
+            "{lines:?}"
+        );
         server.stop();
     }
 

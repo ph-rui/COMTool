@@ -3,7 +3,7 @@
 //! golden 由 C# 侧 XTerm.NET 3.0.0 headless 回放同一 raw4 流生成
 //! （golden-oracle，119x37），作为独立预言机，防 Rust 仿真自证。
 
-use comtool_term::{raw4_bytes, Term, EXPECTED_LEN, SPLIT_AT};
+use comtool_term::{EXPECTED_LEN, SPLIT_AT, Term, raw4_bytes};
 
 fn replay_into(t: &mut Term, data: &[u8], from: usize, to: usize) {
     for chunk in data[from..to].chunks(4096) {
@@ -41,8 +41,14 @@ fn resize_midstream_keeps_table_intact() {
     replay_into(&mut t, &d, SPLIT_AT, d.len());
     let joined = t.visible_text().join("\n");
     for s in [
-        "项目", "主机名", "内核", "架构", "发行版", "构建信息",
-        "rk3588-buildroot", "Linux 6.1.141",
+        "项目",
+        "主机名",
+        "内核",
+        "架构",
+        "发行版",
+        "构建信息",
+        "rk3588-buildroot",
+        "Linux 6.1.141",
     ] {
         assert!(joined.contains(s), "midstream resize 后缺失内容: {s}");
     }

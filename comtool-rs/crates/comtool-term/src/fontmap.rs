@@ -68,7 +68,10 @@ impl Default for FontSet {
 
 impl FontSet {
     fn new_empty() -> Self {
-        Self { entries: Vec::new(), next_id: 0 }
+        Self {
+            entries: Vec::new(),
+            next_id: 0,
+        }
     }
 
     /// 从显式文件路径加载：第一个为主字体，其余为 CJK 回退链（测试用，
@@ -82,7 +85,11 @@ impl FontSet {
                 .unwrap_or("unknown")
                 .to_string();
             let static_name: &'static str = Box::leak(name.into_boxed_str());
-            set.load_from_data(std::fs::read(p).map_err(|e| format!("read {}: {e}", p.display()))?, static_name, i == 0)?;
+            set.load_from_data(
+                std::fs::read(p).map_err(|e| format!("read {}: {e}", p.display()))?,
+                static_name,
+                i == 0,
+            )?;
         }
         if set.entries.is_empty() {
             return Err("load_files: empty path list".into());
@@ -99,7 +106,9 @@ impl FontSet {
         let pick = |priorities: &[&str]| -> Option<(fontdb::FaceInfo, String)> {
             for want in priorities {
                 if let Some(info) = db.faces().find(|info| {
-                    info.families.iter().any(|(fam, _)| fam.eq_ignore_ascii_case(want))
+                    info.families
+                        .iter()
+                        .any(|(fam, _)| fam.eq_ignore_ascii_case(want))
                 }) {
                     let name = info
                         .families
@@ -132,24 +141,42 @@ impl FontSet {
         Ok(set)
     }
 
-    fn load_face_info(&mut self, db: &fontdb::Database, info: &fontdb::FaceInfo, name: &'static str) -> Result<(), String> {
+    fn load_face_info(
+        &mut self,
+        db: &fontdb::Database,
+        info: &fontdb::FaceInfo,
+        name: &'static str,
+    ) -> Result<(), String> {
         let (source, index) = db.face_source(info.id).ok_or("face_source: no source")?;
         match &source {
             fontdb::Source::File(path) => {
-                let data = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+                let data =
+                    std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
                 self.load_from_data_index(data, name, index)
             }
-            fontdb::Source::Binary(b) => self.load_from_data_index(b.as_ref().as_ref().to_vec(), name, index),
+            fontdb::Source::Binary(b) => {
+                self.load_from_data_index(b.as_ref().as_ref().to_vec(), name, index)
+            }
             _ => Err("fontdb source: shared file mapping unsupported".into()),
         }
     }
 
-    fn load_from_data(&mut self, data: Vec<u8>, name: &'static str, primary: bool) -> Result<(), String> {
+    fn load_from_data(
+        &mut self,
+        data: Vec<u8>,
+        name: &'static str,
+        primary: bool,
+    ) -> Result<(), String> {
         let _ = primary;
         self.load_from_data_index(data, name, 0)
     }
 
-    fn load_from_data_index(&mut self, data: Vec<u8>, name: &'static str, face_index: u32) -> Result<(), String> {
+    fn load_from_data_index(
+        &mut self,
+        data: Vec<u8>,
+        name: &'static str,
+        face_index: u32,
+    ) -> Result<(), String> {
         // 字体字节泄漏为 'static：进程启动一次性加载，Face 与 FontRef 共享同一份
         let data: &'static [u8] = Box::leak(data.into_boxed_slice());
         let face = ttf_parser::Face::parse(data, face_index)
@@ -167,7 +194,10 @@ impl FontSet {
             .map(|adv| (adv as f32 / upm) * size)
             .unwrap_or(size * 0.6);
 
-        let key = FontKey { id: self.next_id, name };
+        let key = FontKey {
+            id: self.next_id,
+            name,
+        };
         self.next_id += 1;
         self.entries.push(Entry {
             key,

@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-use comtool_conn::{open_tcp_server, Conn};
+use comtool_conn::{Conn, open_tcp_server};
 
 fn wait_clients(c: &dyn Conn, n: usize, ms: u64) {
     let deadline = Instant::now() + Duration::from_millis(ms);
@@ -23,8 +23,10 @@ fn broadcast_and_selection() {
     let port = srv.bound_port();
     let mut a = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let mut b = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    a.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
-    b.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+    a.set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    b.set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
     wait_clients(&srv, 2, 2000);
     let eps = srv.clients();
     assert!(eps[0] < eps[1], "ordinal 升序");

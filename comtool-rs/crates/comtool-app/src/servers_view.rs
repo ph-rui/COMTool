@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::app::ComtoolApp;
-use crate::servers_ui::{ftp_default_username, ServerKind};
+use crate::servers_ui::{ServerKind, ftp_default_username};
 
 const ROW_HEIGHT: f32 = 26.0;
 const LABEL_W: f32 = 92.0;
@@ -84,7 +84,10 @@ fn draw_rows(app: &mut ComtoolApp, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             let start = ui
-                .add_enabled(!running, egui::Button::new("▶").min_size(egui::vec2(22.0, 20.0)))
+                .add_enabled(
+                    !running,
+                    egui::Button::new("▶").min_size(egui::vec2(22.0, 20.0)),
+                )
                 .on_hover_text("启动");
             if start.clicked() {
                 let started = app.servers.start(kind, &app.cfg);
@@ -93,7 +96,10 @@ fn draw_rows(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                 }
             }
             let stop = ui
-                .add_enabled(running, egui::Button::new("■").min_size(egui::vec2(22.0, 20.0)))
+                .add_enabled(
+                    running,
+                    egui::Button::new("■").min_size(egui::vec2(22.0, 20.0)),
+                )
                 .on_hover_text("停止");
             if stop.clicked() {
                 app.servers.stop(kind);
@@ -114,14 +120,11 @@ fn draw_rows(app: &mut ComtoolApp, ui: &mut egui::Ui) {
             {
                 app.servers_selected = Some(kind);
             }
-            ui.with_layout(
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    if let Some(seconds) = countdown {
-                        ui.label(egui::RichText::new(format!("({seconds})")).size(11.0));
-                    }
-                },
-            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(seconds) = countdown {
+                    ui.label(egui::RichText::new(format!("({seconds})")).size(11.0));
+                }
+            });
         });
     }
 }
@@ -168,25 +171,18 @@ fn draw_welcome(ui: &mut egui::Ui) {
 }
 
 fn draw_confirm_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
-    ui.with_layout(
-        egui::Layout::right_to_left(egui::Align::BOTTOM),
-        |ui| {
-            if ui
-                .add_sized([88.0, 26.0], egui::Button::new("确定"))
-                .clicked()
-            {
-                app.servers_open = false;
-                app.save_servers_config();
-            }
-        },
-    );
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::BOTTOM), |ui| {
+        if ui
+            .add_sized([88.0, 26.0], egui::Button::new("确定"))
+            .clicked()
+        {
+            app.servers_open = false;
+            app.save_servers_config();
+        }
+    });
 }
 
-fn draw_root_row(
-    ui: &mut egui::Ui,
-    root: &mut String,
-    browse_title: &str,
-) {
+fn draw_root_row(ui: &mut egui::Ui, root: &mut String, browse_title: &str) {
     ui.horizontal(|ui| {
         ui.add_sized(
             [LABEL_W, 20.0],
@@ -257,15 +253,28 @@ fn draw_ftp_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
             [LABEL_W, 20.0],
             egui::Label::new("用户").halign(egui::Align::RIGHT),
         );
-        ui.add_sized([110.0, 20.0], egui::TextEdit::singleline(&mut settings.username));
+        ui.add_sized(
+            [110.0, 20.0],
+            egui::TextEdit::singleline(&mut settings.username),
+        );
         ui.label("密码");
-        ui.add_sized([90.0, 20.0], egui::TextEdit::singleline(&mut settings.password));
+        ui.add_sized(
+            [90.0, 20.0],
+            egui::TextEdit::singleline(&mut settings.password),
+        );
         ui.label("端口");
-        ui.add(egui::DragValue::new(&mut settings.port).range(1..=65535).speed(1.0));
+        ui.add(
+            egui::DragValue::new(&mut settings.port)
+                .range(1..=65535)
+                .speed(1.0),
+        );
     });
     ui.checkbox(&mut settings.allow_anonymous, "允许匿名连接");
     ui.checkbox(&mut settings.use_utf8, "使用 UTF-8 字节集");
-    ui.checkbox(&mut settings.prompt_on_connect, "在接受任何传入的连接前提示我");
+    ui.checkbox(
+        &mut settings.prompt_on_connect,
+        "在接受任何传入的连接前提示我",
+    );
     draw_runtime_row(
         ui,
         &mut settings.enable_runtime_limit,

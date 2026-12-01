@@ -8,7 +8,7 @@
 //! - 字体族名取自 FontSet 加载时的系统族名（egui system_fonts 按需加载，
 //!   与探针同一字体文件）；GPU 路径与 CPU 光栅的一致性由 T10/T11 截图对照。
 
-use comtool_term::{build_frame, FontSet, Key, Modifiers, RasterMetrics};
+use comtool_term::{FontSet, Key, Modifiers, RasterMetrics, build_frame};
 
 use crate::tabs::{Selection, Tab};
 
@@ -117,7 +117,11 @@ fn pos_to_cell(pos: egui::Pos2, rect: egui::Rect, m: &RasterMetrics) -> Option<(
 }
 
 fn u32_to_color32(c: u32) -> egui::Color32 {
-    egui::Color32::from_rgb(((c >> 16) & 0xff) as u8, ((c >> 8) & 0xff) as u8, (c & 0xff) as u8)
+    egui::Color32::from_rgb(
+        ((c >> 16) & 0xff) as u8,
+        ((c >> 8) & 0xff) as u8,
+        (c & 0xff) as u8,
+    )
 }
 
 fn handle_key(ctx: &egui::Context, tab: &mut Tab, key: egui::Key, modifiers: &egui::Modifiers) {
@@ -180,7 +184,13 @@ pub fn draw_term(
                         tab.send_text(&s);
                     }
                 }
-                egui::Event::Key { key, pressed, repeat, modifiers, .. } => {
+                egui::Event::Key {
+                    key,
+                    pressed,
+                    repeat,
+                    modifiers,
+                    ..
+                } => {
                     if pressed && !repeat {
                         handle_key(ctx, tab, key, &modifiers);
                     }
@@ -223,7 +233,10 @@ pub fn draw_term(
     for &(x, y, rw, rh, color) in &frame.fills {
         let r = egui::Rect::from_min_max(
             egui::pos2(ox + x as f32 * m.char_w, oy + y as f32 * m.char_h),
-            egui::pos2(ox + (x + rw) as f32 * m.char_w, oy + (y + rh) as f32 * m.char_h),
+            egui::pos2(
+                ox + (x + rw) as f32 * m.char_w,
+                oy + (y + rh) as f32 * m.char_h,
+            ),
         );
         painter.rect_filled(r, 0.0, u32_to_color32(color));
     }
@@ -232,10 +245,19 @@ pub fn draw_term(
     let font_ids: Vec<(u64, egui::FontId)> = fonts
         .all_keys()
         .iter()
-        .map(|k| (k.id, egui::FontId::new(m.char_h, egui::FontFamily::Name(k.name.into()))))
+        .map(|k| {
+            (
+                k.id,
+                egui::FontId::new(m.char_h, egui::FontFamily::Name(k.name.into())),
+            )
+        })
         .collect();
     for g in &frame.glyphs {
-        let fid = font_ids.iter().find(|(id, _)| *id == g.font).map(|(_, f)| f).cloned();
+        let fid = font_ids
+            .iter()
+            .find(|(id, _)| *id == g.font)
+            .map(|(_, f)| f)
+            .cloned();
         let Some(fid) = fid else { continue };
         let pos = egui::pos2(
             ox + g.col as f32 * m.char_w,
@@ -254,9 +276,17 @@ pub fn draw_term(
     if let Some((cx, cy)) = frame.cursor {
         let r = egui::Rect::from_min_max(
             egui::pos2(ox + cx as f32 * m.char_w, oy + cy as f32 * m.char_h),
-            egui::pos2(ox + (cx as u32 + 1) as f32 * m.char_w, oy + (cy as u32 + 1) as f32 * m.char_h),
+            egui::pos2(
+                ox + (cx as u32 + 1) as f32 * m.char_w,
+                oy + (cy as u32 + 1) as f32 * m.char_h,
+            ),
         );
-        painter.rect_stroke(r, 0.0, egui::Stroke::new(1.0, egui::Color32::from_rgb(192, 192, 192)), egui::StrokeKind::Inside);
+        painter.rect_stroke(
+            r,
+            0.0,
+            egui::Stroke::new(1.0, egui::Color32::from_rgb(192, 192, 192)),
+            egui::StrokeKind::Inside,
+        );
     }
 
     // 7) 选区交互 + 高亮
@@ -281,9 +311,16 @@ pub fn draw_term(
                 let c1 = c1.min(tc.saturating_sub(1));
                 let rect = egui::Rect::from_min_max(
                     egui::pos2(ox + c0 as f32 * m.char_w, oy + r as f32 * m.char_h),
-                    egui::pos2(ox + (c1 as u32 + 1) as f32 * m.char_w, oy + (r as u32 + 1) as f32 * m.char_h),
+                    egui::pos2(
+                        ox + (c1 as u32 + 1) as f32 * m.char_w,
+                        oy + (r as u32 + 1) as f32 * m.char_h,
+                    ),
                 );
-                painter.rect_filled(rect, 0.0, egui::Color32::from_rgba_unmultiplied(70, 120, 255, 90));
+                painter.rect_filled(
+                    rect,
+                    0.0,
+                    egui::Color32::from_rgba_unmultiplied(70, 120, 255, 90),
+                );
             }
         }
     }

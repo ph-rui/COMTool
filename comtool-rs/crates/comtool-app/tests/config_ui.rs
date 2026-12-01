@@ -50,15 +50,25 @@ fn save_ssh_session_preserves_extra() {
         .add_ssh_session("10.0.0.9", 22, "zhangrui", "", "", true, "s3cret")
         .expect("add_ssh_session 失败");
     assert!(!added.passwd_enc.is_empty(), "密码应已存入 passwd_enc");
-    assert_eq!(added.key, "zhangrui@10.0.0.9:22", "key 规则 user@host:port（host 小写）");
+    assert_eq!(
+        added.key, "zhangrui@10.0.0.9:22",
+        "key 规则 user@host:port（host 小写）"
+    );
 
-    let raw: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).expect("写盘后 JSON 解析失败");
+    let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap())
+        .expect("写盘后 JSON 解析失败");
     assert_eq!(raw["legacyFlag"], 42, "顶层未知字段必须保留");
     assert_eq!(raw["someArray"][0], 1, "顶层未知数组必须保留");
-    assert_eq!(raw["sshSessions"].as_array().unwrap().len(), 2, "原有会话 + 新会话");
+    assert_eq!(
+        raw["sshSessions"].as_array().unwrap().len(),
+        2,
+        "原有会话 + 新会话"
+    );
     assert_eq!(raw["sshSessions"][0]["alias"], "rk3588", "原会话不被破坏");
-    assert_eq!(raw["sshSessions"][0]["custom"]["a"], 1, "会话内未知字段必须保留");
+    assert_eq!(
+        raw["sshSessions"][0]["custom"]["a"], 1,
+        "会话内未知字段必须保留"
+    );
     assert_eq!(raw["sshSessions"][1]["host"], "10.0.0.9");
     assert_eq!(raw["sshSessions"][1]["user"], "zhangrui");
     assert!(raw["sshSessions"][1]["passwd_enc"].as_str().unwrap().len() > 0);
@@ -81,7 +91,10 @@ fn save_ssh_session_upsert_by_key() {
     assert_eq!(raw["sshSessions"].as_array().unwrap().len(), 1);
     assert_eq!(raw["sshSessions"][0]["alias"], "rk3588", "alias 保持不变");
     #[cfg(not(windows))]
-    assert_eq!(raw["sshSessions"][0]["passwd_enc"], "newpass", "密码已更新（非 Windows 明文）");
+    assert_eq!(
+        raw["sshSessions"][0]["passwd_enc"], "newpass",
+        "密码已更新（非 Windows 明文）"
+    );
 }
 
 #[test]

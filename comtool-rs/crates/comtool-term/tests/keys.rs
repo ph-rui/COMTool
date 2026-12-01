@@ -1,6 +1,6 @@
 //! 键映射表驱动测试（xterm 序列）。
 
-use comtool_term::keys::{key_to_bytes, Key, Modifiers};
+use comtool_term::keys::{Key, Modifiers, key_to_bytes};
 
 fn m(shift: bool, alt: bool, ctrl: bool) -> Modifiers {
     Modifiers { shift, alt, ctrl }
@@ -18,7 +18,10 @@ fn printable_and_basics() {
     assert_eq!(key_to_bytes(Key::Backspace, Default::default()), vec![0x7f]);
     assert_eq!(key_to_bytes(Key::Tab, Default::default()), vec![0x09]);
     assert_eq!(key_to_bytes(Key::Esc, Default::default()), vec![0x1b]);
-    assert_eq!(key_to_bytes(Key::Char('中'), Default::default()), "中".as_bytes().to_vec());
+    assert_eq!(
+        key_to_bytes(Key::Char('中'), Default::default()),
+        "中".as_bytes().to_vec()
+    );
 }
 
 #[test]
@@ -59,13 +62,28 @@ fn ctrl_combos() {
     assert_eq!(key_to_bytes(Key::Ctrl('c'), Default::default()), vec![0x03]);
     assert_eq!(key_to_bytes(Key::Ctrl('l'), Default::default()), vec![0x0c]);
     assert_eq!(key_to_bytes(Key::Ctrl('z'), Default::default()), vec![0x1a]);
-    assert_eq!(key_to_bytes(Key::Char('c'), m(false, false, true)), vec![0x03]);
-    assert_eq!(key_to_bytes(Key::Char('['), m(false, false, true)), vec![0x1b]);
-    assert_eq!(key_to_bytes(Key::Char(' '), m(false, false, true)), vec![0x00]);
+    assert_eq!(
+        key_to_bytes(Key::Char('c'), m(false, false, true)),
+        vec![0x03]
+    );
+    assert_eq!(
+        key_to_bytes(Key::Char('['), m(false, false, true)),
+        vec![0x1b]
+    );
+    assert_eq!(
+        key_to_bytes(Key::Char(' '), m(false, false, true)),
+        vec![0x00]
+    );
 }
 
 #[test]
 fn alt_prefix() {
-    assert_eq!(key_to_bytes(Key::Char('k'), m(false, true, false)), vec![0x1b, b'k']);
-    assert_eq!(key_to_bytes(Key::Enter, m(false, true, false)), vec![0x1b, 0x0d]);
+    assert_eq!(
+        key_to_bytes(Key::Char('k'), m(false, true, false)),
+        vec![0x1b, b'k']
+    );
+    assert_eq!(
+        key_to_bytes(Key::Enter, m(false, true, false)),
+        vec![0x1b, 0x0d]
+    );
 }

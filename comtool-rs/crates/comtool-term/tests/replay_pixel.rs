@@ -16,8 +16,8 @@
 //! plan 原「dy 置 0」坏例在 Noto 下不可用（原生位偏移仅 ~0.85px，
 //! 低于 Native 窗口），改用 +4px 大偏移，雅黑下对应真实「未偏移」失效形态。
 
-use comtool_term::selftest::{measure_rows, replay_raw4, CjkState};
-use comtool_term::{build_frame, rasterize, FrameDraw, CjkOffset, FontSet, RasterMetrics, Term};
+use comtool_term::selftest::{CjkState, measure_rows, replay_raw4};
+use comtool_term::{CjkOffset, FontSet, FrameDraw, RasterMetrics, Term, build_frame, rasterize};
 
 const FIXTURE_FONT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -44,7 +44,12 @@ fn raster_metrics(fonts: &FontSet) -> RasterMetrics {
 }
 
 /// 全量回放 raw4 → 末屏 FrameDraw + 网格（119x37）。
-fn replay_final_frame() -> (FrameDraw, FontSet, RasterMetrics, Vec<Vec<comtool_term::CellInfo>>) {
+fn replay_final_frame() -> (
+    FrameDraw,
+    FontSet,
+    RasterMetrics,
+    Vec<Vec<comtool_term::CellInfo>>,
+) {
     let mut term = Term::new(119, 37, 10000);
     replay_raw4(&mut term, 4096);
     let fonts = load_fonts();
@@ -63,7 +68,10 @@ fn raw4_final_screen_pixel_gate() {
 
     eprintln!(
         "字体: {} char_w={:.3} char_h={:.3} baseline={:.3}",
-        fonts.primary().name, m.char_w, m.char_h, m.baseline_px
+        fonts.primary().name,
+        m.char_w,
+        m.char_h,
+        m.baseline_px
     );
     for r in &metrics {
         if r.state != CjkState::NoCjk {
@@ -74,26 +82,48 @@ fn raw4_final_screen_pixel_gate() {
         }
     }
 
-    let cjk_rows: Vec<_> = metrics.iter().filter(|r| r.state != CjkState::NoCjk).collect();
+    let cjk_rows: Vec<_> = metrics
+        .iter()
+        .filter(|r| r.state != CjkState::NoCjk)
+        .collect();
     // raw4 末屏实际含 CJK 行：行 0（你好ab…）+ 表格标签行 6/8/10/12/14/16/18，共 8 行
-    assert!(cjk_rows.len() >= 8, "末屏 CJK 行应 ≥ 8，实际 {}", cjk_rows.len());
+    assert!(
+        cjk_rows.len() >= 8,
+        "末屏 CJK 行应 ≥ 8，实际 {}",
+        cjk_rows.len()
+    );
 
     for r in &cjk_rows {
         assert!(
             r.state != CjkState::Native,
             "行 {} 处于 Native 状态（居中偏移未生效）: 顶差={:+.2} 底差={:+.2} 中心={:+.2}",
-            r.row, r.top_diff, r.bot_diff, r.center_off
+            r.row,
+            r.top_diff,
+            r.bot_diff,
+            r.center_off
         );
         assert!(
             r.center_off.abs() <= 1.5,
-            "行 {} 居中偏差超 1.5px: {:+.2}", r.row, r.center_off
+            "行 {} 居中偏差超 1.5px: {:+.2}",
+            r.row,
+            r.center_off
         );
     }
 
-    let aligned = cjk_rows.iter().filter(|r| r.state == CjkState::Aligned).count();
-    eprintln!("CJK 行={}，Aligned={}（Aligned 底差窗口按 VM 雅黑标定，Linux Noto 下判 Uncertain 属预期）", cjk_rows.len(), aligned);
+    let aligned = cjk_rows
+        .iter()
+        .filter(|r| r.state == CjkState::Aligned)
+        .count();
+    eprintln!(
+        "CJK 行={}，Aligned={}（Aligned 底差窗口按 VM 雅黑标定，Linux Noto 下判 Uncertain 属预期）",
+        cjk_rows.len(),
+        aligned
+    );
     #[cfg(windows)]
-    assert!(aligned >= 12, "VM 雅黑几何 Aligned 行应 ≥ 12，实际 {aligned}");
+    assert!(
+        aligned >= 12,
+        "VM 雅黑几何 Aligned 行应 ≥ 12，实际 {aligned}"
+    );
 }
 
 #[test]
@@ -103,7 +133,10 @@ fn measure_rows_detects_injected_misalignment() {
     // 坏例行：行 0（「你好ab … RK3588 Buildroot」，含 CJK + 拉丁参照）
     let target = 0u16;
     assert!(
-        frame.glyphs.iter().any(|g| g.row == target && is_cjk_ideograph(g.ch)),
+        frame
+            .glyphs
+            .iter()
+            .any(|g| g.row == target && is_cjk_ideograph(g.ch)),
         "行 0 应含 CJK 字形"
     );
     for g in frame.glyphs.iter_mut() {
@@ -123,11 +156,17 @@ fn measure_rows_detects_injected_misalignment() {
     );
     // 几何允许 Native 窗口时（如 VM 雅黑：行高-基线 ≥ 5.5px），应判 Native
     if m.char_h - m.baseline_px >= 5.5 {
-        assert_eq!(r0.state, CjkState::Native, "雅黑几何下坏例应判 Native: {r0:?}");
+        assert_eq!(
+            r0.state,
+            CjkState::Native,
+            "雅黑几何下坏例应判 Native: {r0:?}"
+        );
     }
 }
 
 fn is_cjk_ideograph(ch: char) -> bool {
     let c = ch as u32;
-    (0x4E00..=0x9FFF).contains(&c) || (0x3400..=0x4DBF).contains(&c) || (0xF900..=0xFAFF).contains(&c)
+    (0x4E00..=0x9FFF).contains(&c)
+        || (0x3400..=0x4DBF).contains(&c)
+        || (0xF900..=0xFAFF).contains(&c)
 }

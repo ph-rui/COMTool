@@ -5,7 +5,10 @@ use comtool_core::session::*;
 
 #[test]
 fn key_and_port_normalization() {
-    assert_eq!(telnet_key("Example.COM ", 0, " root "), "telnet:root@example.com:23");
+    assert_eq!(
+        telnet_key("Example.COM ", 0, " root "),
+        "telnet:root@example.com:23"
+    );
     assert_eq!(telnet_key("h", 70000, ""), "telnet:@h:23");
     assert_eq!(telnet_key("h", 65535, "u"), "telnet:u@h:65535");
 }
@@ -32,7 +35,11 @@ fn display_detail_title() {
         alias: "root@h:23".into(),
         ..sess("h", 23, "root", "")
     };
-    assert_eq!(telnet_row_title(&s3), "root@h:23", "name==detail 时只出 name");
+    assert_eq!(
+        telnet_row_title(&s3),
+        "root@h:23",
+        "name==detail 时只出 name"
+    );
 }
 
 #[test]
@@ -68,7 +75,10 @@ fn load_dedupes_keeping_first_position() {
     .unwrap();
     let cfg = AppConfig::load(&path).unwrap();
     assert_eq!(cfg.telnet_sessions.len(), 2);
-    assert_eq!(cfg.telnet_sessions[0].alias, "last", "同 key 末次值、首次位置");
+    assert_eq!(
+        cfg.telnet_sessions[0].alias, "last",
+        "同 key 末次值、首次位置"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

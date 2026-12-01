@@ -441,10 +441,8 @@ mod tests {
     impl TempDir {
         fn new() -> Self {
             let n = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
-            let path = std::env::temp_dir().join(format!(
-                "comtool-servers-ui-{}-{n}",
-                std::process::id()
-            ));
+            let path =
+                std::env::temp_dir().join(format!("comtool-servers-ui-{}-{n}", std::process::id()));
             fs::create_dir_all(&path).unwrap();
             Self(path)
         }
@@ -507,8 +505,7 @@ mod tests {
         assert!(manager.start(ServerKind::Http, &cfg));
 
         let now = Instant::now();
-        manager.row_mut(ServerKind::Http).deadline =
-            Some(now + Duration::from_millis(1200));
+        manager.row_mut(ServerKind::Http).deadline = Some(now + Duration::from_millis(1200));
         assert_eq!(manager.countdown(ServerKind::Http, now), Some(2));
 
         manager.row_mut(ServerKind::Http).deadline = None;
@@ -522,20 +519,24 @@ mod tests {
         let mut manager = ServerManager::new();
 
         assert!(!manager.start(ServerKind::Nfs, &cfg));
-        assert!(manager
-            .row(ServerKind::Nfs)
-            .lines
-            .front()
-            .unwrap()
-            .contains("NFS 服务器暂未实现"));
+        assert!(
+            manager
+                .row(ServerKind::Nfs)
+                .lines
+                .front()
+                .unwrap()
+                .contains("NFS 服务器暂未实现")
+        );
 
         assert!(!manager.start(ServerKind::Ssh, &cfg));
-        assert!(manager
-            .row(ServerKind::Ssh)
-            .lines
-            .front()
-            .unwrap()
-            .ends_with("暂未实现（M3）"));
+        assert!(
+            manager
+                .row(ServerKind::Ssh)
+                .lines
+                .front()
+                .unwrap()
+                .ends_with("暂未实现（M3）")
+        );
         assert!(!manager.any_running());
     }
 }

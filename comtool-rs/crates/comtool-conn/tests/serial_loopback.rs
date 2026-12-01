@@ -14,7 +14,7 @@ fn serial_loopback() {
     use std::os::fd::FromRawFd;
     use std::time::{Duration, Instant};
 
-    use comtool_conn::{open_serial, Conn, ConnStatus};
+    use comtool_conn::{Conn, ConnStatus, open_serial};
     use comtool_core::SerialParams;
 
     // 建 pty 对：返回 (主端 File, 从端设备名)
@@ -22,7 +22,11 @@ fn serial_loopback() {
         use std::ffi::CStr;
         unsafe {
             let master_fd = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
-            assert!(master_fd >= 0, "posix_openpt failed: {}", std::io::Error::last_os_error());
+            assert!(
+                master_fd >= 0,
+                "posix_openpt failed: {}",
+                std::io::Error::last_os_error()
+            );
             assert_eq!(libc::grantpt(master_fd), 0, "grantpt");
             assert_eq!(libc::unlockpt(master_fd), 0, "unlockpt");
             let name_ptr = libc::ptsname(master_fd);
@@ -44,7 +48,8 @@ fn serial_loopback() {
         dtr: false,
         extra: Default::default(),
     };
-    let mut conn = open_serial(&p).unwrap_or_else(|e| panic!("open_serial({slave_name}) 失败: {e:?}"));
+    let mut conn =
+        open_serial(&p).unwrap_or_else(|e| panic!("open_serial({slave_name}) 失败: {e:?}"));
     assert_eq!(conn.kind(), "serial");
     assert_eq!(conn.status(), ConnStatus::Open, "打开后应为 Open");
 
@@ -58,7 +63,11 @@ fn serial_loopback() {
             Err(_) => std::thread::sleep(Duration::from_millis(5)),
         }
     }
-    assert_eq!(&got[..7], b"hello\r\n", "主端写入应经 rx 收到，实际 {got:?}");
+    assert_eq!(
+        &got[..7],
+        b"hello\r\n",
+        "主端写入应经 rx 收到，实际 {got:?}"
+    );
 
     // 2) tx → 主端读回
     conn.tx(b"ping-115200");
@@ -72,7 +81,10 @@ fn serial_loopback() {
             Err(_) => break,
         }
     }
-    assert!(back.starts_with(b"ping-115200"), "tx 应被主端读回，实际 {back:?}");
+    assert!(
+        back.starts_with(b"ping-115200"),
+        "tx 应被主端读回，实际 {back:?}"
+    );
 
     // 3) drop 主端 → EOF → Closed
     drop(master);

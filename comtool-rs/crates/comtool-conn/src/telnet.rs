@@ -6,7 +6,7 @@
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -145,8 +145,8 @@ fn reader_loop(
                 let (decoded, write_ok) = {
                     let mut io = io.lock().unwrap();
                     let decoded = io.codec.feed(&buf[..n]);
-                    let mut ok = decoded.replies.is_empty()
-                        || io.stream.write_all(&decoded.replies).is_ok();
+                    let mut ok =
+                        decoded.replies.is_empty() || io.stream.write_all(&decoded.replies).is_ok();
                     if ok {
                         for line in io.auto_login.observe(&decoded.data) {
                             let encoded = io.codec.encode(line.as_bytes());

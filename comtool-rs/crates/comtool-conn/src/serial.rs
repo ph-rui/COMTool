@@ -9,7 +9,7 @@
 //!   Windows 真实口拔出表现为读 Err。
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -32,7 +32,9 @@ fn parity(s: &str) -> Result<Parity, AppError> {
         "odd" => Ok(Parity::Odd),
         "even" => Ok(Parity::Even),
         // serialport 4.x 枚举无 Mark/Space（C# 侧支持）
-        other => Err(AppError::Other(format!("parity '{other}' unsupported (serialport crate)"))),
+        other => Err(AppError::Other(format!(
+            "parity '{other}' unsupported (serialport crate)"
+        ))),
     }
 }
 
@@ -41,7 +43,9 @@ fn stop_bits(s: &str) -> Result<StopBits, AppError> {
         "1" => Ok(StopBits::One),
         "2" => Ok(StopBits::Two),
         // serialport 4.x 枚举无 1.5 停止位
-        other => Err(AppError::Other(format!("stopbits '{other}' unsupported (serialport crate)"))),
+        other => Err(AppError::Other(format!(
+            "stopbits '{other}' unsupported (serialport crate)"
+        ))),
     }
 }
 
@@ -166,7 +170,10 @@ pub fn open_serial(p: &SerialParams) -> Result<Box<dyn Conn>, AppError> {
     }
     let mut port = serialport::new(&p.port, p.baudrate)
         .timeout(Duration::from_millis(READ_TIMEOUT_MS))
-        .data_bits(DataBits::try_from(p.bytesize).map_err(|_| AppError::Other(format!("bytesize {} invalid", p.bytesize)))?)
+        .data_bits(
+            DataBits::try_from(p.bytesize)
+                .map_err(|_| AppError::Other(format!("bytesize {} invalid", p.bytesize)))?,
+        )
         .stop_bits(stop_bits(&p.stopbits)?)
         .parity(parity(&p.parity)?)
         .flow_control(flowcontrol(&p.flowcontrol))
@@ -213,7 +220,10 @@ fn port_type_str(t: &serialport::SerialPortType) -> &'static str {
 /// 枚举串口 (name, 设备类型)；失败返回空表。
 pub fn list_serial_ports() -> Vec<(String, String)> {
     match serialport::available_ports() {
-        Ok(infos) => infos.iter().map(|i| (i.port_name.clone(), port_type_str(&i.port_type).to_string())).collect(),
+        Ok(infos) => infos
+            .iter()
+            .map(|i| (i.port_name.clone(), port_type_str(&i.port_type).to_string()))
+            .collect(),
         Err(_) => Vec::new(),
     }
 }

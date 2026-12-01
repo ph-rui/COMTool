@@ -81,6 +81,9 @@ impl Tab {
     }
 
     /// 消费连接接收队列到终端（非阻塞 drain）。返回本次写入字节数。
+    ///
+    /// 终端可能产生需要回写给对端的应答（Windows ConPTY 的 `ESC[6n` 光标查询，
+    /// 不应答则本地 shell 不启动），在这里立刻写回。
     pub fn pump_rx(&mut self) -> usize {
         let mut n = 0usize;
         if let Some(conn) = self.conn.as_ref() {
@@ -88,6 +91,10 @@ impl Tab {
             while let Ok(chunk) = rx.try_recv() {
                 self.term.write(&chunk);
                 n += chunk.len();
+            }
+            let replies = self.term.take_pty_writes();
+            if !replies.is_empty() {
+                conn.tx(&replies);
             }
         }
         n
@@ -172,12 +179,13 @@ impl Tab {
 mod tests {
     use super::*;
     use comtool_conn::ConnStatus;
-    use std::sync::mpsc;
+    use std::sync::{Arc, Mutex, mpsc};
 
     /// 内存连接 mock：rx 侧挂到 Tab，测试端持 tx 直接向队列注入数据，
-    /// 验证 pump_rx 的 wiring（tx → mpsc → term）。
+    /// 验证 pump_rx 的 wiring（tx → mpsc → term）；`sent` 记录回写给对端的字节。
     struct LoopConn {
         rx: mpsc::Receiver<Vec<u8>>,
+        sent: Arc<Mutex<Vec<u8>>>,
     }
 
     impl Conn for LoopConn {
@@ -187,16 +195,26 @@ mod tests {
         fn rx(&self) -> &mpsc::Receiver<Vec<u8>> {
             &self.rx
         }
-        fn tx(&self, _bytes: &[u8]) {}
+        fn tx(&self, bytes: &[u8]) {
+            self.sent.lock().unwrap().extend_from_slice(bytes);
+        }
         fn status(&self) -> ConnStatus {
             ConnStatus::Open
         }
         fn close(&mut self) {}
     }
 
-    fn make_loop() -> (LoopConn, mpsc::Sender<Vec<u8>>) {
+    fn make_loop() -> (LoopConn, mpsc::Sender<Vec<u8>>, Arc<Mutex<Vec<u8>>>) {
         let (tx, rx) = mpsc::channel();
-        (LoopConn { rx }, tx)
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        (
+            LoopConn {
+                rx,
+                sent: Arc::clone(&sent),
+            },
+            tx,
+            sent,
+        )
     }
 
     #[test]
@@ -210,26 +228,53 @@ mod tests {
 
         // 切到 tab1 再切回 tab0：两个 tab 内容都必须保留
         let visible = tabs[0].term.visible_text();
-        assert!(visible.iter().any(|l| l.contains("hello tab0")), "tab0 内容丢失: {visible:?}");
-        assert!(tabs[1]
-            .term
-            .visible_text()
-            .iter()
-            .any(|l| l.contains("world tab1")), "tab1 内容丢失");
+        assert!(
+            visible.iter().any(|l| l.contains("hello tab0")),
+            "tab0 内容丢失: {visible:?}"
+        );
+        assert!(
+            tabs[1]
+                .term
+                .visible_text()
+                .iter()
+                .any(|l| l.contains("world tab1")),
+            "tab1 内容丢失"
+        );
     }
 
     #[test]
     fn pump_rx_drains_into_term() {
         let mut tab = Tab::new(1, "t", 20, 4, 100);
-        let (conn, tx) = make_loop();
+        let (conn, tx, _sent) = make_loop();
         tab.conn = Some(Box::new(conn));
         tx.send(b"ping".to_vec()).unwrap();
         tx.send(b" pong".to_vec()).unwrap();
         assert_eq!(tab.pump_rx(), 9, "一次 drain 全部队列");
-        assert!(tab.term.visible_text().iter().any(|l| l.contains("ping pong")));
+        assert!(
+            tab.term
+                .visible_text()
+                .iter()
+                .any(|l| l.contains("ping pong"))
+        );
         assert_eq!(tab.pump_rx(), 0, "drain 后队列为空");
         tab.sync_status();
         assert_eq!(tab.status, ConnStatus::Open);
+    }
+
+    #[test]
+    fn pump_rx_replies_to_cursor_query() {
+        // Windows ConPTY 启动 shell 前发 ESC[6n 并阻塞；终端必须回 ESC[row;colR。
+        let mut tab = Tab::new(1, "t", 20, 4, 100);
+        let (conn, tx, sent) = make_loop();
+        tab.conn = Some(Box::new(conn));
+        tx.send(b"\x1b[6n".to_vec()).unwrap();
+        tab.pump_rx();
+        let reply = String::from_utf8(sent.lock().unwrap().clone()).unwrap();
+        assert_eq!(reply, "\x1b[1;1R", "光标在首行首列");
+        assert!(
+            tab.term.visible_text().iter().all(|l| l.is_empty()),
+            "DSR 不应写入可见区"
+        );
     }
 
     #[test]
@@ -237,7 +282,10 @@ mod tests {
         let mut tab = Tab::new(1, "t", 20, 4, 100);
         tab.term.write(b"\xe4\xbd\xa0\xe5\xa5\xbdab\r\n"); // 你好ab
         // 列宽：你=0-1，好=2-3，a=4，b=5；选区 行0 列2..=4 → 「好a」
-        tab.sel = Some(Selection { anchor: (2, 0), end: (4, 0) });
+        tab.sel = Some(Selection {
+            anchor: (2, 0),
+            end: (4, 0),
+        });
         let s = tab.selection_text().unwrap();
         assert_eq!(s, "好a", "选区按可见宽度截取: {s:?}");
     }

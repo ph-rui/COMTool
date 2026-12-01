@@ -17,7 +17,7 @@ pub enum Key {
     End,
     PageUp,
     PageDown,
-    F(u8),     // 1..=12
+    F(u8),      // 1..=12
     Ctrl(char), // 'a'..='z'
 }
 

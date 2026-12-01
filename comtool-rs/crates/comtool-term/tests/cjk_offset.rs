@@ -7,7 +7,7 @@
 //! 对照：C# 雅黑「你」实测 dy = −3.4px。Noto 字形几何不同，dy 数值与雅黑无严格等值要求，
 //! 只校验方向（上移）与量级（|dy| ∈ [2.0, 4.5]px）。
 
-use comtool_term::cjk::{ink_center_em, CjkOffset};
+use comtool_term::cjk::{CjkOffset, ink_center_em};
 use comtool_term::fontmap::FontSet;
 
 const FIXTURE: &str = concat!(
@@ -42,13 +42,19 @@ fn ni_dy_formula_and_geometry() {
     // 对照：微软雅黑「你」ink 中心 ≈ 基线（ice≈0），其网格设计将 CJK 字形以基线
     // 为中心——这正是 C# r77 实测 dy=−3.4px（上移）的由来。同一公式下两种字体
     // 修正方向相反，属字体设计差异，非算法差异（见 commit message 标定记录）。
-    assert!((ice - (-0.3775)).abs() < 0.05, "ink center 偏离标定值: {ice}");
+    assert!(
+        (ice - (-0.3775)).abs() < 0.05,
+        "ink center 偏离标定值: {ice}"
+    );
     let mut off = CjkOffset::new();
     let dy = off.dy(key, '你', Some(ice), SIZE_PX, CELL_H, BASELINE_PX);
     println!("calibration 你: ice={ice:.4} dy={dy:.3} (C# YaHei ref: -3.4)");
     // 公式不变量：施加 dy 后 ink 中心应落在行中心（em，y 向下，相对基线）
     let row_center = (CELL_H / 2.0 - BASELINE_PX) / SIZE_PX;
-    assert!((ice + dy / SIZE_PX - row_center).abs() < 1e-6, "dy 未使 ink 中心对齐行中心: {dy}");
+    assert!(
+        (ice + dy / SIZE_PX - row_center).abs() < 1e-6,
+        "dy 未使 ink 中心对齐行中心: {dy}"
+    );
     assert!(dy.abs() < 5.0, "dy 量级异常: {dy}");
 }
 
@@ -87,7 +93,11 @@ fn no_zero_cache_on_probe_failure() {
     // 重试仍不缓存
     let d2 = off.dy(key, '\u{FFFE}', ice, SIZE_PX, CELL_H, BASELINE_PX);
     assert_eq!(d2, 0.0);
-    assert_eq!(off.len(), 0, "retried failed probe must still not be cached");
+    assert_eq!(
+        off.len(),
+        0,
+        "retried failed probe must still not be cached"
+    );
     // 成功探针则缓存
     let ice_ok = ink_center_em(face, '你');
     off.dy(key, '你', ice_ok, SIZE_PX, CELL_H, BASELINE_PX);
@@ -97,8 +107,8 @@ fn no_zero_cache_on_probe_failure() {
 #[test]
 fn latin_dy_zero_no_probe() {
     // 窄字符（Latin 'W'）不得走 CJK 居中路径：build_frame 不查探针、dy=0、不缓存
-    use comtool_term::draw::{build_frame, RasterMetrics};
     use comtool_term::Term;
+    use comtool_term::draw::{RasterMetrics, build_frame};
     let Some(fonts) = fixture_fonts() else {
         eprintln!("SKIP: fixture font not found at {FIXTURE}");
         return;
@@ -113,7 +123,10 @@ fn latin_dy_zero_no_probe() {
     };
     let mut off = CjkOffset::new();
     let frame = build_frame(&term, &fonts, &mut off, &m);
-    assert!(off.is_empty(), "Latin glyphs must not populate CJK offset cache");
+    assert!(
+        off.is_empty(),
+        "Latin glyphs must not populate CJK offset cache"
+    );
     for g in &frame.glyphs {
         assert_eq!(g.dy, 0.0, "Latin glyph {} must have dy=0", g.ch);
     }

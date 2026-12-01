@@ -4,8 +4,8 @@
 //! 输出字体几何供 VM GPU 路径对照。有 Native 行 exit 2，否则 0。
 
 use comtool_term::{
-    build_frame, measure_rows, rasterize, replay_raw4, CjkOffset, CjkState, FontSet, RasterMetrics,
-    Term,
+    CjkOffset, CjkState, FontSet, RasterMetrics, Term, build_frame, measure_rows, rasterize,
+    replay_raw4,
 };
 
 /// 仓库自带 CJK 字体（跨机确定性）。

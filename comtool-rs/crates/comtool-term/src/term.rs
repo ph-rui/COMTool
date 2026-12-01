@@ -3,7 +3,9 @@
 //! 不引入 C# 库那种「帧快照池 + 代际 + 行缓存共享」双数据源：
 //! 渲染层每帧直接读当前 grid（见 visible_lines），无快照、无失效问题。
 
-use alacritty_terminal::event::VoidListener;
+use std::sync::{Arc, Mutex};
+
+use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::Colors;
@@ -45,9 +47,29 @@ pub struct CursorState {
     pub visible: bool,
 }
 
+/// 终端需要回报给 PTY 的应答（DSR 光标位置等）。
+///
+/// Windows ConPTY（Server 2019 / 1809-1909）在启动子进程前会发 `ESC[6n`，
+/// 并阻塞等待 `ESC[{row};{col}R`；不应答则 `cmd.exe` 永远不产生输出。
+/// alacritty_terminal 已按 xterm 语义解析 DSR，这里只把 `PtyWrite` 排队，
+/// 由 UI 层回写给连接。
+#[derive(Clone, Default)]
+struct EventQueue {
+    out: Arc<Mutex<Vec<u8>>>,
+}
+
+impl EventListener for EventQueue {
+    fn send_event(&self, event: Event) {
+        if let Event::PtyWrite(text) = event {
+            self.out.lock().unwrap().extend_from_slice(text.as_bytes());
+        }
+    }
+}
+
 pub struct Term {
-    term: AlacTerm<VoidListener>,
+    term: AlacTerm<EventQueue>,
     parser: Processor,
+    events: EventQueue,
     cols: u16,
     rows: u16,
     dirty: bool,
@@ -56,8 +78,8 @@ pub struct Term {
 // ---- 颜色解析（内置 xterm-256color 标准调色板） ----
 
 const ANSI16: [u32; 16] = [
-    0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xc0c0c0,
-    0x808080, 0xff0000, 0x00ff00, 0xffff00, 0x0000ff, 0xff00ff, 0x00ffff, 0xffffff,
+    0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xc0c0c0, 0x808080,
+    0xff0000, 0x00ff00, 0xffff00, 0x0000ff, 0xff00ff, 0x00ffff, 0xffffff,
 ];
 
 fn xterm256(i: u8) -> u32 {
@@ -82,12 +104,12 @@ fn rgb_u32(r: u8, g: u8, b: u8) -> u32 {
 fn default_named(idx: usize) -> u32 {
     match idx {
         0..=15 => ANSI16[idx],
-        256 => 0xcccccc, // Foreground（xterm 默认前景）
-        257 => 0x000000, // Background
-        258 => 0xc0c0c0, // Cursor
+        256 => 0xcccccc,                           // Foreground（xterm 默认前景）
+        257 => 0x000000,                           // Background
+        258 => 0xc0c0c0,                           // Cursor
         259..=266 => ANSI16[idx - 259] & 0x7f7f7f, // dim 变体近似
-        267 => 0xffffff, // bright foreground
-        _ => 0x000000,   // 268 dim background 等
+        267 => 0xffffff,                           // bright foreground
+        _ => 0x000000,                             // 268 dim background 等
     }
 }
 
@@ -117,11 +139,13 @@ impl Term {
             cols: cols as usize,
             rows: rows as usize,
         };
-        let term = AlacTerm::new(config, &size, VoidListener);
+        let events = EventQueue::default();
+        let term = AlacTerm::new(config, &size, events.clone());
         let parser = Processor::new();
         Self {
             term,
             parser,
+            events,
             cols,
             rows,
             dirty: false,
@@ -132,6 +156,11 @@ impl Term {
     pub fn write(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.term, bytes);
         self.dirty = true;
+    }
+
+    /// 取走待回写给 PTY 的应答字节（DSR 等）；无应答返回空。
+    pub fn take_pty_writes(&self) -> Vec<u8> {
+        std::mem::take(&mut *self.events.out.lock().unwrap())
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
@@ -204,11 +233,7 @@ impl Term {
         self.visible_lines()
             .iter()
             .map(|row| {
-                let mut s: String = row
-                    .iter()
-                    .filter(|c| c.width > 0)
-                    .map(|c| c.ch)
-                    .collect();
+                let mut s: String = row.iter().filter(|c| c.width > 0).map(|c| c.ch).collect();
                 while s.ends_with(' ') {
                     s.pop();
                 }

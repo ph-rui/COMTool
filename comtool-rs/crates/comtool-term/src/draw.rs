@@ -49,7 +49,12 @@ pub struct RasterMetrics {
 }
 
 fn color_rgba(c: u32) -> [u8; 4] {
-    [((c >> 16) & 0xff) as u8, ((c >> 8) & 0xff) as u8, (c & 0xff) as u8, 255]
+    [
+        ((c >> 16) & 0xff) as u8,
+        ((c >> 8) & 0xff) as u8,
+        (c & 0xff) as u8,
+        255,
+    ]
 }
 
 /// 遍历可见区生成绘制指令。
@@ -57,7 +62,12 @@ fn color_rgba(c: u32) -> [u8; 4] {
 /// - 宽字符（width==2）占两格，占位格（width==0）跳过不产生字形；
 /// - 宽字符 dy 取自 CjkOffset（探针失败为 0，不缓存）；
 /// - 背景：同一行同色连续格合并为一个 fill 矩形。
-pub fn build_frame(term: &Term, fonts: &FontSet, off: &mut CjkOffset, m: &RasterMetrics) -> FrameDraw {
+pub fn build_frame(
+    term: &Term,
+    fonts: &FontSet,
+    off: &mut CjkOffset,
+    m: &RasterMetrics,
+) -> FrameDraw {
     let lines = term.visible_lines();
     let default_bg = term.default_bg();
     let mut glyphs = Vec::new();
@@ -107,7 +117,11 @@ pub fn build_frame(term: &Term, fonts: &FontSet, off: &mut CjkOffset, m: &Raster
     }
 
     let cur = term.cursor();
-    let cursor = if cur.visible { Some((cur.col, cur.row)) } else { None };
+    let cursor = if cur.visible {
+        Some((cur.col, cur.row))
+    } else {
+        None
+    };
     FrameDraw {
         cols: term.size().0,
         rows: term.size().1,
@@ -183,8 +197,14 @@ pub fn rasterize(frame: &FrameDraw, fonts: &FontSet, m: &RasterMetrics) -> image
         // 光标：1px 描边矩形（0xc0c0c0），避免块状光标污染像素自检的 ink 测量
         let x0 = (cx as f32 * m.char_w).round().clamp(0.0, w as f32 - 1.0) as i64;
         let y0 = (cy as f32 * m.char_h).round().clamp(0.0, h as f32 - 1.0) as i64;
-        let x1 = (((cx as u32 + 1) as f32) * m.char_w).round().clamp(0.0, w as f32) as i64 - 1;
-        let y1 = (((cy as u32 + 1) as f32) * m.char_h).round().clamp(0.0, h as f32) as i64 - 1;
+        let x1 = (((cx as u32 + 1) as f32) * m.char_w)
+            .round()
+            .clamp(0.0, w as f32) as i64
+            - 1;
+        let y1 = (((cy as u32 + 1) as f32) * m.char_h)
+            .round()
+            .clamp(0.0, h as f32) as i64
+            - 1;
         let c = image::Rgba([192, 192, 192, 255]);
         for py in [y0, y1] {
             for px in x0..=x1 {

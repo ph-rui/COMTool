@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use comtool_conn::open_serial;
 use comtool_core::SerialParams;
-use comtool_term::{build_frame, ink_center_em, rasterize, CjkOffset, FontSet, RasterMetrics};
+use comtool_term::{CjkOffset, FontSet, RasterMetrics, build_frame, ink_center_em, rasterize};
 
 use crate::tabs::Tab;
 
@@ -79,7 +79,10 @@ pub fn run() -> i32 {
         prim.name,
         fonts.metrics(prim).char_width_px,
         fonts.len(),
-        m.char_w, m.char_h, m.baseline_px, m.size_px
+        m.char_w,
+        m.char_h,
+        m.baseline_px,
+        m.size_px
     );
     // 标定输出（与 T4 同几何，供 T10 VM 对照）
     let k = fonts.font_for('你');
@@ -154,13 +157,21 @@ pub fn run() -> i32 {
 
     // CJK 居中生效检查
     let frame = build_frame(&tab0.term, &fonts, &mut tab0.off, &m);
-    let cjk: Vec<_> = frame.glyphs.iter().filter(|g| g.ch == '你' || g.ch == '好').collect();
+    let cjk: Vec<_> = frame
+        .glyphs
+        .iter()
+        .filter(|g| g.ch == '你' || g.ch == '好')
+        .collect();
     if cjk.is_empty() {
         return fail("帧内无 CJK 字形");
     }
     let nonzero = cjk.iter().filter(|g| g.dy != 0.0).count();
-    println!("SMOKE: CJK 字形 {} 个，居中偏移非零 {} 个（dy: {:?}）",
-        cjk.len(), nonzero, cjk.iter().map(|g| g.dy).collect::<Vec<_>>());
+    println!(
+        "SMOKE: CJK 字形 {} 个，居中偏移非零 {} 个（dy: {:?}）",
+        cjk.len(),
+        nonzero,
+        cjk.iter().map(|g| g.dy).collect::<Vec<_>>()
+    );
     if nonzero == 0 {
         return fail("CJK 居中未生效（dy 全零）");
     }
@@ -180,13 +191,16 @@ pub fn run() -> i32 {
     if let Err(e) = raster.save(&png_path) {
         return fail(&format!("写 smoke.png: {e}"));
     }
-    println!("SMOKE: {}（{}x{}px，ink {}px）✓", png_path.display(), raster.width(), raster.height(), ink);
+    println!(
+        "SMOKE: {}（{}x{}px，ink {}px）✓",
+        png_path.display(),
+        raster.width(),
+        raster.height(),
+        ink
+    );
 
     // tab 状态保留：开第 2 个 tab，切回第 1 个，断言内容保留
-    let mut tabs = vec![
-        tab0,
-        Tab::new(2, "smoke-tab2", 119, 37, 10000),
-    ];
+    let mut tabs = vec![tab0, Tab::new(2, "smoke-tab2", 119, 37, 10000)];
     tabs[1].term.write(b"tab2 \xe5\x86\x85\xe5\xae\xb9 123\r\n");
     let _ = &mut tabs[1]; // 切到 tab2
     let visible = tabs[0].term.visible_text().join("\n"); // 切回 tab0

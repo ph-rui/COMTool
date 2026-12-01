@@ -16,7 +16,7 @@ pub mod tftp;
 
 pub use ftp::{FtpConfig, FtpServer};
 pub use http::{HttpConfig, HttpFileServer};
-pub use pathguard::{has_parent_segment, join_under_root, JoinMode};
+pub use pathguard::{JoinMode, has_parent_segment, join_under_root};
 pub use tftp::{TftpConfig, TftpServer};
 
 /// 引擎写给 UI 的待处理日志。多线程 push，UI 每帧 drain。

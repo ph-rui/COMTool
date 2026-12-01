@@ -24,8 +24,7 @@ pub fn decrypt_password(b64: &str) -> Result<String, CredError> {
     let blob = base64::engine::general_purpose::STANDARD
         .decode(b64)
         .map_err(CredError::Base64)?;
-    protect_op(&blob, true)
-        .map(|v| String::from_utf8_lossy(&v).into_owned())
+    protect_op(&blob, true).map(|v| String::from_utf8_lossy(&v).into_owned())
 }
 
 pub fn encrypt_password(plain: &str) -> Result<String, CredError> {
@@ -40,12 +39,15 @@ pub fn encrypt_password(plain: &str) -> Result<String, CredError> {
 fn protect_op(data: &[u8], unprotect: bool) -> Result<Vec<u8>, CredError> {
     use std::os::raw::{c_char, c_ulong, c_void};
 
+    /// Windows `DATA_BLOB`（x64 上 16 字节：4 字节长度 + 4 字节填充 + 8 字节指针）。
+    ///
+    /// 旧实现把输出参数声明为 `*mut *mut Blob`（8 字节），而 `CryptProtectData`
+    /// / `CryptUnprotectData` 会向 `data_out` 写入 16 字节，越界覆盖调用栈，
+    /// 导致 Windows 上解密失败（密码为空）甚至进程崩溃。
     #[repr(C)]
-    struct Cryptoidata {
+    struct DataBlob {
         cb_data: c_ulong,
         pb_data: *mut c_void,
-        pv_reserved: *mut c_void,
-        pfdw_reserved: *mut c_void,
     }
 
     const CRYPTPROTECT_UI_FORBIDDEN: c_ulong = 0x1;
@@ -55,39 +57,40 @@ fn protect_op(data: &[u8], unprotect: bool) -> Result<Vec<u8>, CredError> {
     #[link(name = "crypt32")]
     unsafe extern "system" {
         fn CryptProtectData(
-            data_in: *const Cryptoidata,
+            data_in: *const DataBlob,
             data_descr: *mut c_char,
-            entropy: *mut Cryptoidata,
+            entropy: *const DataBlob,
             reserved: *mut c_void,
             prompt: *mut c_void,
             flags: c_ulong,
-            data_out: *mut *mut Cryptoidata,
+            data_out: *mut DataBlob,
         ) -> i32;
         fn CryptUnprotectData(
-            data_in: *const Cryptoidata,
+            data_in: *const DataBlob,
             data_descr: *mut *mut c_char,
-            entropy: *mut Cryptoidata,
+            entropy: *const DataBlob,
             reserved: *mut c_void,
             prompt: *mut c_void,
             flags: c_ulong,
-            data_out: *mut *mut Cryptoidata,
+            data_out: *mut DataBlob,
         ) -> i32;
         fn LocalFree(mem: *mut c_void) -> *mut c_void;
     }
 
-    let src = Cryptoidata {
+    let src = DataBlob {
         cb_data: data.len() as c_ulong,
         pb_data: data.as_ptr() as *mut c_void,
-        pv_reserved: std::ptr::null_mut(),
-        pfdw_reserved: std::ptr::null_mut(),
     };
-    let mut out: *mut Cryptoidata = std::ptr::null_mut();
+    let mut out = DataBlob {
+        cb_data: 0,
+        pb_data: std::ptr::null_mut(),
+    };
     let ok = if unprotect {
         unsafe {
             CryptUnprotectData(
                 &src,
                 std::ptr::null_mut(),
-                std::ptr::null_mut(),
+                std::ptr::null(),
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 CRYPTPROTECT_UI_FORBIDDEN,
@@ -99,7 +102,7 @@ fn protect_op(data: &[u8], unprotect: bool) -> Result<Vec<u8>, CredError> {
             CryptProtectData(
                 &src,
                 std::ptr::null_mut(),
-                std::ptr::null_mut(),
+                std::ptr::null(),
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 CRYPTPROTECT_UI_FORBIDDEN,
@@ -107,23 +110,16 @@ fn protect_op(data: &[u8], unprotect: bool) -> Result<Vec<u8>, CredError> {
             )
         }
     };
-    if ok == 0 || out.is_null() {
+    if ok == 0 || out.pb_data.is_null() || out.cb_data == 0 {
         return Err(CredError::Dpapi);
     }
-    let mut out_ptr = out;
-    loop {
-        unsafe {
-            let b = &*out_ptr;
-            if b.pb_data.is_null() || b.cb_data == 0 {
-                break;
-            }
-            let bytes = std::slice::from_raw_parts(b.pb_data as *const u8, b.cb_data as usize)
-                .to_vec();
-            LocalFree(b.pb_data);
-            return Ok(bytes);
-        }
-    }
-    Err(CredError::Dpapi)
+    let bytes = unsafe {
+        let bytes =
+            std::slice::from_raw_parts(out.pb_data as *const u8, out.cb_data as usize).to_vec();
+        LocalFree(out.pb_data);
+        bytes
+    };
+    Ok(bytes)
 }
 
 #[cfg(not(windows))]

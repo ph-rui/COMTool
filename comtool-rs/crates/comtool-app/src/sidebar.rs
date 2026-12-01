@@ -5,9 +5,7 @@
 //! M2-WP1：模型构建器 `build_sections` 为纯函数（headless 可测）；
 //! 右键菜单 / 状态点 / 移除确认由 T4 在本文件增强。
 
-use comtool_core::{
-    session, AppConfig, SerialSession, SshSession, TcpSession, TelnetSession,
-};
+use comtool_core::{AppConfig, SerialSession, SshSession, TcpSession, TelnetSession, session};
 
 use crate::app::{ComtoolApp, RemoveConfirm};
 
@@ -384,10 +382,16 @@ mod tests {
         assert_eq!(secs[0].rows.len(), 2);
         // 自然序：COM2 在 COM10 前
         assert_eq!(secs[0].rows[0].id, "com2");
-        assert_eq!(secs[0].rows[0].title, "COM2 (my-board)", "name≠port → detail");
+        assert_eq!(
+            secs[0].rows[0].title, "COM2 (my-board)",
+            "name≠port → detail"
+        );
         assert_eq!(secs[0].rows[0].sub.as_deref(), Some("115200 8N1"));
         assert_eq!(secs[0].rows[1].id, "com10");
-        assert_eq!(secs[0].rows[1].title, "COM10", "name 空且无实时描述 → 裸 port");
+        assert_eq!(
+            secs[0].rows[1].title, "COM10",
+            "name 空且无实时描述 → 裸 port"
+        );
     }
 
     #[test]
@@ -406,7 +410,10 @@ mod tests {
         let secs = build_sections(&cfg, &[], &[]);
         assert_eq!(secs.len(), 1, "只有 SSH 组");
         assert_eq!(secs[0].title, "SSH");
-        assert_eq!(secs[0].rows[0].title, "a (u@10.0.0.2:22)", "按 alias 小写序");
+        assert_eq!(
+            secs[0].rows[0].title, "a (u@10.0.0.2:22)",
+            "按 alias 小写序"
+        );
         assert_eq!(secs[0].rows[0].sub, None, "SSH 无副标题");
         assert_eq!(secs[0].rows[1].title, "b (u@10.0.0.1:22)");
         assert_eq!(secs[0].rows[0].id, "u@10.0.0.2:22");
@@ -425,7 +432,11 @@ mod tests {
             ("root@10.0.0.1:22".to_string(), ConnState::Open),
         ];
         let secs = build_sections(&cfg, &[], &states);
-        assert_eq!(secs[0].rows[0].state, ConnState::Open, "Open 优先于 Connecting");
+        assert_eq!(
+            secs[0].rows[0].state,
+            ConnState::Open,
+            "Open 优先于 Connecting"
+        );
     }
 
     #[test]

@@ -5,11 +5,11 @@
 
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
 use comtool_core::AppError;
-use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::conn::{Conn, ConnStatus};
 
@@ -134,7 +134,11 @@ pub fn open_local(columns: u16, rows: u16) -> Result<LocalConn, AppError> {
     #[cfg(not(windows))]
     {
         let shell = std::env::var("SHELL").unwrap_or_default();
-        let shell = if shell.trim().is_empty() { "bash" } else { &shell };
+        let shell = if shell.trim().is_empty() {
+            "bash"
+        } else {
+            &shell
+        };
         open_local_command(shell, &[], columns, rows)
     }
 }

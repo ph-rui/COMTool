@@ -89,9 +89,11 @@ fn clean_rules() {
         !clean_tcp_session(&srv).unwrap().auto_reconnect,
         "server 强制清标志"
     );
-    assert!(!clean_tcp_session(&tcp("udp", "client", "h:53", 2345))
-        .unwrap()
-        .auto_reconnect);
+    assert!(
+        !clean_tcp_session(&tcp("udp", "client", "h:53", 2345))
+            .unwrap()
+            .auto_reconnect
+    );
     assert!((normalize_reconnect_interval(0.05) - 0.1).abs() < 1e-9);
     assert_eq!(normalize_reconnect_interval(99999.0), 3600.0);
     assert_eq!(normalize_reconnect_interval(f64::NAN), 1.0);

@@ -111,10 +111,7 @@ mod tests {
         assert!(a.observe(b"Password: ").is_empty(), "用户提示前不发密码");
         // C# 的提示符必须在行首：先前残留的 "Password: " 需换行后才可匹配。
         assert_eq!(a.observe(b"\r\nlogin: "), vec!["root\r".to_string()]);
-        assert_eq!(
-            a.observe(b"Password for admin: "),
-            vec!["pw\r".to_string()]
-        );
+        assert_eq!(a.observe(b"Password for admin: "), vec!["pw\r".to_string()]);
         assert!(a.observe(b"Password: ").is_empty());
     }
 
@@ -131,10 +128,16 @@ mod tests {
 
     #[test]
     fn empty_password_and_empty_user_never_send() {
-        assert!(TelnetAutoLogin::new("root", "")
-            .observe(b"Password: ")
-            .is_empty());
-        assert!(TelnetAutoLogin::new("", "pw").observe(b"login: ").is_empty());
+        assert!(
+            TelnetAutoLogin::new("root", "")
+                .observe(b"Password: ")
+                .is_empty()
+        );
+        assert!(
+            TelnetAutoLogin::new("", "pw")
+                .observe(b"login: ")
+                .is_empty()
+        );
     }
 
     #[test]

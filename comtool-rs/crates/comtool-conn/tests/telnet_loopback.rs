@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::time::{Duration, Instant};
 
-use comtool_conn::{open_telnet, Conn, ConnStatus, TelnetOpenOptions};
+use comtool_conn::{Conn, ConnStatus, TelnetOpenOptions, open_telnet};
 
 #[test]
 fn handshake_then_autologin_then_output() {
@@ -16,7 +16,9 @@ fn handshake_then_autologin_then_output() {
         s.read_exact(&mut handshake).unwrap();
         assert_eq!(
             handshake,
-            [0xFF, 0xFB, 0x18, 0xFF, 0xFB, 0x1F, 0xFF, 0xFB, 0x03, 0xFF, 0xFD, 0x03]
+            [
+                0xFF, 0xFB, 0x18, 0xFF, 0xFB, 0x1F, 0xFF, 0xFB, 0x03, 0xFF, 0xFD, 0x03
+            ]
         );
         s.write_all(b"login: ").unwrap();
         let mut user = [0u8; 6];
