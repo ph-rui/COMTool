@@ -8,6 +8,8 @@ pub mod codec;
 pub mod crc;
 pub mod detector;
 pub mod filename;
+pub mod io;
+pub mod reader;
 
 pub use codec::{
     FRAME_ZABORT, FRAME_ZACK, FRAME_ZCAN, FRAME_ZDATA, FRAME_ZEOF, FRAME_ZFILE, FRAME_ZFIN,
@@ -21,3 +23,8 @@ pub use codec::{
 pub use crc::{crc16, crc32, pack_crc16, pack_crc32, unpack_crc16, unpack_crc32};
 pub use detector::{Detection, DetectionResult, Detector, Direction};
 pub use filename::{FileMeta, decode_name, parse_metadata, sanitize_basename, unique_path};
+pub use io::Io;
+pub use reader::Reader;
+
+#[cfg(test)]
+pub(crate) mod testutil;
