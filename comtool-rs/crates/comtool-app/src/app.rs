@@ -198,11 +198,13 @@ pub struct ComtoolApp {
     pub(crate) ftp_username_prefilled: bool,
     /// 侧栏轨道页：会话 / 工具（M2-WP2）。
     pub sidebar_tab: SidebarTab,
+    /// TCP 服务端客户端条的选择错误（端点已断开时显示，下一次成功操作清除）。
+    pub tcp_client_error: Option<String>,
 }
 
 impl ComtoolApp {
     pub fn new(cfg: AppConfig, fonts: FontSet, cfg_path: std::path::PathBuf) -> Self {
-        let mut app = ComtoolApp {
+        ComtoolApp {
             cfg,
             fonts,
             tabs: Vec::new(),
@@ -221,8 +223,8 @@ impl ComtoolApp {
             servers_demo_start: Vec::new(),
             ftp_username_prefilled: false,
             sidebar_tab: SidebarTab::default(),
-        };
-        app
+            tcp_client_error: None,
+        }
     }
 
     /// 新建未连接 tab（本地回显模式）。
@@ -561,7 +563,7 @@ impl ComtoolApp {
         let id = self.next_id;
         self.next_id += 1;
         let idx = self.tabs.len();
-        let mut tab = Tab::new(id, "terminal", DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK);
+        let tab = Tab::new(id, "terminal", DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK);
         self.tabs.push(tab);
         match open_local(DEFAULT_COLS, DEFAULT_ROWS) {
             Ok(conn) => {
@@ -1047,6 +1049,7 @@ impl ComtoolApp {
         let has_tab = !self.tabs.is_empty();
         if has_tab {
             egui::CentralPanel::default().show(ui, |ui| {
+                draw_tcp_client_bar(self, ui);
                 if let Some(tab) = self.tabs.get_mut(self.active) {
                     let input_enabled = !self.dialog_open;
                     crate::term_view::draw_term(&ctx, ui, tab, &self.fonts, input_enabled);
@@ -1395,6 +1398,67 @@ impl ComtoolApp {
                 self.remove_confirm = None;
             }
         }
+    }
+}
+
+/// TCP 服务端 tab 顶部的客户端条（C# 放在会话设置对话框，Rust 移到 tab 内，
+/// 登记偏离；能力一致：列表 / 选择 / 断开）。
+fn draw_tcp_client_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+    let (clients, selected) = {
+        let Some(conn) = app.tabs.get(app.active).and_then(|t| t.conn.as_ref()) else {
+            return;
+        };
+        if !conn.is_server() {
+            return;
+        }
+        (conn.clients(), conn.selected_client())
+    };
+
+    ui.horizontal(|ui| {
+        ui.label("Clients");
+        let current = selected
+            .clone()
+            .unwrap_or_else(|| "All clients".to_string());
+        let mut choice: Option<Option<String>> = None;
+        egui::ComboBox::from_id_salt("tcp_clients")
+            .selected_text(current)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(selected.is_none(), "All clients")
+                    .clicked()
+                {
+                    choice = Some(None);
+                }
+                for ep in &clients {
+                    if ui
+                        .selectable_label(selected.as_deref() == Some(ep.as_str()), ep)
+                        .clicked()
+                    {
+                        choice = Some(Some(ep.clone()));
+                    }
+                }
+            });
+        let mut disconnect = false;
+        if ui.button("Disconnect").clicked() {
+            disconnect = true;
+        }
+        if let Some(c) = choice {
+            let result = app
+                .tabs
+                .get(app.active)
+                .and_then(|t| t.conn.as_ref())
+                .map(|conn| conn.select_client(c.as_deref()));
+            app.tcp_client_error = result.and_then(|r| r.err());
+        }
+        if disconnect {
+            if let Some(conn) = app.tabs.get(app.active).and_then(|t| t.conn.as_ref()) {
+                conn.disconnect_client(selected.as_deref());
+            }
+            app.tcp_client_error = None;
+        }
+    });
+    if let Some(err) = &app.tcp_client_error {
+        ui.label(egui::RichText::new(err).color(egui::Color32::from_rgb(200, 30, 30)));
     }
 }
 

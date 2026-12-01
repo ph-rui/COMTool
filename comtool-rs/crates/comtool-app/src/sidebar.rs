@@ -1,11 +1,13 @@
-//! 左侧会话栏：单一「User sessions」列表，按类型分组（串口 / SSH）。
+//! 左侧会话栏：单一「User sessions」列表，按类型分组（串口 / SSH / Telnet / TCP）。
 //!
 //! 渲染只读（点击结果收集到局部变量，面板外再执行连接动作，
 //! 避免 egui 闭包内对 self 的可变/不可变借用冲突）。
 //! M2-WP1：模型构建器 `build_sections` 为纯函数（headless 可测）；
 //! 右键菜单 / 状态点 / 移除确认由 T4 在本文件增强。
 
-use comtool_core::{session, AppConfig, SerialSession, SshSession};
+use comtool_core::{
+    session, AppConfig, SerialSession, SshSession, TcpSession, TelnetSession,
+};
 
 use crate::app::{ComtoolApp, RemoveConfirm};
 
@@ -124,6 +126,59 @@ pub fn build_sections(
             .collect();
         out.push(SidebarSection {
             title: "SSH".into(),
+            rows,
+        });
+    }
+
+    // ── Telnet 组 ──
+    let mut telnets: Vec<&TelnetSession> = cfg.telnet_sessions.iter().collect();
+    telnets.sort_by(|a, b| {
+        session::natural_cmp(
+            &session::telnet_display_name(a),
+            &session::telnet_display_name(b),
+        )
+        .then_with(|| a.key.cmp(&b.key))
+    });
+    if !telnets.is_empty() {
+        let rows = telnets
+            .iter()
+            .map(|s| SidebarRow {
+                kind: SessionKind::Telnet,
+                id: s.key.clone(),
+                title: session::telnet_row_title(s),
+                sub: None,
+                state: state_of(tab_states, &s.key),
+            })
+            .collect();
+        out.push(SidebarSection {
+            title: "Telnet".into(),
+            rows,
+        });
+    }
+
+    // ── TCP 组（UDP 会话保留在配置中但不显示）──
+    let mut tcps: Vec<&TcpSession> = cfg
+        .tcp_sessions
+        .iter()
+        .filter(|s| !session::is_udp_session(s))
+        .collect();
+    tcps.sort_by(|a, b| {
+        session::natural_cmp(&session::tcp_display_name(a), &session::tcp_display_name(b))
+            .then_with(|| a.key.cmp(&b.key))
+    });
+    if !tcps.is_empty() {
+        let rows = tcps
+            .iter()
+            .map(|s| SidebarRow {
+                kind: SessionKind::Tcp,
+                id: s.key.clone(),
+                title: session::tcp_row_title(s),
+                sub: None,
+                state: state_of(tab_states, &s.key),
+            })
+            .collect();
+        out.push(SidebarSection {
+            title: "TCP".into(),
             rows,
         });
     }
@@ -386,5 +441,77 @@ mod tests {
         assert_eq!(secs[1].rows[0].id, "root@10.0.0.1:22", "SSH id = key");
         assert_eq!(secs[0].rows[0].kind, SessionKind::Serial);
         assert_eq!(secs[1].rows[0].kind, SessionKind::Ssh);
+    }
+
+    #[test]
+    fn telnet_and_tcp_groups_and_order() {
+        let mut cfg = AppConfig::default();
+        cfg.serial_sessions = vec![ssp("COM2", 9600, "")];
+        cfg.ssh_sessions = vec![ssh("10.0.0.1", "root", "")];
+        cfg.telnet_sessions = vec![
+            TelnetSession {
+                host: "b".into(),
+                port: 23,
+                user: "u".into(),
+                alias: "zeta".into(),
+                ..Default::default()
+            },
+            TelnetSession {
+                host: "a".into(),
+                port: 23,
+                user: "u".into(),
+                alias: "alpha".into(),
+                ..Default::default()
+            },
+        ];
+        cfg.tcp_sessions = vec![
+            TcpSession {
+                protocol: "tcp".into(),
+                mode: "server".into(),
+                port: 2345,
+                ..Default::default()
+            },
+            TcpSession {
+                protocol: "tcp".into(),
+                mode: "client".into(),
+                target: "127.0.0.1:2345".into(),
+                port: 2345,
+                ..Default::default()
+            },
+            TcpSession {
+                protocol: "udp".into(),
+                mode: "client".into(),
+                target: "a:53".into(),
+                port: 2345,
+                ..Default::default()
+            },
+        ];
+        let secs = build_sections(&cfg, &[], &[]);
+        let titles: Vec<&str> = secs.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["串口", "SSH", "Telnet", "TCP"]);
+        assert_eq!(secs[2].rows[0].title, "alpha (u@a:23)");
+        assert_eq!(secs[2].rows[1].title, "zeta (u@b:23)");
+        assert_eq!(secs[3].rows.len(), 2, "UDP 不显示");
+        assert_eq!(secs[3].rows[0].title, "127.0.0.1:2345 (TCP client)");
+        assert_eq!(
+            secs[3].rows[1].title,
+            "TCP server :2345 (Listening on 0.0.0.0:2345)"
+        );
+        assert_eq!(secs[3].rows[0].kind, SessionKind::Tcp);
+    }
+
+    #[test]
+    fn telnet_state_dot_follows_tabs() {
+        let mut cfg = AppConfig::default();
+        cfg.telnet_sessions = vec![TelnetSession {
+            host: "h".into(),
+            port: 23,
+            user: "u".into(),
+            key: "telnet:u@h:23".into(),
+            ..Default::default()
+        }];
+        let states = vec![("telnet:u@h:23".to_string(), ConnState::Connecting)];
+        let secs = build_sections(&cfg, &[], &states);
+        assert_eq!(secs[0].rows[0].state, ConnState::Connecting);
     }
 }
