@@ -458,19 +458,20 @@ mod tests {
         assert!(cfg.serial_sessions.is_empty());
         assert!(cfg.ssh_sessions.is_empty());
 
-        // 圆转：未知顶层字段（模拟 C# 版 telnetSessions）+ 新增会话，save → load 全保留
+        // 圆转：未知顶层字段（模拟 C# 版旧键）+ 新增会话，save → load 全保留
+        // 注：telnetSessions/tcpSessions 自 M2-WP3 起已显式建模，这里改用任意旧键。
         let dir = std::env::temp_dir().join(format!("comtool-session-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
-        cfg.extra.insert("telnetSessions".into(), serde_json::json!([{"host": "1.2.3.4"}]));
+        cfg.extra.insert("legacySessions".into(), serde_json::json!([{"host": "1.2.3.4"}]));
         cfg.extra.insert("legacyFlag".into(), serde_json::json!(42));
         upsert_serial_session(&mut cfg, &sp("COM2", 9600, 8, "None", "1", "None")).unwrap();
         upsert_ssh_session(&mut cfg, "10.0.0.9", 22, "zhangrui", "", "", "enc").unwrap();
         cfg.save(&path).unwrap();
         let loaded = AppConfig::load(&path).unwrap();
         assert_eq!(loaded.extra.get("legacyFlag"), Some(&serde_json::json!(42)));
-        assert!(loaded.extra.get("telnetSessions").is_some());
+        assert!(loaded.extra.get("legacySessions").is_some());
         assert_eq!(loaded.serial_sessions.len(), 1);
         assert_eq!(loaded.ssh_sessions.len(), 1);
         assert_eq!(loaded.ssh_sessions[0].passwd_enc, "enc");

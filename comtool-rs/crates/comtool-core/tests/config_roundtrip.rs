@@ -42,11 +42,15 @@ fn unknown_top_level_fields_preserved() {
     let cfg = AppConfig::load(&fixture_path()).unwrap();
     for key in [
         "skipVersion", "pluginsInfo", "activeItem", "currItem", "serialSessionsMigrated",
-        "sshSessionsMigrated", "telnetSessions", "tcpSessions", "sessionSidebar",
+        "sshSessionsMigrated", "sessionSidebar",
         "macros", "networkScan", "portScan", "remoteMonitor", "window", "terminal", "items",
         "recentSessions",
     ] {
         assert!(cfg.extra.contains_key(key), "missing unknown field: {key}");
+    }
+    // M2-WP3 T1：这两个键已显式建模，不再留在 extra。
+    for key in ["telnetSessions", "tcpSessions"] {
+        assert!(!cfg.extra.contains_key(key), "已显式建模: {key}");
     }
 }
 

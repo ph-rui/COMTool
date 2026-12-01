@@ -69,6 +69,24 @@ fn def_true() -> bool {
 fn def_runtime_seconds() -> u32 {
     3600
 }
+fn def_telnet_transport() -> String {
+    "telnet".into()
+}
+fn def_telnet_port() -> i32 {
+    23
+}
+fn def_tcp_protocol() -> String {
+    "tcp".into()
+}
+fn def_tcp_mode() -> String {
+    "client".into()
+}
+fn def_tcp_port() -> i32 {
+    2345
+}
+fn def_reconnect_interval() -> f64 {
+    1.0
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SerialParams {
@@ -146,6 +164,87 @@ pub struct SshSession {
     pub updated: i64,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
+}
+
+/// Telnet 会话（C# `TelnetSession`）：`port` 用 `i32` 保留 C# `int` 的
+/// 0/负值语义，归一（0/负/>65535 → 23）在 `session::clean_telnet_session`。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TelnetSession {
+    #[serde(default = "def_telnet_transport")]
+    pub transport: String,
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default = "def_telnet_port")]
+    pub port: i32,
+    #[serde(default)]
+    pub user: String,
+    #[serde(default)]
+    pub alias: String,
+    /// DPAPI 加密后的密码（base64）；空 = 无密码。
+    #[serde(rename = "passwd_enc", default)]
+    pub passwd_enc: String,
+    #[serde(default)]
+    pub updated: i64,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+impl Default for TelnetSession {
+    fn default() -> Self {
+        Self {
+            transport: def_telnet_transport(),
+            key: String::new(),
+            host: String::new(),
+            port: def_telnet_port(),
+            user: String::new(),
+            alias: String::new(),
+            passwd_enc: String::new(),
+            updated: 0,
+            extra: HashMap::new(),
+        }
+    }
+}
+
+/// TCP/UDP 会话（C# `TcpSession`）。`protocol` 保留 UDP 行以便与 C# 双向兼容
+/// （本轮不实现 UDP 连接，见 WP3 计划已知偏离）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TcpSession {
+    #[serde(default = "def_tcp_protocol")]
+    pub protocol: String,
+    #[serde(default)]
+    pub key: String,
+    #[serde(default = "def_tcp_mode")]
+    pub mode: String,
+    #[serde(default)]
+    pub target: String,
+    #[serde(default = "def_tcp_port")]
+    pub port: i32,
+    #[serde(default)]
+    pub auto_reconnect: bool,
+    #[serde(rename = "auto_reconnect_interval", default = "def_reconnect_interval")]
+    pub auto_reconnect_interval: f64,
+    #[serde(default)]
+    pub updated: i64,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+impl Default for TcpSession {
+    fn default() -> Self {
+        Self {
+            protocol: def_tcp_protocol(),
+            key: String::new(),
+            mode: def_tcp_mode(),
+            target: String::new(),
+            port: def_tcp_port(),
+            auto_reconnect: false,
+            auto_reconnect_interval: def_reconnect_interval(),
+            updated: 0,
+            extra: HashMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -283,6 +382,10 @@ pub struct AppConfig {
     pub serial_sessions: Vec<SerialSession>,
     #[serde(rename = "sshSessions", default)]
     pub ssh_sessions: Vec<SshSession>,
+    #[serde(rename = "telnetSessions", default)]
+    pub telnet_sessions: Vec<TelnetSession>,
+    #[serde(rename = "tcpSessions", default)]
+    pub tcp_sessions: Vec<TcpSession>,
     #[serde(default)]
     pub servers: ServerSettings,
     /// 其余未知顶层字段原样保留（C# JsonExtensionData 对等语义）。
@@ -300,6 +403,8 @@ impl Default for AppConfig {
             conn_id: def_conn_id(),
             serial_sessions: Vec::new(),
             ssh_sessions: Vec::new(),
+            telnet_sessions: Vec::new(),
+            tcp_sessions: Vec::new(),
             servers: ServerSettings::default(),
             extra: HashMap::new(),
         }
