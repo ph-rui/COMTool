@@ -10,6 +10,7 @@ pub mod detector;
 pub mod filename;
 pub mod io;
 pub mod reader;
+pub mod receiver;
 
 pub use codec::{
     FRAME_ZABORT, FRAME_ZACK, FRAME_ZCAN, FRAME_ZDATA, FRAME_ZEOF, FRAME_ZFILE, FRAME_ZFIN,
@@ -25,6 +26,7 @@ pub use detector::{Detection, DetectionResult, Detector, Direction};
 pub use filename::{FileMeta, decode_name, parse_metadata, sanitize_basename, unique_path};
 pub use io::Io;
 pub use reader::Reader;
+pub use receiver::{ReceivedFile, Receiver, Reporter};
 
 #[cfg(test)]
 pub(crate) mod testutil;
