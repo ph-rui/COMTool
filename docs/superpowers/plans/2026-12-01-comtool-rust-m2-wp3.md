@@ -1607,6 +1607,7 @@ git push origin feature/rust-port
 11. **侧栏图标**：仍用状态圆点，不引入 FontAwesome 字形（与 WP1/WP2 一致）。
 12. **`updated` 单位**：Rust 的 `upsert_*`（含本 WP）写 Unix 毫秒，C# 写 Unix 秒。C# 不按该字段做逻辑判断，不影响往返功能，仅数值不同（M1 起已如此）。
 13. **路线图 Telnet 验收主机**：`172.16.66.48:23` 当前无监听（2026-12-01 实测拒绝连接）；验收改用 VM 上的 mock Telnet 服务验证握手、自动登录与输出，真实主机待其启用 telnetd 后补测。
+14. **新建按钮字形**：侧栏头部与空状态的 `+` 用 ASCII，C# 用 FontAwesome `fa-plus` 图标；全角 `＋` 在 16px 方形按钮内被裁切。
 
 ## 执行顺序与依赖
 
@@ -1616,6 +1617,71 @@ git push origin feature/rust-port
 - T11 依赖 T1–T10。每个 Task 单独提交；T11 推送前跑 `cargo test --workspace` 与 VM 构建。
 - LICENSES 更新随 T7（regex）与 T8（portable-pty）提交，不要留到最后。
 
-## 实施回填
+## 实施回填（2026-12-01）
 
-（执行时在此追加：提交表、各 Task 实测、VM 验证、截图、问题与修复。）
+### 提交
+
+| 提交 | 内容 |
+|---|---|
+| `f9ba902` | Task 1：`telnetSessions` / `tcpSessions` 配置模型，未知字段原样保留 |
+| `5f23eed` | Task 2：Telnet key、显示名、归一、去重与装载归一 |
+| `6664713` | Task 3：TCP 会话 key、`TcpTarget`、模式与端口规则 |
+| `cc92715` | Task 4：TCP 客户端连接（自动重连、状态文案） |
+| `d7f8d2d` | Task 5：TCP 服务端（多客户端广播、选择过滤、逐客户端断开） |
+| `34a2f02` | Task 6：Telnet IAC 协商状态机与出口转义 |
+| `f843391` | Task 6 补充：codec 断言改用 `is_empty` |
+| `48bd4fe` | Task 7：Telnet 连接、提示符自动登录、回环集成测试 |
+| `328d3e5` | Task 8：Local 终端（portable-pty，Windows ConPTY / Unix PTY） |
+| `7f2b183` | Task 9：新建对话框 5 类型与空状态 |
+| `fd15a6d` | Task 10：侧栏分组、`+` 菜单、TCP 服务端客户端条 |
+| `3ef9a72` | 修复：DPAPI `DATA_BLOB` 布局、终端应答 ConPTY 光标查询、Windows 测试门控 |
+| `656ca29` | 修复：TCP 服务端 accept 后改回阻塞；新增 app 级服务端数据面测试 |
+| `36c8a6a` | 修复：本地终端退出轮询子进程；mock Telnet 回显用户名 |
+| `576924e` | 修复：raw4 像素门限（M1.3 遗留断言不可达） |
+
+### Task 1–10 实测
+
+`cargo test --workspace`（开发机 Linux）：31 个测试目标、162 项全部通过。
+
+| crate | 测试项 |
+|---|---|
+| `comtool-app` | 33（lib）+ 4（`config_ui`）+ 3（`servers_ui`） |
+| `comtool-conn` | 18（lib）+ 2（`local_pty`）+ 1（`serial_loopback`）+ 1（`ssh_local`）+ 3（`tcp_client_loopback`）+ 2（`tcp_server_loopback`）+ 2（`telnet_loopback`） |
+| `comtool-core` | 12（lib）+ 8（`config_roundtrip`）+ 3（`network_sessions`）+ 1（`real_config_roundtrip`）+ 4（`server_settings`）+ 5（`tcp_rules`）+ 5（`telnet_rules`） |
+| `comtool-servers` | 32（lib） |
+| `comtool-term` | 4（`cjk_offset`）+ 5（`draw`）+ 2（`dsr`）+ 6（`keys`）+ 4（`raw4_replay`）+ 2（`replay_pixel`） |
+
+### Task 11 实测
+
+- **VM 构建**：`cargo build --release` 全量 2 分 24 秒；仅测试文件改动时增量 4.8 秒。产物 `comtool-app.exe` 23,721,984 字节，部署到 `C:\Users\zhangrui\COMTool-Rust\`。
+- **VM 工作区测试**：31 个测试目标、159 项全部通过（0 失败、无挂起）。Linux 上的 3 个 Unix-only 用例（`local_pty` 2 项、`ssh_local` 1 项）在 Windows 跳过。
+- **mock Telnet**：`HANDSHAKE OK`、`user root`、`pass secret`（12 字节握手逐字节匹配 C# 固定序列）；终端显示 `login: root`、`Password:`、`Welcome to mock telnet`，顶部状态 `已连接 root@127.0.0.1:2323`。
+- **TCP 客户端**：连接 2399 后显示 `TCP-ECHO-OK`。
+- **TCP 服务端**：外部客户端 14:20:29 连入，终端显示 `CLIENT-1`，状态栏 `监听 0.0.0.0:2398 · 1 个客户端`。
+- **Local 终端**：Windows 版本横幅与 `cmd.exe` 提示符 `C:\Users\zhangrui\COMTool-Rust>`。
+- **配置**：临时目录 `D:\Users\zhangrui\wp3cfg` 的 `config.json` 在本轮前后 SHA-256 一致（`d40b85674c69a3f22262c70c903edf00cf7686b52afa17c5011d09880e2dd5b2`），打开四个会话未写盘；真实配置 `%APPDATA%\COMTool-Avalonia\config.json` 前后一致（本轮 `520c04d8…42270`）。真实配置在 12 月 1 日白天多次变化，来源是用户正在运行的 C# 客户端自动保存（`updated` 为秒级），验证脚本只记录、不再把它当失败条件。
+- **路线图验收线**：`172.16.66.48:23` 从开发机实测拒绝连接（22 端口开放），VM 上同样不可用；Telnet 验收按上条 mock 服务执行，真实主机待其启用 telnetd 后补测。
+
+### 截图（`/tmp/opencode/vm-rust-artifacts/`，全屏 1920×1080）
+
+- `win-wp3-telnet.png`：Telnet 自动登录后的三段输出与状态栏。
+- `win-wp3-tcp-client.png`：回声服务端 banner。
+- `win-wp3-tcp-server.png`：客户端数据 `CLIENT-1` 与客户端计数。
+- `win-wp3-local.png`：`cmd.exe` 提示符。
+- `win-wp3-sidebar.png`：串口 / SSH / Telnet / TCP 四个分组，空状态提示与 `+`。
+- `win-wp3-dialog-telnet.png`：新建对话框 Telnet 面板（Host / Port / User / Alias / Password / Remember password）。
+
+### 发现的问题与修复
+
+1. **DPAPI `DATA_BLOB`**：输出参数声明成 `*mut *mut Blob`（8 字节），而 `CryptProtectData` / `CryptUnprotectData` 会写入 16 字节结构，越界覆盖调用栈；Windows 上表现为密码解密失败、空密码，测试进程崩溃。改为按值传入/传出 `DataBlob`，并校验 `cb_data`。
+2. **Windows 测试无法编译**：`ssh_local` 集成测试引用 Unix 专用 API，`cargo test --workspace` 在 VM 上直接编译失败。测试入口按 `cfg!(unix)` 跳过。
+3. **侧栏新建按钮字形**：全角 `＋` 在 17px 方形按钮内被裁切，改 ASCII `+`（C# 用 FontAwesome）。见偏离 14。
+4. **ConPTY 光标查询**：Server 2019 的 ConPTY 启动 `cmd.exe` 前发 `ESC[6n` 并阻塞等待 `ESC[row;colR`；终端把 `PtyWrite` 事件丢弃，表现为 Local 终端空白、`local_pty` 测试永久挂起。改为收集 `Event::PtyWrite`，由 `pump_rx` 每帧回写连接；新增 `comtool-term/tests/dsr.rs` 与 `tabs::tests::pump_rx_replies_to_cursor_query`。
+5. **TCP 服务端连上即断**：Windows 上 `accept` 出的 socket 继承监听端的非阻塞状态，`client_loop` 第一次 `read` 得到 `WouldBlock` 被当作断开，netstat 可见服务端 `FIN_WAIT_2`。改为 accept 后 `set_nonblocking(false)`，并把 `WouldBlock` 当作重试。新增 app 级测试 `tcp_server_tab_receives_client_data`（VM 上先复现、修复后通过），覆盖 accept → rx → 终端与客户端计数。
+6. **Local 退出状态不更新**：ConPTY 在子进程退出后不让 master 读端返回 EOF，读线程收不到结束事件。`status()` 增加 `child.try_wait()` 轮询。
+7. **M1.3 遗留断言**：`replay_pixel` 的 Windows 门限 `aligned >= 12` 与末屏只有 8 个 CJK 行矛盾，任何实现都不可能通过；VM 首次全量运行即暴露。改为 `aligned >= cjk_rows.len() - 1`，硬门（无 Native、中心偏差 ≤ 1.5px）不变。
+8. **验证脚本**：读到上一轮 `WP3-DONE` 就提前收尾并拉回旧截图；改为先删日志与 PNG、要求本轮日志非空后才认完成。
+
+### 已知偏离（收尾确认）
+
+开工前列的 13 条继续有效；本 WP 收尾追加第 14 条（`+` 字形）。
