@@ -40,6 +40,8 @@ pub struct TabZmodem {
     cancelling: bool,
     /// 会话线程启动时刻；用于截图钩子按传输时长自动取消。
     started: Option<Instant>,
+    /// 接收会话的临时目录；完成时交给保存流程，失败/取消时删除。
+    receive_dir: Option<PathBuf>,
 }
 
 struct Timing {
@@ -67,6 +69,7 @@ impl TabZmodem {
             timing: None,
             cancelling: false,
             started: None,
+            receive_dir: None,
         }
     }
 
@@ -106,6 +109,7 @@ impl TabZmodem {
 
     fn start_receive(&mut self, remainder: Vec<u8>) {
         let directory = temp_output_dir();
+        self.receive_dir = Some(directory.clone());
         self.session = Some(Session::start_receive(directory, remainder));
         self.progress = None;
         self.status = None;
@@ -179,14 +183,18 @@ impl TabZmodem {
                 SessionEvent::Completed(result) => {
                     trailing = result.trailing.clone();
                     self.results.push(result);
+                    // 临时目录由保存流程处理（成功移动后删除）。
+                    self.receive_dir = None;
                     finished = true;
                 }
                 SessionEvent::Failed(message) => {
                     self.status = Some(format!("ZMODEM error: {message}"));
+                    self.discard_receive_dir();
                     finished = true;
                 }
                 SessionEvent::Cancelled => {
                     self.status = Some("File transfer cancelled".into());
+                    self.discard_receive_dir();
                     finished = true;
                 }
             }
@@ -260,6 +268,17 @@ impl TabZmodem {
 
     pub fn set_status(&mut self, text: String) {
         self.status = Some(text);
+    }
+
+    /// 接收会话的临时目录（完成前存在；失败/取消后删除并置空）。
+    pub fn receive_dir(&self) -> Option<&std::path::Path> {
+        self.receive_dir.as_deref()
+    }
+
+    fn discard_receive_dir(&mut self) {
+        if let Some(dir) = self.receive_dir.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// 接收中或等待用户选文件。
@@ -418,6 +437,27 @@ mod tests {
         let header = encode_hex_header(FRAME_ZFIN, [0; 4]);
         assert_eq!(zmodem.feed(&header), header);
         assert!(!zmodem.is_active());
+    }
+
+    #[test]
+    fn cancel_removes_receive_temp_dir() {
+        let mut zmodem = TabZmodem::new();
+        zmodem.feed(&encode_hex_header(FRAME_ZRQINIT, [0; 4]));
+        let dir = zmodem
+            .receive_dir()
+            .expect("接收会话必须创建临时目录")
+            .to_path_buf();
+        assert!(dir.is_dir());
+        assert!(zmodem.cancel().is_some());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while zmodem.is_active() && std::time::Instant::now() < deadline {
+            zmodem.poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        zmodem.poll();
+        assert!(!zmodem.is_active(), "取消后会话必须结束");
+        assert!(!dir.exists(), "取消后必须删除临时目录");
+        assert_eq!(zmodem.status_text(), Some("File transfer cancelled"));
     }
 
     #[test]
