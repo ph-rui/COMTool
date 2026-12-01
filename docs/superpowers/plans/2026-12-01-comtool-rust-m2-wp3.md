@@ -1653,16 +1653,16 @@ git push origin feature/rust-port
 
 ### Task 11 实测
 
-- **VM 构建**：`cargo build --release` 全量 2 分 24 秒；仅测试文件改动时增量 4.8 秒。产物 `comtool-app.exe` 23,721,984 字节，部署到 `C:\Users\zhangrui\COMTool-Rust\`。
+- **VM 构建**：`cargo build --release` 全量 2 分 24 秒；后续增量 5–40 秒（按改动范围）。产物 `comtool-app.exe` 23,721,984 字节，部署到 `C:\Users\zhangrui\COMTool-Rust\`。
 - **VM 工作区测试**：31 个测试目标、159 项全部通过（0 失败、无挂起）。Linux 上的 3 个 Unix-only 用例（`local_pty` 2 项、`ssh_local` 1 项）在 Windows 跳过。
 - **mock Telnet**：`HANDSHAKE OK`、`user root`、`pass secret`（12 字节握手逐字节匹配 C# 固定序列）；终端显示 `login: root`、`Password:`、`Welcome to mock telnet`，顶部状态 `已连接 root@127.0.0.1:2323`。
 - **TCP 客户端**：连接 2399 后显示 `TCP-ECHO-OK`。
 - **TCP 服务端**：外部客户端 14:20:29 连入，终端显示 `CLIENT-1`，状态栏 `监听 0.0.0.0:2398 · 1 个客户端`。
 - **Local 终端**：Windows 版本横幅与 `cmd.exe` 提示符 `C:\Users\zhangrui\COMTool-Rust>`。
-- **配置**：临时目录 `D:\Users\zhangrui\wp3cfg` 的 `config.json` 在本轮前后 SHA-256 一致（`d40b85674c69a3f22262c70c903edf00cf7686b52afa17c5011d09880e2dd5b2`），打开四个会话未写盘；真实配置 `%APPDATA%\COMTool-Avalonia\config.json` 前后一致（本轮 `520c04d8…42270`）。真实配置在 12 月 1 日白天多次变化，来源是用户正在运行的 C# 客户端自动保存（`updated` 为秒级），验证脚本只记录、不再把它当失败条件。
+- **配置**：临时目录 `D:\Users\zhangrui\wp3cfg` 的 `config.json` 在本轮前后 SHA-256 一致（本次 `dad4abad66719f069721e030e9bd5b57e09e2fdfedbf25b912b2f60fa5a9d968`），打开四个会话未写盘；真实配置 `%APPDATA%\COMTool-Avalonia\config.json` 前后一致（本轮 `520c04d8…42270`）。真实配置在 12 月 1 日白天多次变化，来源是用户正在运行的 C# 客户端自动保存（`updated` 为秒级），验证脚本只记录、不再把它当失败条件。
 - **路线图验收线**：`172.16.66.48:23` 从开发机实测拒绝连接（22 端口开放），VM 上同样不可用；Telnet 验收按上条 mock 服务执行，真实主机待其启用 telnetd 后补测。
 
-### 截图（`/tmp/opencode/vm-rust-artifacts/`，全屏 1920×1080）
+### 截图（`/tmp/opencode/vm-rust-artifacts/`，1920×1080 全屏，应用窗口最大化）
 
 - `win-wp3-telnet.png`：Telnet 自动登录后的三段输出与状态栏。
 - `win-wp3-tcp-client.png`：回声服务端 banner。
@@ -1681,6 +1681,7 @@ git push origin feature/rust-port
 6. **Local 退出状态不更新**：ConPTY 在子进程退出后不让 master 读端返回 EOF，读线程收不到结束事件。`status()` 增加 `child.try_wait()` 轮询。
 7. **M1.3 遗留断言**：`replay_pixel` 的 Windows 门限 `aligned >= 12` 与末屏只有 8 个 CJK 行矛盾，任何实现都不可能通过；VM 首次全量运行即暴露。改为 `aligned >= cjk_rows.len() - 1`，硬门（无 Native、中心偏差 ≤ 1.5px）不变。
 8. **验证脚本**：读到上一轮 `WP3-DONE` 就提前收尾并拉回旧截图；改为先删日志与 PNG、要求本轮日志非空后才认完成。
+9. **终端首列被裁切**：第 0 列字形（`C`、`W`、`l`）贴单元格左缘，被面板裁剪切掉数像素，全屏截图可见首字母缺半。`draw_term` 增加 4px 左内边距，列数按剩余宽度计算，命中测试与绘制坐标同步。
 
 ### 已知偏离（收尾确认）
 
