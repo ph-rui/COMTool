@@ -15,6 +15,8 @@ use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -102,6 +104,15 @@ impl Reporter for DelayReporter {
     }
 }
 
+fn is_timeout(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::Interrupted
+    )
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -141,14 +152,25 @@ fn run() -> Result<(), String> {
 
     let (io, out_rx) = Io::new();
 
+    // Windows 上 shutdown(Read) 不会唤醒阻塞中的 recv，改用读超时 +
+    // 退出标志，让 reader 在协议结束后 300 ms 内自行退出。
+    let done = Arc::new(AtomicBool::new(false));
+    let reader_done = done.clone();
     let reader_io = io.clone();
     let reader = thread::spawn(move || {
         let mut stream = read_stream;
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
         let mut buffer = [0u8; 8192];
         loop {
             match stream.read(&mut buffer) {
-                Ok(0) | Err(_) => break,
+                Ok(0) => break,
                 Ok(read) => reader_io.feed(&buffer[..read]),
+                Err(error) if is_timeout(&error) => {
+                    if reader_done.load(Ordering::SeqCst) {
+                        break;
+                    }
+                }
+                Err(_) => break,
             }
         }
     });
@@ -174,10 +196,10 @@ fn run() -> Result<(), String> {
         }
     };
 
-    // 先停读线程：它持有 Io 的发送端克隆，读端不结束则写线程的 out_rx
-    // 永远等不到通道关闭；写线程随后把队列里剩余的字节（ZFIN/OO）刷完。
+    // 先让读线程退出：它持有 Io 的发送端克隆，读端不结束则写线程的
+    // out_rx 永远等不到通道关闭；写线程随后把队列里剩余的字节（ZFIN/OO）刷完。
+    done.store(true, Ordering::SeqCst);
     drop(io);
-    let _ = shutdown.shutdown(Shutdown::Read);
     let _ = reader.join();
     let _ = writer.join();
     let _ = shutdown.shutdown(Shutdown::Both);
