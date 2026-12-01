@@ -437,7 +437,7 @@ mod tests {
     fn resize_before_naws_is_silent_then_sends() {
         let mut c = TelnetCodec::new("T", 80, 24);
         assert_eq!(c.resize(100, 40), Vec::<u8>::new(), "未协商 NAWS");
-        assert!(c.feed(&[0xFF, 0xFD, 31]).replies.len() > 0);
+        assert!(!c.feed(&[0xFF, 0xFD, 31]).replies.is_empty());
         assert_eq!(
             c.resize(100, 40),
             [0xFF, 0xFA, 0x1F, 0x00, 0x64, 0x00, 0x28, 0xFF, 0xF0]
