@@ -20,7 +20,7 @@ use crate::io::Io;
 use crate::reader::Reader;
 
 pub trait Reporter {
-    fn file_start(&mut self, _name: &str, _path: &Path) {}
+    fn file_start(&mut self, _name: &str, _size: Option<u64>, _is_send: bool) {}
     fn progress(&mut self, _name: &str, _sent: u64, _total: Option<u64>, _is_send: bool) {}
     fn file_complete(&mut self, _name: &str, _is_send: bool) {}
 }
@@ -132,7 +132,7 @@ impl Receiver {
         let path = unique_path(&self.output_dir, &meta.name);
         let mut file = File::create(&path)
             .map_err(|e| ZError::Io(format!("create {}: {e}", path.display())))?;
-        sink.file_start(&meta.name, &path);
+        sink.file_start(&meta.name, meta.size, false);
 
         let outcome = self.receive_file_body(&mut file, header.crc_len, &meta, sink);
         let flush = file.flush();
@@ -333,9 +333,7 @@ fn try_delete(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codec::{
-        SUBPACKET_ZCRCE, SUBPACKET_ZCRCG, SUBPACKET_ZCRCQ, encode_binary_header, encode_subpacket,
-    };
+    use crate::codec::{SUBPACKET_ZCRCE, SUBPACKET_ZCRCQ, encode_binary_header, encode_subpacket};
     use crate::testutil::{wait_until, wire};
     use std::thread;
 
@@ -353,7 +351,7 @@ mod tests {
     }
 
     impl Reporter for Record {
-        fn file_start(&mut self, name: &str, _path: &Path) {
+        fn file_start(&mut self, name: &str, _size: Option<u64>, _is_send: bool) {
             self.started.push(name.to_string());
         }
         fn progress(&mut self, name: &str, sent: u64, _total: Option<u64>, _is_send: bool) {

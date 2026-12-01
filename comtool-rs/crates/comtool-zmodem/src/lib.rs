@@ -12,6 +12,7 @@ pub mod io;
 pub mod reader;
 pub mod receiver;
 pub mod sender;
+pub mod session;
 
 pub use codec::{
     FRAME_ZABORT, FRAME_ZACK, FRAME_ZCAN, FRAME_ZDATA, FRAME_ZEOF, FRAME_ZFILE, FRAME_ZFIN,
@@ -29,6 +30,7 @@ pub use io::Io;
 pub use reader::Reader;
 pub use receiver::{ReceivedFile, Receiver, Reporter};
 pub use sender::{Sender, SenderOptions};
+pub use session::{Session, SessionEvent, TransferResult, temp_output_dir};
 
 #[cfg(test)]
 pub(crate) mod testutil;

@@ -7,7 +7,7 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use crate::codec::{
     FRAME_ZABORT, FRAME_ZACK, FRAME_ZCAN, FRAME_ZDATA, FRAME_ZEOF, FRAME_ZFILE, FRAME_ZFIN,
@@ -166,7 +166,7 @@ impl Sender {
         }
 
         let mut offset = requested;
-        sink.file_start(&name, path);
+        sink.file_start(&name, Some(size), true);
         let mut retries = 0u32;
         let mut last_offset = offset;
         loop {
@@ -433,6 +433,7 @@ fn read_mode(_path: &Path) -> u32 {
 mod tests {
     use super::*;
     use crate::testutil::wire;
+    use std::time::SystemTime;
 
     struct Null;
 
