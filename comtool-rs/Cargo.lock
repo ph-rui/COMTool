@@ -896,6 +896,7 @@ dependencies = [
  "comtool-core",
  "comtool-servers",
  "comtool-term",
+ "comtool-zmodem",
  "eframe",
  "egui",
  "image",

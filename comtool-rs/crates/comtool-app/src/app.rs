@@ -22,6 +22,8 @@ use comtool_term::FontSet;
 use crate::servers_ui::{ServerKind, ServerManager};
 use crate::sidebar::{ConnState, SessionKind, SidebarTab};
 use crate::tabs::{Tab, status_text};
+use crate::zmodem_dialog::ZmodemSendDialog;
+use crate::zmodem_tab::PendingSend;
 
 const SCROLLBACK: u32 = 10000;
 /// 对话框输入框统一宽度（C# ConnectionSettingsWindow 字段列 155px，取 200 便于读长主机名）。
@@ -169,6 +171,89 @@ pub fn validate_tcp(mode: &str, target: &str, port: &str, interval: &str) -> Opt
     }
 }
 
+/// 接收结果落盘：每个文件移动到保存目录（重名自动加 `(n)`），返回成功数量。
+fn save_received(result: &comtool_zmodem::TransferResult) -> Result<usize, String> {
+    let hook_dir = std::env::var("COMTOOL_RS_ZMODEM_SAVE_DIR")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from);
+    let mut saved = 0usize;
+    for file in &result.files {
+        let target = if let Some(dir) = &hook_dir {
+            std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+            unique_path(dir, &file.name)
+        } else {
+            #[cfg(windows)]
+            {
+                match rfd::FileDialog::new()
+                    .set_title("Save received file")
+                    .set_file_name(&file.name)
+                    .save_file()
+                {
+                    Some(path) => path,
+                    None => {
+                        let _ = std::fs::remove_file(&file.path);
+                        continue;
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let dir = default_save_dir();
+                std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+                unique_path(&dir, &file.name)
+            }
+        };
+        move_file(&file.path, &target)?;
+        saved += 1;
+    }
+    Ok(saved)
+}
+
+/// 目标已存在时依次尝试 `name (1).ext`、`name (2).ext`……。
+pub fn unique_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let candidate = dir.join(name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let path = std::path::Path::new(name);
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("file");
+    let ext = path.extension().and_then(|value| value.to_str());
+    for index in 1..10_000u32 {
+        let file = match ext {
+            Some(ext) => format!("{stem} ({index}).{ext}"),
+            None => format!("{stem} ({index})"),
+        };
+        let candidate = dir.join(file);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    dir.join(name)
+}
+
+/// 先 `rename`；跨文件系统时退化为复制后删除源文件。
+fn move_file(source: &std::path::Path, target: &std::path::Path) -> Result<(), String> {
+    if std::fs::rename(source, target).is_ok() {
+        return Ok(());
+    }
+    std::fs::copy(source, target).map_err(|error| error.to_string())?;
+    let _ = std::fs::remove_file(source);
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn default_save_dir() -> std::path::PathBuf {
+    match std::env::var_os("HOME") {
+        Some(home) => std::path::PathBuf::from(home).join("Downloads"),
+        None => comtool_zmodem::temp_output_dir(),
+    }
+}
+
 pub struct ComtoolApp {
     pub cfg: AppConfig,
     pub fonts: FontSet,
@@ -200,6 +285,8 @@ pub struct ComtoolApp {
     pub sidebar_tab: SidebarTab,
     /// TCP 服务端客户端条的选择错误（端点已断开时显示，下一次成功操作清除）。
     pub tcp_client_error: Option<String>,
+    /// 非 Windows 的 Zmodem 发送文件选择弹窗。
+    pub zmodem_dialog: ZmodemSendDialog,
 }
 
 impl ComtoolApp {
@@ -224,6 +311,7 @@ impl ComtoolApp {
             ftp_username_prefilled: false,
             sidebar_tab: SidebarTab::default(),
             tcp_client_error: None,
+            zmodem_dialog: ZmodemSendDialog::new(),
         }
     }
 
@@ -587,6 +675,10 @@ impl ComtoolApp {
         if idx >= self.tabs.len() {
             return;
         }
+        // 先写取消序列，再关连接（顺序与 C# 一致）。
+        if let Some(tab) = self.tabs.get_mut(idx) {
+            tab.cancel_zmodem();
+        }
         if let Some(mut conn) = self.tabs[idx].conn.take() {
             conn.close();
         }
@@ -904,7 +996,163 @@ impl ComtoolApp {
                 any = true;
             }
         }
+
+        // Zmodem：把挂起的发送请求交给文件选择，再处理上一帧完成的传输结果。
+        let requests: Vec<(usize, PendingSend)> = (0..self.tabs.len())
+            .filter_map(|idx| {
+                self.tabs[idx]
+                    .zmodem
+                    .take_send_request()
+                    .map(|req| (idx, req))
+            })
+            .collect();
+        for (idx, req) in requests {
+            self.handle_zmodem_send_request(idx, req);
+        }
+        let finished: Vec<usize> = (0..self.tabs.len())
+            .filter(|&idx| !self.tabs[idx].zmodem_results.is_empty())
+            .collect();
+        for idx in finished {
+            self.handle_zmodem_results(idx);
+        }
+        self.handle_zmodem_auto_cancel();
         any
+    }
+
+    /// `ZRINIT` 之后选文件：钩子 → Windows 原生对话框 → 其他平台文本弹窗。
+    fn handle_zmodem_send_request(&mut self, idx: usize, _request: PendingSend) {
+        if let Ok(raw) = std::env::var("COMTOOL_RS_ZMODEM_SEND")
+            && !raw.trim().is_empty()
+        {
+            let paths = crate::zmodem_tab::parse_send_paths(&raw);
+            if let Some(tab) = self.tabs.get_mut(idx) {
+                if paths.is_empty() {
+                    tab.zmodem.cancel_send();
+                } else {
+                    tab.zmodem.start_send(paths);
+                }
+            }
+            return;
+        }
+
+        #[cfg(windows)]
+        {
+            let files = rfd::FileDialog::new()
+                .set_title("Select files to send")
+                .pick_files();
+            if let Some(tab) = self.tabs.get_mut(idx) {
+                match files {
+                    Some(files) if !files.is_empty() => tab.zmodem.start_send(files),
+                    _ => tab.zmodem.cancel_send(),
+                }
+            }
+            return;
+        }
+
+        #[cfg(not(windows))]
+        {
+            if let Some(tab) = self.tabs.get(idx) {
+                let id = tab.id;
+                self.zmodem_dialog.open_for(id);
+            }
+        }
+    }
+
+    /// 传输完成后落盘：保存目录钩子 → Windows 保存对话框 → `$HOME/Downloads`。
+    fn handle_zmodem_results(&mut self, idx: usize) {
+        let Some(tab) = self.tabs.get_mut(idx) else {
+            return;
+        };
+        let results = std::mem::take(&mut tab.zmodem_results);
+        let mut status = None;
+        for result in results {
+            if result.is_send {
+                status = Some("Files sent".to_string());
+                continue;
+            }
+            match save_received(&result) {
+                Ok(saved) => status = Some(format!("Received {saved} file(s)")),
+                Err(error) => status = Some(format!("Save failed: {error}")),
+            }
+            if let Some(dir) = &result.temp_dir {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+        if let Some(status) = status {
+            tab.zmodem.set_status(status);
+        }
+    }
+
+    /// 非 Windows：多行路径输入框，确认后启动发送，取消则放弃待发送。
+    #[cfg(not(windows))]
+    fn draw_zmodem_dialog(&mut self, ctx: &egui::Context) {
+        if !self.zmodem_dialog.open {
+            return;
+        }
+        let mut open = true;
+        let mut confirm = false;
+        let mut cancel = false;
+        egui::Window::new("Select files to send")
+            .collapsible(false)
+            .resizable(true)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label("One file path per line:");
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.zmodem_dialog.text)
+                        .desired_rows(6)
+                        .desired_width(420.0),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("OK").clicked() {
+                        confirm = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        let target = self.zmodem_dialog.target;
+        if confirm {
+            let paths = self.zmodem_dialog.paths();
+            self.zmodem_dialog.close();
+            if let Some(tab) = target.and_then(|id| self.tabs.iter_mut().find(|t| t.id == id)) {
+                if paths.is_empty() {
+                    tab.zmodem.cancel_send();
+                } else {
+                    tab.zmodem.start_send(paths);
+                }
+            }
+        } else if cancel || !open {
+            self.zmodem_dialog.close();
+            if let Some(tab) = target.and_then(|id| self.tabs.iter_mut().find(|t| t.id == id)) {
+                tab.zmodem.cancel_send();
+            }
+        }
+    }
+
+    /// 截图钩子 `COMTOOL_RS_ZMODEM_CANCEL_AFTER_MS`：会话跑够时长后自动取消一次。
+    fn handle_zmodem_auto_cancel(&mut self) {
+        let Ok(raw) = std::env::var("COMTOOL_RS_ZMODEM_CANCEL_AFTER_MS") else {
+            return;
+        };
+        let Ok(ms) = raw.trim().parse::<u64>() else {
+            return;
+        };
+        let threshold = std::time::Duration::from_millis(ms);
+        for tab in self.tabs.iter_mut() {
+            if tab.zmodem.is_active()
+                && !tab.zmodem.is_cancelling()
+                && tab
+                    .zmodem
+                    .active_elapsed()
+                    .is_some_and(|elapsed| elapsed >= threshold)
+            {
+                tab.cancel_zmodem();
+            }
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
@@ -1008,6 +1256,7 @@ impl ComtoolApp {
 
         // ── 顶部 tab 条 ──
         let mut close_idx: Option<usize> = None;
+        let mut zmodem_cancel = false;
         egui::Panel::top("comtool_tabs").show(ui, |ui| {
             ui.horizontal(|ui| {
                 for (i, tab) in self.tabs.iter().enumerate() {
@@ -1035,18 +1284,46 @@ impl ComtoolApp {
                 // M2-WP1：新建入口移至侧栏头部「＋」（C# 对齐），tab 条只留 tab + 状态
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(tab) = self.tabs.get(self.active) {
-                        let text = tab
-                            .conn
-                            .as_ref()
-                            .and_then(|c| c.status_line())
-                            .unwrap_or_else(|| status_text(&tab.status));
-                        ui.label(egui::RichText::new(text).small());
+                        if let Some(progress) = tab.zmodem.progress() {
+                            let cancelling = tab.zmodem.is_cancelling();
+                            let label = if cancelling {
+                                "Cancelling..."
+                            } else {
+                                "Cancel"
+                            };
+                            if ui
+                                .add_enabled(!cancelling, egui::Button::new(label))
+                                .clicked()
+                            {
+                                zmodem_cancel = true;
+                            }
+                            ui.add(
+                                egui::ProgressBar::new(progress.fraction.unwrap_or(0.0))
+                                    .desired_width(150.0)
+                                    .animate(progress.fraction.is_none())
+                                    .text(progress.label.clone()),
+                            );
+                            if !progress.detail.is_empty() {
+                                ui.label(egui::RichText::new(&progress.detail).small());
+                            }
+                        } else {
+                            let text = tab
+                                .zmodem
+                                .status_text()
+                                .map(str::to_string)
+                                .or_else(|| tab.conn.as_ref().and_then(|c| c.status_line()))
+                                .unwrap_or_else(|| status_text(&tab.status));
+                            ui.label(egui::RichText::new(text).small());
+                        }
                     }
                 });
             });
         });
         if let Some(i) = close_idx {
             self.close_tab(i);
+        }
+        if zmodem_cancel && let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.cancel_zmodem();
         }
 
         // ── 左侧会话栏 ──
@@ -1077,6 +1354,10 @@ impl ComtoolApp {
         // ── 服务器管理窗口（独立顶层 viewport；关闭不停止服务）──
         crate::servers_view::draw_servers_window(self, &ctx);
 
+        // ── 非 Windows 的 Zmodem 发送文件选择窗 ──
+        #[cfg(not(windows))]
+        self.draw_zmodem_dialog(&ctx);
+
         // 有活动连接时保持低频重绘（光标/状态栏刷新）
         if self
             .tabs
@@ -1087,6 +1368,10 @@ impl ComtoolApp {
         }
         if self.servers.any_running() {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        // Zmodem 传输期间每 8 ms 排空一次出站/事件，保持进度条流畅。
+        if self.tabs.iter().any(|tab| tab.zmodem.is_active()) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(8));
         }
 
         // ── 新建/编辑会话对话框（M2-WP1 T5：字段与 C# ConnectionSettingsWindow 对齐）──
@@ -1850,6 +2135,80 @@ mod tests {
     fn fresh_app_has_no_tabs() {
         let (app, _p) = test_app();
         assert!(app.tabs.is_empty(), "启动不再预建终端 1");
+    }
+
+    #[test]
+    fn unique_path_adds_suffix() {
+        let dir = std::env::temp_dir().join(format!(
+            "comtool-zm-unique-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.bin"), b"x").unwrap();
+        assert_eq!(unique_path(&dir, "a.bin"), dir.join("a (1).bin"));
+        std::fs::write(dir.join("a (1).bin"), b"x").unwrap();
+        assert_eq!(unique_path(&dir, "a.bin"), dir.join("a (2).bin"));
+        assert_eq!(unique_path(&dir, "fresh.bin"), dir.join("fresh.bin"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_received_moves_files_and_dedups() {
+        let dir = std::env::temp_dir().join(format!(
+            "comtool-zm-save-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let temp = dir.join("temp");
+        let out = dir.join("out");
+        std::fs::create_dir_all(&temp).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let first = temp.join("report.bin");
+        let second = temp.join("report (1).bin");
+        std::fs::write(&first, b"one").unwrap();
+        std::fs::write(&second, b"two").unwrap();
+        std::fs::write(out.join("report.bin"), b"existing").unwrap();
+
+        let result = comtool_zmodem::TransferResult {
+            is_send: false,
+            files: vec![
+                comtool_zmodem::ReceivedFile {
+                    name: "report.bin".into(),
+                    path: first,
+                    size: 3,
+                    expected_size: Some(3),
+                },
+                comtool_zmodem::ReceivedFile {
+                    name: "report.bin".into(),
+                    path: second,
+                    size: 3,
+                    expected_size: Some(3),
+                },
+            ],
+            temp_dir: Some(temp.clone()),
+            trailing: Vec::new(),
+        };
+        // 钩子优先于平台分支；环境变量在测试进程内也可能被其他用例设置，
+        // 这里用锁避免与并行测试相互影响。
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // SAFETY: 仅此测试读写该变量，且已加锁。
+        unsafe { std::env::set_var("COMTOOL_RS_ZMODEM_SAVE_DIR", &out) };
+        let saved = save_received(&result).unwrap();
+        unsafe { std::env::remove_var("COMTOOL_RS_ZMODEM_SAVE_DIR") };
+
+        assert_eq!(saved, 2);
+        assert_eq!(std::fs::read(out.join("report (1).bin")).unwrap(), b"one");
+        assert_eq!(std::fs::read(out.join("report (2).bin")).unwrap(), b"two");
+        assert_eq!(std::fs::read(out.join("report.bin")).unwrap(), b"existing");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

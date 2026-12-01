@@ -8,6 +8,9 @@
 
 use comtool_conn::{Conn, ConnStatus};
 use comtool_term::{CjkOffset, Key, Modifiers, Term, key_to_bytes};
+use comtool_zmodem::TransferResult;
+
+use crate::zmodem_tab::TabZmodem;
 
 /// 拖拽选区（可见区格子坐标，含两端）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +67,10 @@ pub struct Tab {
     pub conn: Option<Box<dyn Conn>>,
     /// 最近一次同步的连接状态。
     pub status: ConnStatus,
+    /// Zmodem 检测/会话状态（每 tab 独立）。
+    pub zmodem: TabZmodem,
+    /// 已完成的 Zmodem 传输结果（由 app 取走做保存对话框/状态提示）。
+    pub zmodem_results: Vec<TransferResult>,
 }
 
 impl Tab {
@@ -77,6 +84,8 @@ impl Tab {
             sel: None,
             conn: None,
             status: ConnStatus::Closed(String::new()),
+            zmodem: TabZmodem::new(),
+            zmodem_results: Vec::new(),
         }
     }
 
@@ -89,15 +98,36 @@ impl Tab {
         if let Some(conn) = self.conn.as_ref() {
             let rx = conn.rx();
             while let Ok(chunk) = rx.try_recv() {
-                self.term.write(&chunk);
-                n += chunk.len();
+                let terminal = self.zmodem.feed(&chunk);
+                if !terminal.is_empty() {
+                    self.term.write(&terminal);
+                    n += terminal.len();
+                }
             }
+            for chunk in self.zmodem.take_out() {
+                conn.tx(&chunk);
+            }
+            let trailing = self.zmodem.poll();
+            if !trailing.is_empty() {
+                self.term.write(&trailing);
+                n += trailing.len();
+            }
+            self.zmodem_results.extend(self.zmodem.take_results());
             let replies = self.term.take_pty_writes();
             if !replies.is_empty() {
                 conn.tx(&replies);
             }
         }
         n
+    }
+
+    /// 取消 Zmodem 传输：写一次与 C# 相同的取消序列。
+    pub fn cancel_zmodem(&mut self) {
+        if let Some(sequence) = self.zmodem.cancel()
+            && let Some(conn) = self.conn.as_ref()
+        {
+            conn.tx(&sequence);
+        }
     }
 
     /// 同步连接状态（UI 每帧调用，状态变化时返回 true）。
@@ -154,6 +184,10 @@ impl Tab {
 
     /// egui 按键 → xterm 字节并发送（无连接时本地回显）。
     pub fn send_key(&mut self, key: Key, mods: Modifiers) {
+        // 传输期间前端按键不属于 ZMODEM 字节流（C# `ZmodemStream.Write` 同样忽略）。
+        if self.zmodem.is_active() {
+            return;
+        }
         let bytes = key_to_bytes(key, mods);
         if !bytes.is_empty() {
             if let Some(conn) = self.conn.as_ref() {
@@ -166,6 +200,9 @@ impl Tab {
 
     /// 任意文本（可打印输入/粘贴）→ 字节。
     pub fn send_text(&mut self, s: &str) {
+        if self.zmodem.is_active() {
+            return;
+        }
         let bytes = s.as_bytes();
         if let Some(conn) = self.conn.as_ref() {
             conn.tx(bytes);
@@ -288,6 +325,98 @@ mod tests {
         });
         let s = tab.selection_text().unwrap();
         assert_eq!(s, "好a", "选区按可见宽度截取: {s:?}");
+    }
+
+    fn wait_until(mut predicate: impl FnMut() -> bool, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        while std::time::Instant::now() < deadline {
+            if predicate() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        predicate()
+    }
+
+    fn tab_with_loop() -> (Tab, mpsc::Sender<Vec<u8>>, Arc<Mutex<Vec<u8>>>) {
+        let mut tab = Tab::new(1, "t", 80, 24, 1000);
+        let (conn, tx, sent) = make_loop();
+        tab.conn = Some(Box::new(conn));
+        (tab, tx, sent)
+    }
+
+    #[test]
+    fn zmodem_plain_bytes_reach_terminal() {
+        let (mut tab, tx, _sent) = tab_with_loop();
+        tx.send(b"hello world".to_vec()).unwrap();
+        tab.pump_rx();
+        assert!(
+            tab.term
+                .visible_text()
+                .iter()
+                .any(|l| l.contains("hello world"))
+        );
+        assert!(!tab.zmodem.is_active());
+    }
+
+    #[test]
+    fn zmodem_zrqinit_starts_receive_and_replies() {
+        let (mut tab, tx, sent) = tab_with_loop();
+        tx.send(comtool_zmodem::encode_hex_header(
+            comtool_zmodem::FRAME_ZRQINIT,
+            [0; 4],
+        ))
+        .unwrap();
+        tab.pump_rx();
+        assert!(tab.zmodem.is_active(), "ZRQINIT 必须启动接收会话");
+        let mut replied = false;
+        for _ in 0..400 {
+            tab.pump_rx();
+            if sent.lock().unwrap().windows(4).any(|w| w == b"**\x18B") {
+                replied = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(replied, "接收器必须发出 ZRINIT");
+        tab.cancel_zmodem();
+    }
+
+    #[test]
+    fn zmodem_zrinit_pends_send_and_blocks_keys() {
+        let (mut tab, tx, sent) = tab_with_loop();
+        tx.send(comtool_zmodem::encode_hex_header(
+            comtool_zmodem::FRAME_ZRINIT,
+            [0, 0, 0, 0x23],
+        ))
+        .unwrap();
+        tab.pump_rx();
+        assert!(tab.zmodem.take_send_request().is_some());
+        tab.send_text("x");
+        tab.send_key(Key::Enter, Default::default());
+        assert!(
+            !sent.lock().unwrap().contains(&b'x'),
+            "传输挂起期间按键不得写入连接"
+        );
+    }
+
+    #[test]
+    fn zmodem_cancel_writes_csharp_sequence() {
+        let (mut tab, tx, sent) = tab_with_loop();
+        tx.send(comtool_zmodem::encode_hex_header(
+            comtool_zmodem::FRAME_ZRINIT,
+            [0, 0, 0, 0x23],
+        ))
+        .unwrap();
+        tab.pump_rx();
+        tab.cancel_zmodem();
+        assert!(
+            sent.lock()
+                .unwrap()
+                .windows(16)
+                .any(|w| w == crate::zmodem_tab::cancel_sequence().as_slice())
+        );
+        assert!(!tab.zmodem.is_active());
     }
 
     #[test]

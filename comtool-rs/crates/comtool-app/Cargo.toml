@@ -9,6 +9,7 @@ comtool-conn = { workspace = true }
 comtool-servers = { workspace = true }
 comtool-core = { workspace = true }
 comtool-term = { workspace = true }
+comtool-zmodem = { workspace = true }
 eframe = { workspace = true }
 egui = { workspace = true }
 image = { workspace = true }
