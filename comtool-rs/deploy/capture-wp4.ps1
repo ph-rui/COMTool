@@ -102,6 +102,13 @@ function StopPeer($p) {
     if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
 }
 
+function PeerExit($p) {
+    if (-not $p) { return "none" }
+    $p.Refresh()
+    if ($p.HasExited) { return [string]$p.ExitCode }
+    return "running"
+}
+
 function StartApp([hashtable]$EnvVars) {
     taskkill /f /im comtool-app.exe 2>$null | Out-Null
     Start-Sleep -Milliseconds 500
@@ -175,8 +182,8 @@ if ($p) {
     } else { W "WP4-FAIL receive missing file" }
     StopApp $p
 } else { W "WP4-FAIL receive window" }
+W ("peer-rx exit=" + (PeerExit $peer))
 StopPeer $peer
-W ("peer-rx exit=" + $(if ($peer.HasExited) { $peer.ExitCode } else { "running" }))
 
 # --- send: app sends, peer receives into zmodem-peer-out ---
 W "phase: send"
@@ -201,8 +208,8 @@ if ($p) {
     } else { W "WP4-FAIL send missing file" }
     StopApp $p
 } else { W "WP4-FAIL send window" }
+W ("peer-tx exit=" + (PeerExit $peer))
 StopPeer $peer
-W ("peer-tx exit=" + $(if ($peer.HasExited) { $peer.ExitCode } else { "running" }))
 
 # --- cancel: slow 4 MiB receive, auto-cancel after 2.5 s ---
 W "phase: cancel"
