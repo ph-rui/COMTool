@@ -108,7 +108,7 @@ pub fn parse_passwd(content: &str) -> std::collections::HashMap<u32, String>;
 - `cache_path`：`normalize(remote)` 若在 `normalize(home).trim_end('/')` 之下则保留相对段；home 为 `/` 时保留根下全部；否则只取文件名；每段 `sanitize_segment`（`\ : * ? " < > |` → `_`）。
 - `parse_passwd`：按 `\n` 切，`\r` 去掉；空行/`#` 跳过；至少 3 段且第一段非空；uid 十进制；重复 uid 保留第一个。
 
-- [ ] **Step 1: 写失败测试**（各模块 `#[cfg(test)]`）
+- [x] **Step 1: 写失败测试**（各模块 `#[cfg(test)]`）
 
 必测断言：
 ```rust
@@ -138,21 +138,21 @@ assert_eq!(parse_passwd("root:x:0:0::/root:/bin/sh\nu:x:1000:1000::/home/u:/bin/
 
 注意 `.bashrc` 断言照 C#：`LastIndexOf('.') == 0` 落入 `dot <= 0` 分支，结果是 `".bashrc (2)"`（名字在前、序号在后）。实施者不要"修正"它。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p comtool-sftp`
 Expected: 编译失败（模块/类型未定义）。
 
-- [ ] **Step 3: 实现上述类型与函数**
+- [x] **Step 3: 实现上述类型与函数**
 
 `Cargo.toml` 只依赖 `thiserror`（本任务可不引，留到 Task 2）；`lib.rs` 先导出各模块。`src/path.rs` 等按 Interfaces 实现；`entry.rs` 只定义 `Entry`。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p comtool-sftp`
 Expected: 全部 ok。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add comtool-rs/Cargo.toml comtool-rs/crates/comtool-sftp docs/superpowers/specs/2026-11-30-comtool-rust-parity-roadmap.md
@@ -251,7 +251,7 @@ impl FileSystem for MemoryFileSystem { /* … */ }
 - 本地 `list`：`std::fs::read_dir`，`symlink_metadata` 判链接，`metadata` 取目录/大小/修改时间；路径用平台分隔符；权限从 Unix mode 取（Windows 0）。
 - 本地 `set_permissions`：Unix 用 `PermissionsExt`，Windows 直接 `Ok(())`。本地 `delete_dir` 忽略 `recursive=false`？保留语义：recursive=true → `remove_dir_all`，false → `remove_dir`。
 
-- [ ] **Step 1: 写失败测试**（`engine.rs` 与 `testing.rs`）
+- [x] **Step 1: 写失败测试**（`engine.rs` 与 `testing.rs`）
 
 必测：
 ```rust
@@ -272,21 +272,21 @@ impl FileSystem for MemoryFileSystem { /* … */ }
 ```
 进度回调用 `std::sync::Mutex<Vec<TransferProgress>>` 收集；resolver 用测试结构体返回脚本化决策。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p comtool-sftp engine`
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现 trait、本地/内存 FS 与引擎**
+- [x] **Step 3: 实现 trait、本地/内存 FS 与引擎**
 
 写清取消检查点：每个源开始、每个目录项、每个文件复制块、resolver 返回后。`open_write` 截断既有目标（本地 `File::create`；内存覆盖）。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p comtool-sftp`
 Expected: 全部 ok（含 Task 1 测试）。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add comtool-rs/Cargo.toml comtool-rs/crates/comtool-sftp
@@ -354,7 +354,7 @@ impl ConflictUi { pub fn answer(&self, decision: comtool_sftp::ConflictDecision)
 - `SftpHandle::drop` 发送 `Shutdown`（忽略失败）。
 - 只允许一个传输：UI 保证；worker 串行处理命令，天然排队。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 纯映射函数单独抽 `fn map_dir_entry(parent: &str, entry: &russh_sftp::client::fs::DirEntry, names: &HashMap<u32,String>) -> Entry`，用 `FileAttributes` 构造测试：
 ```rust
@@ -364,21 +364,21 @@ impl ConflictUi { pub fn answer(&self, decision: comtool_sftp::ConflictDecision)
 ```
 构造 `DirEntry` 不可行（字段私有）；改为 `fn map_attrs(parent:&str, name:&str, attrs:&FileAttributes, names:&HashMap<u32,String>) -> Entry` 测试。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p comtool-conn sftp`
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现连接、命令循环与映射**
+- [x] **Step 3: 实现连接、命令循环与映射**
 
 `connect_authenticated` 抽出来后 `ssh.rs` 的 run_session 改调它；不得改变 SSH 终端行为与 `SftpHandler` 主机密钥策略（接受任意）。
 
-- [ ] **Step 4: 运行测试确认通过（含既有 SSH 测试）**
+- [x] **Step 4: 运行测试确认通过（含既有 SSH 测试）**
 
 Run: `cargo test -p comtool-conn`
 Expected: 全部 ok。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add comtool-rs/Cargo.toml comtool-rs/crates/comtool-conn
@@ -413,25 +413,25 @@ git commit -m "feat(rust): SFTP 独立连接、工作线程与目录/元数据�
 ```
 - 环境变量：`COMTOOL_SFTP_TEST_HOST`、`COMTOOL_SFTP_TEST_PORT`（默认 22）、`COMTOOL_SFTP_TEST_USER`、`COMTOOL_SFTP_TEST_KEY`、可选 `COMTOOL_SFTP_TEST_PASS`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 先写 `live_sftp.rs`；本地无凭据时测试为 no-op（打印跳过）。
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p comtool-conn --test live_sftp`
 Expected: 编译失败（`open_sftp` 无连接会话能力/`RemoteFs` 未实现）。
 
-- [ ] **Step 3: 实现 `RemoteFs` 与命令分支**
+- [x] **Step 3: 实现 `RemoteFs` 与命令分支**
 
 注意：`FileSystem::delete_dir` 的递归实现必须处理 `NotFound`（并发删除）而不中断。
 
-- [ ] **Step 4: 运行通过**
+- [x] **Step 4: 运行通过**
 
 Run: `cargo test -p comtool-conn`
 Expected: 全部 ok；`live_sftp` 无环境变量时跳过。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add comtool-rs/crates/comtool-conn
@@ -513,7 +513,7 @@ impl SftpPane {
 - 冲突：`ConflictUiState { message, rename_text, apply_all, never_ask_again }`；`answer_conflict` 发送决策、清面板；`never_ask_again` 存 pane 级、`apply_all` 存当前传输级，后续冲突自动应答不弹面板。Rename 决策名取 `rename_text`（空则由 worker 用建议名）。
 - 缓存下载（`download_to_cache`）与 `read_file` 是 T8 的 UI 动作，本任务只提供挂接点；为避免阻塞，`open` 时把工作线程的 `read_file` 回复交给调用方轮询。
 
-- [ ] **Step 1: 写失败测试（纯逻辑）**
+- [x] **Step 1: 写失败测试（纯逻辑）**
 
 `#[cfg(test)] mod tests`：
 ```rust
@@ -527,21 +527,21 @@ impl SftpPane {
 ```
 `summary(direction, outcome)` 与 `size_kb_text(entry)`、`modified_text(entry)` 抽成 pub(crate) 纯函数测试。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p comtool-app sftp`
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现状态机与 tab/app 接线**
+- [x] **Step 3: 实现状态机与 tab/app 接线**
 
 `do_open_ssh_conn` 里 `tab.ssh_session = Some(s.clone())` 并 `tab.sftp = Some(SftpPane::new(s.clone()))`；`close_tab` 直接 drop tab（`SftpHandle::drop` 发 Shutdown）。`app.update` 首部对每个 tab 的 pane 调 `poll()`，有活动时 `ctx.request_repaint_after(100ms)`，传输中 50 ms。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p comtool-app sftp`
 Expected: 全部 ok。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add comtool-rs/crates/comtool-app
@@ -577,7 +577,7 @@ git commit -m "feat(rust): SFTP 面板状态机（导航/排序/操作/进度/�
 - 连接失败时列表为空、状态行显示 `SFTP unavailable: …` 与 `Retry`。
 - 面板内不出现 `远程监控` 底栏（M4）。
 
-- [ ] **Step 1: 写失败测试（侧栏可见性纯函数）**
+- [x] **Step 1: 写失败测试（侧栏可见性纯函数）**
 
 在 `sidebar.rs` 测试：
 ```rust
@@ -586,26 +586,28 @@ git commit -m "feat(rust): SFTP 面板状态机（导航/排序/操作/进度/�
 ```
 把判定抽为 `pub fn can_show_sftp_browser(tab: Option<&Tab>) -> bool` 与 `pub fn fallback_sidebar_tab(current, can_show) -> SidebarTab`。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p comtool-app sftp_rail`
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现渲染与侧栏接线**
+- [x] **Step 3: 实现渲染与侧栏接线**
 
 egui 借用约束沿用现有写法：绘制只读收集动作到局部变量，面板外执行 `&mut self` 操作。列表行使用 `ui.push_id(path, …)` 避免 id 冲突。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p comtool-app`
 Expected: 全部 ok。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add comtool-rs/crates/comtool-app
 git commit -m "feat(rust): SSH 浏览器轨道页与 SFTP 面板渲染"
 ```
+
+**实施注记**：egui 0.37 与计划草稿 API 有出入，实现时按 0.37 调整——`Frame::none()`→`Frame::default()`、`rounding`→`corner_radius`、`Margin::symmetric` 为 i8、`allocate_ui_with_layout` 收 `Vec2`、`Response::enabled()` 无参、列表区右键菜单改用 `scope().response.container_context_menu`（0.37 的 `ScrollAreaOutput` 不再带 `Response`）；工具条为文本按钮（偏离 2）。
 
 ---
 
@@ -639,7 +641,7 @@ impl SftpWindows {
 - 文本：`String::from_utf8_lossy`（C# 用 `Encoding.UTF8.GetString`，非法序列替换为 U+FFFD，二者一致）；等宽字体（`FontId::monospace(12.0)`）；只读、可滚动、不换行。
 - 窗口：`egui::Window`（400–900 宽、居中、可缩放、可关闭），同一 tab 可同时打开多个；关闭按钮/ESC 关闭；tab 关闭时一并关闭。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 纯函数测试：
 ```rust
@@ -649,26 +651,28 @@ impl SftpWindows {
 ```
 图片测试资源放 `crates/comtool-app/tests/data/`（1×1 png、1×1 jpg，均 < 1 KB）。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p comtool-app sftp_windows`
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现窗口与解码**
+- [x] **Step 3: 实现窗口与解码**
 
 egui 纹理在绘制帧创建并存入 `SftpViewer`，避免每帧解码。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p comtool-app`
 Expected: 全部 ok。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add comtool-rs/Cargo.toml comtool-rs/crates/comtool-app
 git commit -m "feat(rust): SFTP 内建图片与文本查看器"
 ```
+
+**实施注记**：窗口形态从计划草稿的 `egui::Window` 改为独立 viewport（`show_viewport_immediate`，与服务器管理窗口同口径），是操作系统级独立窗口，更接近 C# 的独立系统窗口（偏离 3 已更新）。`image` 按 T10 前已增 jpeg/gif/bmp/tiff/webp，`zune-jpeg` 等 codec 走离线缓存。文本查看器不折行：egui 0.37 的 `RichText` 无 `wrap_mode`，改在 viewport 自有风格上置 `TextWrapMode::Extend`。
 
 ---
 
@@ -693,7 +697,7 @@ git commit -m "feat(rust): SFTP 内建图片与文本查看器"
 - `复制文件路径`：`ctx.copy_text(path)`，状态 `Path copied: {path}`；`将文件路径复制到终端`：`tab.conn.tx(path.as_bytes())`（不带回车），状态 `Path sent to terminal: {path}`。
 - 非 Windows 的路径输入 Prompt 复用面板行内 Prompt，标题：`上传文件` / `下载到目录` / `选择用于打开文件的程序`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```rust
 #[test] fn properties_type_and_size_formatting() { … }
@@ -703,12 +707,12 @@ git commit -m "feat(rust): SFTP 内建图片与文本查看器"
 ```
 把“程序+参数”拼装抽成 `fn open_command(path: &Path, program: Option<&Path>) -> (String, Vec<String>)` 便于测试。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p comtool-app sftp_props`
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 权限窗口的状态结构：
 ```rust
@@ -717,17 +721,19 @@ pub struct PermissionsWindow { pub tab_id: u64, pub entry: Entry, pub permission
 ```
 每次绘制先从 `permission` 同步文本；文本编辑合法时更新 `permission`（避免反馈环）。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p comtool-app`
 Expected: 全部 ok。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add comtool-rs/crates/comtool-app
 git commit -m "feat(rust): SFTP 属性/权限窗口与打开、缓存、路径动作"
 ```
+
+**实施注记**：权限写回用 `set_metadata(permissions: Some(0o600))`（russh-sftp 4.0 wire 值，实测生效）；C# 注释「0644 上送 644 而非 420」是 SSH.NET 行为，不照抄。`launch_local`/`windows_start_arg`/`text_editor_program` 抽为纯函数（Windows `cmd /C start "" "<file>"` 空标题+转义引号，单测覆盖）；缓存根 `配置目录/remote-cache`，读满 `u64::MAX` 上限（不受查看器 1 MiB/10 MiB 限制，C# 同）。
 
 ---
 
@@ -878,7 +884,7 @@ git push origin feature/rust-port
 
 1. **远程监控底栏**：C# SFTP 面板底部有「远程监控」开关，属 M4 状态栏监控；WP5 不显示该底栏，M4 接入。
 2. **图标字体**：C# 工具条/文件行用 FontAwesome 字形；Rust 无图标字体，用文本符号（`↻ ↓ ↑ ＋ ✎ ✕ ⚙`）与目录 `/`、链接 `@` 标记；不可渲染时退英文短标签。
-3. **查看器窗口形态**：C# 为独立系统窗口；Rust 用 egui 应用内浮动窗口（可移动/缩放/关闭），不脱离主窗口。
+3. **查看器窗口形态**：C# 为独立系统窗口；Rust 用 egui 独立 viewport（`show_viewport_immediate`，操作系统级子窗口，与服务器管理窗口同口径）。比计划草稿的应用内浮动窗口更接近 C#。
 4. **上传选择**：C# 仅系统文件对话框（多选文件）；Rust Windows 同；Unix 用路径输入框（与 Zmodem 的既有非 Windows 处理一致）。
 5. **目录上传**：C# 对话框只选文件，但传输引擎支持目录；Rust Unix 路径输入允许目录，Windows 仍只选文件（保持 C# 入口）。
 6. **图片格式**：jpg/jpeg/png/gif/bmp/webp/tiff/tif 可解码；svg/ico 与 C# 一样回退系统默认程序。
@@ -889,4 +895,11 @@ git push origin feature/rust-port
 
 ## 实施回填
 
-（执行时在此追加：提交表、各 Task 实测、VM 验证、截图、问题与修复。）
+### T1–T8（已完成，本回填前）
+
+- T1 领域层：提交 `924de09`，`comtool-sftp` 24 测试。
+- T2 文件系统抽象与传输引擎：含在 `1f40c95`，47 测试（engine 12+）。
+- T3/T4 连接与远端适配 + live 测试：提交 `1f40c95`，`live_sftp` 本机 127.0.0.1 实测全绿；LICENSES.md 补 russh-sftp 4.0.0、async-trait 0.1.92。
+- T5 面板状态机：提交 `f853ab7`，app 61 测试。
+- T6–T8 面板渲染 + 查看器/属性/权限窗口 + app 接线：本提交（egui 0.37 API 适配见各任务实施注记），workspace 测试全绿、新代码 clippy 零告警。
+- T10 的 VM 构建、截图与端到端回填待执行后追加。

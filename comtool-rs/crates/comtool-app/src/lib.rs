@@ -3,6 +3,8 @@
 
 pub mod app;
 pub mod sftp_pane;
+pub mod sftp_ui;
+pub mod sftp_windows;
 pub mod selftest_raw4;
 pub mod servers_ui;
 pub mod servers_view;

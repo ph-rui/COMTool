@@ -4,9 +4,11 @@
 //! 本模块只做状态、命令下发与回复轮询（`poll()` 每帧调用），不阻塞 UI。
 //! 状态句逐字对齐 C#。
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use comtool_conn::sftp::{ConflictUi, SftpHandle, conflict_pair, format_local, open_sftp};
 use comtool_core::SshSession;
@@ -32,18 +34,29 @@ pub struct Prompt {
     pub text: String,
 }
 
-/// 读取完成（供查看器打开）。
+/// 读取文件的用途：内建查看器，或缓存到本地后交给系统程序。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum ReadTarget {
+    #[default]
+    /// 内建查看器（按扩展名判断图片/文本）。
+    Viewer,
+    /// 缓存到本地路径；`program` 为要启动的程序（None = 系统默认）。
+    Cache(PathBuf, Option<String>),
+}
+
+/// 读取完成（供查看器/缓存动作消费）。
 #[derive(Debug, Clone)]
 pub struct CompletedRead {
     pub name: String,
     pub path: String,
     pub bytes: Vec<u8>,
     pub err: Option<String>,
+    pub target: ReadTarget,
 }
 
 /// 操作类型（回复时拼状态句用）。
 #[derive(Debug, Clone, Default, PartialEq)]
-enum OpKind {
+pub enum OpKind {
     #[default]
     None,
     NewFolder(String),
@@ -97,10 +110,16 @@ pub struct SftpPane {
     pub cancel_flag: Arc<AtomicBool>,
     // 查看器读取
     read_rx: Option<mpsc::Receiver<Result<Vec<u8>, String>>>,
-    read_meta: Option<(String, String)>,
+    read_meta: Option<(String, String, ReadTarget, Option<PathBuf>)>,
     pub completed_reads: Vec<CompletedRead>,
     // 行内输入
     pub prompt: Option<Prompt>,
+    /// 工具条「删除」二次确认 armed 状态（首次点击变 armed，再次执行）。
+    pub delete_armed: bool,
+    /// 最近一次 chmod 操作结果（权限窗口消费后关窗；C# 写回期间标题变化同）。
+    pub last_op: Option<(OpKind, bool)>,
+    /// 截图钩子：传输开始 N ms 后自动取消（COMTOOL_RS_SFTP_CANCEL_AFTER_MS）。
+    cancel_deadline: Option<Instant>,
 }
 
 impl SftpPane {
@@ -143,6 +162,9 @@ impl SftpPane {
             read_meta: None,
             completed_reads: Vec::new(),
             prompt: None,
+            delete_armed: false,
+            last_op: None,
+            cancel_deadline: None,
         }
     }
 
@@ -182,6 +204,15 @@ impl SftpPane {
     /// 每帧轮询全部回复通道。返回是否需要重绘。
     pub fn poll(&mut self) -> bool {
         let mut dirty = false;
+
+        // 截图钩子：传输 N ms 后自动取消
+        if self.transferring
+            && let Some(deadline) = self.cancel_deadline
+            && Instant::now() >= deadline
+        {
+            self.cancel_deadline = None;
+            self.cancel_transfer();
+        }
 
         // 连接结果
         if self.status_rx.is_some()
@@ -253,6 +284,7 @@ impl SftpPane {
             && let Ok(r) = rx.try_recv()
         {
             let what = std::mem::replace(&mut self.op_what, OpKind::None);
+            let ok = r.is_ok();
             match r {
                 Ok(()) => {
                     self.status_text = match &what {
@@ -277,23 +309,26 @@ impl SftpPane {
                     };
                 }
             }
+            if matches!(what, OpKind::Chmod(_)) {
+                self.last_op = Some((what, ok));
+            }
             dirty = true;
         }
 
         // 传输进度（结束后迟到的报告忽略，C# 同）
-        if self.transferring {
-            if self.progress_rx.is_some() {
-                let mut last = None;
-                while let Ok(p) = self.progress_rx.as_ref().unwrap().try_recv() {
-                    last = Some(p);
+        if self.transferring
+            && let Some(rx) = self.progress_rx.as_ref()
+        {
+            let mut last = None;
+            while let Ok(p) = rx.try_recv() {
+                last = Some(p);
+            }
+            if let Some(p) = last {
+                if matches!(p.stage, Stage::Transferring) {
+                    self.status_text = format!("Transferring {}", p.file_name);
                 }
-                if let Some(p) = last {
-                    if matches!(p.stage, Stage::Transferring) {
-                        self.status_text = format!("Transferring {}", p.file_name);
-                    }
-                    self.transfer_progress = Some(p);
-                    dirty = true;
-                }
+                self.transfer_progress = Some(p);
+                dirty = true;
             }
         }
 
@@ -306,6 +341,7 @@ impl SftpPane {
             self.conflict_ctx = None;
             self.apply_to_all = false;
             self.never_ask_again = false;
+            self.cancel_deadline = None;
             let dir = self.transfer_dir.take();
             match r {
                 Ok(outcome) => {
@@ -348,14 +384,14 @@ impl SftpPane {
         if let Some(rx) = self.read_rx.take()
             && let Ok(r) = rx.try_recv()
         {
-            let (name, path) = self.read_meta.take().unwrap_or_default();
+            let (name, path, target, _cache) = self.read_meta.take().unwrap_or_default();
             match r {
                 Ok(bytes) => {
-                    self.completed_reads.push(CompletedRead { name, path, bytes, err: None });
+                    self.completed_reads.push(CompletedRead { name, path, bytes, err: None, target });
                 }
                 Err(e) => {
                     self.status_text = format!("Read failed: {e}");
-                    self.completed_reads.push(CompletedRead { name, path, bytes: Vec::new(), err: Some(e) });
+                    self.completed_reads.push(CompletedRead { name, path, bytes: Vec::new(), err: Some(e), target });
                 }
             }
             dirty = true;
@@ -451,7 +487,7 @@ impl SftpPane {
             }
         });
         let sel = self.selected.clone();
-        self.entries = v.into_iter().map(|e| e.clone()).collect();
+        self.entries = v.into_iter().cloned().collect();
         if let Some(s) = sel {
             self.selected = if self.entries.iter().any(|e| e.path == s) {
                 Some(s)
@@ -571,10 +607,21 @@ impl SftpPane {
         self.transfer_decision = None;
         let (ptx, prx) = mpsc::channel();
         self.progress_rx = Some(prx);
-        let options = TransferOptions {
+        let mut options = TransferOptions {
             follow_symlinks: self.follow_links,
             ..Default::default()
         };
+        // 截图/验收钩子：限速与定时取消（生产环境不设，行为不变）。
+        if let Ok(v) = std::env::var("COMTOOL_RS_SFTP_THROTTLE_KBPS")
+            && let Ok(n) = v.trim().parse::<u32>()
+        {
+            options.throttle_kbps = Some(n);
+        }
+        if let Ok(v) = std::env::var("COMTOOL_RS_SFTP_CANCEL_AFTER_MS")
+            && let Ok(ms) = v.trim().parse::<u64>()
+        {
+            self.cancel_deadline = Some(Instant::now() + Duration::from_millis(ms));
+        }
         let request = TransferRequest::new(direction, sources, target);
         self.transfer_rx = Some(h.transfer(request, options, ptx, worker, Arc::clone(&self.cancel_flag)));
         self.transferring = true;
@@ -622,12 +669,20 @@ impl SftpPane {
 
     // ── 查看器读取 ────────────────────────────────────────────────
 
-    pub fn read_for_viewer(&mut self, entry: &Entry, max_bytes: u64) {
+    /// 异步读取远端文件字节（查看器或缓存动作）。
+    pub fn read_file_async(
+        &mut self,
+        entry: &Entry,
+        max_bytes: u64,
+        target: ReadTarget,
+        cache: Option<PathBuf>,
+    ) {
         let Some(h) = self.handle.as_ref() else {
             self.status_text = "SFTP not connected".into();
             return;
         };
-        self.read_meta = Some((entry.name.clone(), entry.path.clone()));
+        self.read_meta =
+            Some((entry.name.clone(), entry.path.clone(), target, cache));
         self.read_rx = Some(h.read_file(&entry.path, max_bytes));
     }
 
@@ -667,7 +722,7 @@ pub fn size_kb_text(e: &Entry) -> String {
     if e.is_dir {
         String::new()
     } else {
-        ((e.size + 1023) / 1024).to_string()
+        e.size.div_ceil(1024).to_string()
     }
 }
 

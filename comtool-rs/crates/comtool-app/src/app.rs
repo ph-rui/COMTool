@@ -17,10 +17,16 @@ use comtool_core::{
     AppConfig, SerialSession, SshSession, TcpSession, TcpTarget, TelnetSession, resolve_passwd_enc,
     resolve_session_password, store_passwd_enc, store_session_password,
 };
+use comtool_sftp::classifier::{FileKind, classify};
+use comtool_sftp::cache::cache_path;
+use comtool_sftp::{Direction, Entry, Permission};
 use comtool_term::FontSet;
 
 use crate::servers_ui::{ServerKind, ServerManager};
 use crate::sidebar::{ConnState, SessionKind, SidebarTab};
+use crate::sftp_pane::{CompletedRead, Prompt, PromptMode, ReadTarget, SftpPane};
+use crate::sftp_ui::{OpenMode, SftpAct};
+use crate::sftp_windows::{self, SftpWindows};
 use crate::tabs::{Tab, status_text};
 use crate::zmodem_dialog::ZmodemSendDialog;
 use crate::zmodem_tab::PendingSend;
@@ -287,6 +293,29 @@ pub struct ComtoolApp {
     pub tcp_client_error: Option<String>,
     /// 非 Windows 的 Zmodem 发送文件选择弹窗。
     pub zmodem_dialog: ZmodemSendDialog,
+    /// SFTP 附属窗口：图像/文本查看器、属性、权限（M2-WP5）。
+    pub sftp_windows: SftpWindows,
+    /// 「打开方式...」选定程序前的目标条目（非 Windows 行内输入）。
+    sftp_open_with: Option<Entry>,
+    /// SFTP 验收钩子（COMTOOL_RS_SFTP_*，首帧解析一次）。
+    sftp_demo: Option<SftpDemo>,
+}
+
+/// SFTP 截图验收的排队动作（每项执行一次）。
+#[derive(Clone, Debug)]
+struct SftpDemo {
+    /// 连接就绪后先导航到的远端目录。
+    path: Option<String>,
+    action: Option<SftpDemoAction>,
+}
+
+#[derive(Clone, Debug)]
+enum SftpDemoAction {
+    Upload(Vec<String>),
+    Download { remote: String, local: String },
+    View(String),
+    Props(String),
+    Perm(String, String),
 }
 
 impl ComtoolApp {
@@ -312,6 +341,9 @@ impl ComtoolApp {
             sidebar_tab: SidebarTab::default(),
             tcp_client_error: None,
             zmodem_dialog: ZmodemSendDialog::new(),
+            sftp_windows: SftpWindows::new(),
+            sftp_open_with: None,
+            sftp_demo: None,
         }
     }
 
@@ -677,6 +709,7 @@ impl ComtoolApp {
         if idx >= self.tabs.len() {
             return;
         }
+        let tab_id = self.tabs[idx].id;
         // 先写取消序列，再关连接（顺序与 C# 一致）。
         if let Some(tab) = self.tabs.get_mut(idx) {
             tab.cancel_zmodem();
@@ -684,6 +717,8 @@ impl ComtoolApp {
         if let Some(mut conn) = self.tabs[idx].conn.take() {
             conn.close();
         }
+        // SFTP 面板随 tab 释放：句柄 drop 触发 worker 的 Shutdown。
+        self.sftp_windows.close_tab(tab_id);
         self.tabs.remove(idx);
         if self.tabs.is_empty() {
             self.active = 0;
@@ -1163,6 +1198,420 @@ impl ComtoolApp {
         }
     }
 
+    // ── SFTP 面板与附属窗口（M2-WP5）─────────────────────────────────────
+
+    fn tab_pane(&self, tab_id: u64) -> Option<&SftpPane> {
+        self.tabs.iter().find(|t| t.id == tab_id)?.sftp.as_ref()
+    }
+
+    fn tab_pane_mut(&mut self, tab_id: u64) -> Option<&mut SftpPane> {
+        self.tabs.iter_mut().find(|t| t.id == tab_id)?.sftp.as_mut()
+    }
+
+    fn set_pane_status(&mut self, tab_id: u64, text: String) {
+        if let Some(p) = self.tab_pane_mut(tab_id) {
+            p.set_status(text);
+        }
+    }
+
+    fn set_pane_prompt(&mut self, tab_id: u64, mode: PromptMode, title: &str) {
+        if let Some(p) = self.tab_pane_mut(tab_id) {
+            p.prompt = Some(Prompt {
+                mode,
+                title: title.to_string(),
+                ok_label: "确定".into(),
+                cancel_label: "取消".into(),
+                text: String::new(),
+            });
+        }
+    }
+
+    /// 打开远端条目（双击/右键「打开」，对齐 C# OpenEntryAsync）。
+    pub fn open_sftp_entry(&mut self, tab_id: u64, entry: Entry, mode: OpenMode) {
+        if entry.is_dir || entry.is_symlink {
+            if let Some(p) = self.tab_pane_mut(tab_id) {
+                p.enter(&entry.path);
+            }
+            return;
+        }
+        match mode {
+            OpenMode::Auto => {
+                let max = match classify(&entry.name) {
+                    FileKind::Image => Some(sftp_windows::MAX_IMAGE_BYTES),
+                    FileKind::Text => Some(sftp_windows::MAX_TEXT_BYTES),
+                    FileKind::Other => None,
+                };
+                match max {
+                    Some(limit) if entry.size <= limit => {
+                        self.pane_read(tab_id, &entry, limit)
+                    }
+                    Some(_) => {
+                        self.set_pane_status(
+                            tab_id,
+                            format!("Too large for the built-in viewer: {}", entry.name),
+                        );
+                        self.sftp_cache_open(tab_id, entry, None);
+                    }
+                    None => self.sftp_cache_open(tab_id, entry, None),
+                }
+            }
+            OpenMode::TextEditor => {
+                self.sftp_cache_open(tab_id, entry, Some(sftp_windows::text_editor_program()))
+            }
+            OpenMode::With(program) => self.sftp_cache_open(tab_id, entry, Some(program)),
+            OpenMode::SystemDefault => self.sftp_cache_open(tab_id, entry, None),
+        }
+    }
+
+    fn pane_read(&mut self, tab_id: u64, entry: &Entry, max: u64) {
+        if let Some(p) = self.tab_pane_mut(tab_id) {
+            p.read_file_async(entry, max, ReadTarget::Viewer, None);
+        }
+    }
+
+    /// 缓存到本地后交系统程序打开（C# DownloadToCacheAsync + launcher）。
+    fn sftp_cache_open(&mut self, tab_id: u64, entry: Entry, program: Option<String>) {
+        let home = self
+            .tab_pane(tab_id)
+            .map(|p| p.home.clone())
+            .unwrap_or_default();
+        let cache = cache_path(
+            &comtool_core::config::config_dir().join("remote-cache"),
+            &home,
+            &entry.path,
+        );
+        if let Some(p) = self.tab_pane_mut(tab_id) {
+            p.read_file_async(&entry, u64::MAX, ReadTarget::Cache(cache, program), None);
+        }
+    }
+
+    /// 取回查看器/缓存读取结果（每帧 drain，返回本帧是否有活动）。
+    fn drain_sftp_reads(&mut self) -> bool {
+        let mut done: Vec<(u64, Vec<CompletedRead>)> = Vec::new();
+        for tab in self.tabs.iter_mut() {
+            let Some(pane) = tab.sftp.as_mut() else { continue };
+            if pane.completed_reads.is_empty() {
+                continue;
+            }
+            done.push((tab.id, std::mem::take(&mut pane.completed_reads)));
+        }
+        let had = !done.is_empty();
+        for (tab_id, reads) in done {
+            for read in reads {
+                if read.err.is_some() {
+                    continue; // 状态行已由面板写好
+                }
+                match &read.target {
+                    ReadTarget::Viewer => {
+                        if matches!(classify(&read.name), FileKind::Image) {
+                            self.sftp_windows.open_image(tab_id, read.name, read.bytes);
+                        } else {
+                            self.sftp_windows.open_text(tab_id, read.name, read.bytes);
+                        }
+                    }
+                    ReadTarget::Cache(cache, program) => {
+                        if let Some(parent) = cache.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        if let Err(e) = std::fs::write(cache, &read.bytes) {
+                            self.set_pane_status(tab_id, format!("Cache failed: {e}"));
+                            continue;
+                        }
+                        self.set_pane_status(tab_id, format!("Cached: {}", read.name));
+                        if sftp_windows::launch_local(cache, program.as_deref()).is_err() {
+                            self.set_pane_status(
+                                tab_id,
+                                format!("Could not open: {}", cache.display()),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        had
+    }
+
+    /// 面板渲染期收集的动作，绘制结束后统一执行。
+    pub fn apply_sftp_act(&mut self, ctx: &egui::Context, tab_id: u64, act: SftpAct) {
+        match act {
+            SftpAct::UploadFiles(paths) => {
+                let files = if paths.is_empty() {
+                    self.sftp_pick_files(tab_id)
+                } else {
+                    paths
+                };
+                if files.is_empty() {
+                    return;
+                }
+                let cur = self
+                    .tab_pane(tab_id)
+                    .map(|p| p.path_input.clone())
+                    .unwrap_or_default();
+                if cur.is_empty() {
+                    return;
+                }
+                if let Some(p) = self.tab_pane_mut(tab_id) {
+                    p.start_transfer(Direction::Upload, files, cur);
+                }
+            }
+            SftpAct::DownloadTo(dir) => {
+                let dir = if dir.is_empty() {
+                    self.sftp_pick_folder(tab_id)
+                } else {
+                    dir
+                };
+                if dir.is_empty() {
+                    return;
+                }
+                let Some(entry) = self.tab_pane(tab_id).and_then(|p| p.selected_entry()).cloned()
+                else {
+                    return;
+                };
+                if let Some(p) = self.tab_pane_mut(tab_id) {
+                    p.start_transfer(Direction::Download, vec![entry.path], dir);
+                }
+            }
+            SftpAct::Open(entry, mode) => {
+                if let OpenMode::With(program) = &mode
+                    && program.is_empty()
+                {
+                    // 「打开方式...」：先选程序。Windows 原生对话框，其余行内输入。
+                    self.sftp_open_with = Some(entry.clone());
+                    #[cfg(windows)]
+                    {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .set_title("选择用于打开文件的程序")
+                            .pick_file()
+                        {
+                            self.sftp_open_with = None;
+                            let prog = p.to_string_lossy().into_owned();
+                            self.open_sftp_entry(tab_id, entry, OpenMode::With(prog));
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        self.set_pane_prompt(
+                            tab_id,
+                            PromptMode::OpenWith,
+                            "选择用于打开文件的程序",
+                        );
+                    }
+                } else {
+                    self.open_sftp_entry(tab_id, entry, mode);
+                }
+            }
+            SftpAct::OpenWithProgram(program) => {
+                let Some(entry) = self.sftp_open_with.take() else {
+                    return;
+                };
+                let program = program.trim().to_string();
+                if program.is_empty() {
+                    return;
+                }
+                self.sftp_cache_open(tab_id, entry, Some(program));
+            }
+            SftpAct::CopyPath(path) => {
+                self.set_pane_status(tab_id, format!("Path copied: {path}"));
+                ctx.copy_text(path);
+            }
+            SftpAct::SendPath(path) => {
+                let mut sent = false;
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id)
+                    && let Some(conn) = t.conn.as_ref()
+                {
+                    conn.tx(path.as_bytes());
+                    sent = true;
+                }
+                // 无活动终端时静默（C# PathToTerminal 未接线同语义）。
+                if sent {
+                    self.set_pane_status(tab_id, format!("Path sent to terminal: {path}"));
+                }
+            }
+            SftpAct::NewFolder(name) => {
+                if let Some(p) = self.tab_pane_mut(tab_id) {
+                    p.new_folder(&name);
+                }
+            }
+            SftpAct::NewFile(name) => {
+                if let Some(p) = self.tab_pane_mut(tab_id) {
+                    p.new_file(&name);
+                }
+            }
+            SftpAct::Rename(name) => {
+                if let Some(p) = self.tab_pane_mut(tab_id) {
+                    p.rename_selected(&name);
+                }
+            }
+            SftpAct::Props(entry) => self.sftp_windows.open_props(tab_id, entry),
+            SftpAct::Perm(entry) => self.sftp_windows.open_perm(tab_id, entry),
+        }
+    }
+
+    /// 上传来源选择：Windows 原生多选对话框；其他平台行内输入（允许目录）。
+    fn sftp_pick_files(&mut self, tab_id: u64) -> Vec<String> {
+        #[cfg(windows)]
+        {
+            rfd::FileDialog::new()
+                .set_title("上传到当前文件夹")
+                .pick_files()
+                .map(|v| v.into_iter().map(|p| p.to_string_lossy().into_owned()).collect())
+                .unwrap_or_default()
+        }
+        #[cfg(not(windows))]
+        {
+            self.set_pane_prompt(tab_id, PromptMode::UploadPath, "上传到当前文件夹（每行一个路径，可用目录）");
+            Vec::new()
+        }
+    }
+
+    /// 下载目标目录选择：Windows 原生对话框；其他平台行内输入。
+    fn sftp_pick_folder(&mut self, tab_id: u64) -> String {
+        #[cfg(windows)]
+        {
+            rfd::FileDialog::new()
+                .set_title("选择下载到本地目录")
+                .pick_folder()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        }
+        #[cfg(not(windows))]
+        {
+            self.set_pane_prompt(tab_id, PromptMode::DownloadPath, "下载到本地目录（输入完整路径）");
+            String::new()
+        }
+    }
+
+    /// 解析 SFTP 验收钩子（截图脚本用；生产环境不设，行为不变）。
+    fn parse_sftp_demo() -> Option<SftpDemo> {
+        let mut demo = SftpDemo { path: None, action: None };
+        if let Ok(v) = std::env::var("COMTOOL_RS_SFTP_PATH")
+            && !v.trim().is_empty()
+        {
+            demo.path = Some(comtool_sftp::normalize(v.trim()));
+        }
+        if let Ok(v) = std::env::var("COMTOOL_RS_SFTP_UPLOAD")
+            && !v.trim().is_empty()
+        {
+            demo.action = Some(SftpDemoAction::Upload(
+                v.split(',')
+                    .map(|x| x.trim().to_string())
+                    .filter(|x| !x.is_empty())
+                    .collect(),
+            ));
+        }
+        if let Ok(v) = std::env::var("COMTOOL_RS_SFTP_DOWNLOAD")
+            && let Some((r, l)) = v.split_once('|')
+        {
+            demo.action = Some(SftpDemoAction::Download {
+                remote: r.trim().to_string(),
+                local: l.trim().to_string(),
+            });
+        }
+        if let Ok(v) = std::env::var("COMTOOL_RS_SFTP_VIEW")
+            && !v.trim().is_empty()
+        {
+            demo.action = Some(SftpDemoAction::View(v.trim().to_string()));
+        }
+        if let Ok(v) = std::env::var("COMTOOL_RS_SFTP_PROPS")
+            && !v.trim().is_empty()
+        {
+            demo.action = Some(SftpDemoAction::Props(v.trim().to_string()));
+        }
+        if let Ok(v) = std::env::var("COMTOOL_RS_SFTP_CHMOD")
+            && let Some((p, o)) = v.split_once('|')
+        {
+            demo.action = Some(SftpDemoAction::Perm(
+                p.trim().to_string(),
+                o.trim().to_string(),
+            ));
+        }
+        (demo.path.is_some() || demo.action.is_some()).then_some(demo)
+    }
+
+    /// 驱动验收钩子：导航 → 等列表就绪 → 执行动作（每项一次）。
+    fn pump_sftp_demo(&mut self) {
+        if self.sftp_demo.is_none() {
+            return;
+        }
+        let Some(tab_id) = self.tabs.get(self.active).map(|t| t.id) else {
+            return;
+        };
+        let ready = self
+            .tab_pane(tab_id)
+            .map(|p| p.is_ready() && !p.transferring && !p.path_input.is_empty())
+            .unwrap_or(false);
+        if !ready {
+            return;
+        }
+        if self.sftp_demo.as_ref().unwrap().path.is_some() {
+            let want = self.sftp_demo.as_ref().unwrap().path.clone().unwrap();
+            let cur = self
+                .tab_pane(tab_id)
+                .map(|p| p.path_input.clone())
+                .unwrap_or_default();
+            if cur != want {
+                if let Some(p) = self.tab_pane_mut(tab_id) {
+                    p.navigate(&want);
+                }
+                return;
+            }
+            self.sftp_demo.as_mut().unwrap().path = None;
+        }
+        let Some(action) = self.sftp_demo.as_ref().and_then(|d| d.action.clone()) else {
+            return;
+        };
+        match &action {
+            SftpDemoAction::Upload(paths) => {
+                let paths = paths.clone();
+                let cur = self
+                    .tab_pane(tab_id)
+                    .map(|p| p.path_input.clone())
+                    .unwrap_or_default();
+                if let Some(p) = self.tab_pane_mut(tab_id) {
+                    p.start_transfer(Direction::Upload, paths, cur);
+                }
+                self.sftp_demo.as_mut().unwrap().action = None;
+            }
+            SftpDemoAction::Download { remote, local } => {
+                let (remote, local) = (remote.clone(), local.clone());
+                if let Some(p) = self.tab_pane_mut(tab_id) {
+                    p.start_transfer(Direction::Download, vec![remote], local);
+                }
+                self.sftp_demo.as_mut().unwrap().action = None;
+            }
+            SftpDemoAction::View(_) | SftpDemoAction::Props(_) | SftpDemoAction::Perm(_, _) => {
+                let target = match &action {
+                    SftpDemoAction::View(p) | SftpDemoAction::Props(p) => p.clone(),
+                    SftpDemoAction::Perm(p, _) => p.clone(),
+                    _ => unreachable!(),
+                };
+                let entry = self
+                    .tab_pane(tab_id)
+                    .and_then(|p| p.entries.iter().find(|e| e.path == target))
+                    .cloned();
+                let Some(entry) = entry else { return }; // 等列表加载
+                match action {
+                    SftpDemoAction::View(_) => {
+                        self.open_sftp_entry(tab_id, entry, OpenMode::Auto)
+                    }
+                    SftpDemoAction::Props(_) => self.sftp_windows.open_props(tab_id, entry),
+                    SftpDemoAction::Perm(_, octal) => {
+                        self.sftp_windows.open_perm(tab_id, entry);
+                        if let Some(w) = self.sftp_windows.perm.as_mut()
+                            && let Some(m) = Permission::from_octal_text(&octal)
+                        {
+                            w.permission = m;
+                            w.rwx_text = m.to_rwx();
+                            w.octal_text = m.to_octal_text();
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                self.sftp_demo.as_mut().unwrap().action = None;
+            }
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         // 服务器日志入行与运行时限（窗口关闭时也要计时/停止）。
@@ -1170,6 +1619,16 @@ impl ComtoolApp {
         self.servers.tick(std::time::Instant::now());
         let dirty = self.pump_all();
         if dirty {
+            ctx.request_repaint();
+        }
+        // SFTP：SSH 断开后侧栏退回会话页；驱动验收钩子；取回查看器字节。
+        if self.sidebar_tab == SidebarTab::SshBrowser
+            && !crate::sftp_ui::sftp_rail_visible(self.tabs.get(self.active))
+        {
+            self.sidebar_tab = SidebarTab::Sessions;
+        }
+        self.pump_sftp_demo();
+        if self.drain_sftp_reads() {
             ctx.request_repaint();
         }
 
@@ -1208,6 +1667,15 @@ impl ComtoolApp {
                         {
                             self.open_tcp_session(&s);
                         }
+                    } else if let Some(key) = item.strip_prefix("ssh:")
+                        && let Some(s) = self
+                            .cfg
+                            .ssh_sessions
+                            .iter()
+                            .find(|s| s.key == key)
+                            .cloned()
+                    {
+                        self.open_ssh_session(&s);
                     }
                 }
             }
@@ -1259,6 +1727,22 @@ impl ComtoolApp {
                         }
                     }
                 }
+            }
+            // COMTOOL_RS_DEMO_SFTP=1：切到 SSH 浏览器轨道页并解析 SFTP 验收动作。
+            if std::env::var("COMTOOL_RS_DEMO_SFTP").is_ok()
+                && self.sftp_demo.is_none()
+            {
+                self.sftp_demo = Self::parse_sftp_demo();
+                let has_sftp_tab = self
+                    .tabs
+                    .get(self.active)
+                    .is_some_and(|t| t.sftp.is_some());
+                if !has_sftp_tab
+                    && let Some(s) = self.cfg.ssh_sessions.first().cloned()
+                {
+                    self.open_ssh_session(&s);
+                }
+                self.sidebar_tab = SidebarTab::SshBrowser;
             }
         }
 
@@ -1361,6 +1845,9 @@ impl ComtoolApp {
 
         // ── 服务器管理窗口（独立顶层 viewport；关闭不停止服务）──
         crate::servers_view::draw_servers_window(self, &ctx);
+
+        // ── SFTP 附属窗口（查看器/属性/权限，独立 viewport）──
+        crate::sftp_windows::draw_sftp_windows(self, &ctx);
 
         // ── 非 Windows 的 Zmodem 发送文件选择窗 ──
         #[cfg(not(windows))]

@@ -199,14 +199,26 @@ pub enum SidebarTab {
     #[default]
     Sessions,
     Tools,
+    /// SSH 浏览器（SFTP 面板）；仅当活动 tab 是已连接的 SSH 会话时可见（C# 同）。
+    SshBrowser,
 }
 
 pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     let tab_states = app.tab_states();
     let sections = build_sections(&app.cfg, &app.ports, &tab_states);
-    egui::Panel::left("comtool_sidebar")
-        .default_size(260.0)
-        .show(ui, |ui| {
+    // SSH 浏览器页与会话页各用一份 Panel 状态：宽度互相独立（C# 同）。
+    let panel = if app.sidebar_tab == SidebarTab::SshBrowser {
+        egui::Panel::left("comtool_sftp_browser")
+            .default_size(460.0)
+            .min_size(320.0)
+            .max_size(720.0)
+    } else {
+        egui::Panel::left("comtool_sidebar")
+            .default_size(260.0)
+            .min_size(160.0)
+            .max_size(560.0)
+    };
+    panel.show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(
                     egui::vec2(36.0, ui.available_height()),
@@ -234,12 +246,28 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                         {
                             app.sidebar_tab = SidebarTab::Tools;
                         }
+                        // C# rail 的「SSH browser」图标：只有选中 SSH tab 且已连接时出现。
+                        let sftp_visible =
+                            crate::sftp_ui::sftp_rail_visible(app.tabs.get(app.active));
+                        if sftp_visible
+                            && ui
+                                .add_sized(
+                                    [32.0, 28.0],
+                                    egui::Button::new(egui::RichText::new("SF").size(11.0))
+                                        .selected(app.sidebar_tab == SidebarTab::SshBrowser),
+                                )
+                                .on_hover_text("SSH 浏览器（SFTP 文件）")
+                                .clicked()
+                        {
+                            app.sidebar_tab = SidebarTab::SshBrowser;
+                        }
                     },
                 );
                 ui.separator();
                 ui.vertical(|ui| match app.sidebar_tab {
                     SidebarTab::Sessions => draw_sessions(app, ui, &sections),
                     SidebarTab::Tools => draw_tools(app, ui),
+                    SidebarTab::SshBrowser => crate::sftp_ui::draw_sftp_pane(app, ui),
                 });
             });
         });
