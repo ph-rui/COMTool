@@ -36,6 +36,29 @@ pub trait Conn: Send {
         None
     }
 
+    /// 是否 TCP 服务端（多客户端管理）。串口/SSH/TCP 客户端为 false。
+    fn is_server(&self) -> bool {
+        false
+    }
+
+    /// 服务端当前客户端端点列表（按端点序数升序）；非服务端为空。
+    fn clients(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// 服务端当前选中的客户端端点；未选中为 None。
+    fn selected_client(&self) -> Option<String> {
+        None
+    }
+
+    /// 选择客户端：`None` 清除；`Some(未知端点)` → Err（C# 原文）。
+    fn select_client(&self, _endpoint: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// 断开客户端：`Some(端点)` 只断该客户端；`None` 断开全部。
+    fn disconnect_client(&self, _endpoint: Option<&str>) {}
+
     /// 幂等：置 stop、取走端口句柄（关闭）、status=Closed。
     fn close(&mut self);
 }

@@ -7,8 +7,9 @@
 //! - 写句柄与读线程共享 socket 的两个 clone；`close()` 先置 `Closed` 再
 //!   `shutdown(Both)` 唤醒阻塞读，读线程不会覆盖关闭消息。
 
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
@@ -290,6 +291,302 @@ pub fn open_tcp_client(opts: &TcpClientOptions) -> Result<TcpClientConn, AppErro
         close_msg: msg,
         stop,
         reconnecting,
+        rx,
+    })
+}
+
+// ── TCP 服务端（C# `TcpServerSession`）──
+
+const SERVER_POLL: Duration = Duration::from_millis(20);
+
+struct Reg {
+    listener: Option<TcpListener>,
+    /// 端点（`ip:port`）→ 写句柄；`BTreeMap` 即序数升序（C# `StringComparer.Ordinal`）。
+    clients: BTreeMap<String, TcpStream>,
+    selected: Option<String>,
+}
+
+pub struct TcpServerConn {
+    port: u16,
+    reg: Arc<Mutex<Reg>>,
+    status: Arc<AtomicU8>,
+    close_msg: Arc<Mutex<String>>,
+    stop: Arc<AtomicBool>,
+    rx: mpsc::Receiver<Vec<u8>>,
+}
+
+impl TcpServerConn {
+    /// 实际监听端口（入参为 0 时为系统分配的临时端口）。
+    pub fn bound_port(&self) -> u16 {
+        self.port
+    }
+}
+
+impl Conn for TcpServerConn {
+    fn kind(&self) -> &'static str {
+        "tcp"
+    }
+
+    fn rx(&self) -> &mpsc::Receiver<Vec<u8>> {
+        &self.rx
+    }
+
+    fn tx(&self, bytes: &[u8]) {
+        if self.status.load(Ordering::SeqCst) != ST_OPEN {
+            return;
+        }
+        let targets: Vec<(String, TcpStream)> = {
+            let mut reg = self.reg.lock().unwrap();
+            match reg.selected.clone() {
+                Some(sel) => match reg.clients.get(&sel).and_then(|s| s.try_clone().ok()) {
+                    Some(c) => vec![(sel, c)],
+                    None => {
+                        // 选中客户端已消失：丢弃本次发送并清理选择（C# 抛错，登记偏离）。
+                        reg.selected = None;
+                        Vec::new()
+                    }
+                },
+                None => reg
+                    .clients
+                    .iter()
+                    .filter_map(|(k, s)| s.try_clone().ok().map(|c| (k.clone(), c)))
+                    .collect(),
+            }
+        };
+        let mut failed: Vec<String> = Vec::new();
+        for (key, mut s) in targets {
+            if s.write_all(bytes).is_err() {
+                failed.push(key);
+            }
+        }
+        if !failed.is_empty() {
+            let mut reg = self.reg.lock().unwrap();
+            for key in &failed {
+                if let Some(s) = reg.clients.remove(key) {
+                    let _ = s.shutdown(Shutdown::Both);
+                }
+                if reg.selected.as_deref() == Some(key.as_str()) {
+                    reg.selected = None;
+                }
+            }
+        }
+    }
+
+    fn status(&self) -> ConnStatus {
+        match self.status.load(Ordering::SeqCst) {
+            ST_OPEN => ConnStatus::Open,
+            ST_CLOSED => ConnStatus::Closed(self.close_msg.lock().unwrap().clone()),
+            _ => ConnStatus::Connecting,
+        }
+    }
+
+    fn status_line(&self) -> Option<String> {
+        if self.status.load(Ordering::SeqCst) != ST_OPEN {
+            return None;
+        }
+        let n = self.reg.lock().unwrap().clients.len();
+        if n == 0 {
+            Some(format!("监听 0.0.0.0:{}", self.port))
+        } else {
+            Some(format!("监听 0.0.0.0:{} · {n} 个客户端", self.port))
+        }
+    }
+
+    fn is_server(&self) -> bool {
+        true
+    }
+
+    fn clients(&self) -> Vec<String> {
+        self.reg.lock().unwrap().clients.keys().cloned().collect()
+    }
+
+    fn selected_client(&self) -> Option<String> {
+        self.reg.lock().unwrap().selected.clone()
+    }
+
+    fn select_client(&self, endpoint: Option<&str>) -> Result<(), String> {
+        let mut reg = self.reg.lock().unwrap();
+        match endpoint {
+            None => {
+                reg.selected = None;
+                Ok(())
+            }
+            Some(ep) => {
+                if reg.clients.contains_key(ep) {
+                    reg.selected = Some(ep.to_string());
+                    Ok(())
+                } else {
+                    Err("The selected TCP client is no longer connected.".into())
+                }
+            }
+        }
+    }
+
+    fn disconnect_client(&self, endpoint: Option<&str>) {
+        match endpoint {
+            Some(ep) => {
+                let mut reg = self.reg.lock().unwrap();
+                if let Some(s) = reg.clients.remove(ep) {
+                    let _ = s.shutdown(Shutdown::Both);
+                }
+                if reg.selected.as_deref() == Some(ep) {
+                    reg.selected = None;
+                }
+            }
+            None => {
+                let clients = {
+                    let mut reg = self.reg.lock().unwrap();
+                    reg.selected = None;
+                    std::mem::take(&mut reg.clients)
+                };
+                for (_, s) in clients {
+                    let _ = s.shutdown(Shutdown::Both);
+                }
+            }
+        }
+    }
+
+    fn close(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let clients = {
+            let mut reg = self.reg.lock().unwrap();
+            reg.listener = None; // drop 关闭监听 socket
+            reg.selected = None;
+            std::mem::take(&mut reg.clients)
+        };
+        for (_, s) in clients {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+        *self.close_msg.lock().unwrap() = String::new();
+        self.status.store(ST_CLOSED, Ordering::SeqCst);
+    }
+}
+
+fn accept_loop(
+    reg: Arc<Mutex<Reg>>,
+    tx: mpsc::Sender<Vec<u8>>,
+    stop: Arc<AtomicBool>,
+) {
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let accepted = {
+            let reg = reg.lock().unwrap();
+            match reg.listener.as_ref() {
+                Some(l) => match l.accept() {
+                    Ok(v) => Some(v),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => None,
+                    Err(_) => None, // 瞬时失败不停止监听（C# 同）
+                },
+                None => break,
+            }
+        };
+        if let Some((stream, addr)) = accepted {
+            let _ = stream.set_nodelay(true);
+            let key = addr.to_string();
+            let Ok(read_stream) = stream.try_clone() else {
+                continue;
+            };
+            {
+                let mut reg = reg.lock().unwrap();
+                if stop.load(Ordering::SeqCst) || reg.listener.is_none() {
+                    let _ = stream.shutdown(Shutdown::Both);
+                    continue;
+                }
+                reg.clients.insert(key.clone(), stream);
+            }
+            let reg2 = Arc::clone(&reg);
+            let tx2 = tx.clone();
+            let stop2 = Arc::clone(&stop);
+            let _ = thread::Builder::new()
+                .name("tcp-server-rx".into())
+                .spawn(move || client_loop(key, read_stream, reg2, tx2, &stop2));
+        }
+        thread::sleep(SERVER_POLL);
+    }
+}
+
+fn client_loop(
+    key: String,
+    mut stream: TcpStream,
+    reg: Arc<Mutex<Reg>>,
+    tx: mpsc::Sender<Vec<u8>>,
+    stop: &AtomicBool,
+) {
+    let mut buf = [0u8; READ_CHUNK];
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let deliver = {
+                    let reg = reg.lock().unwrap();
+                    match reg.selected.as_deref() {
+                        None => true,
+                        Some(sel) => sel == key,
+                    }
+                };
+                if deliver && tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    let mut reg = reg.lock().unwrap();
+    if let Some(s) = reg.clients.remove(&key) {
+        let _ = s.shutdown(Shutdown::Both);
+    }
+    if reg.selected.as_deref() == Some(key.as_str()) {
+        reg.selected = None;
+    }
+}
+
+/// 打开 TCP 服务端：监听 `0.0.0.0:{port}`（`0` 表示临时端口）。
+/// 端口 `<0`/`>65535` → C# 原文错误；绑定失败 → `TCP 服务端启动失败: {e}`。
+pub fn open_tcp_server(port: i32) -> Result<TcpServerConn, AppError> {
+    if !(0..=65535).contains(&port) {
+        return Err(AppError::Other(
+            "TCP server port must be between 1 and 65535.".into(),
+        ));
+    }
+    let listener = TcpListener::bind(("0.0.0.0", port as u16))
+        .map_err(|e| AppError::Other(format!("TCP 服务端启动失败: {e}")))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| AppError::Other(format!("TCP 服务端启动失败: {e}")))?;
+    let bound = listener
+        .local_addr()
+        .map(|a| a.port())
+        .unwrap_or(port as u16);
+
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let reg = Arc::new(Mutex::new(Reg {
+        listener: Some(listener),
+        clients: BTreeMap::new(),
+        selected: None,
+    }));
+    let stop = Arc::new(AtomicBool::new(false));
+    let status = Arc::new(AtomicU8::new(ST_OPEN));
+    let msg = Arc::new(Mutex::new(String::new()));
+
+    thread::Builder::new()
+        .name("tcp-server-accept".into())
+        .spawn({
+            let reg = Arc::clone(&reg);
+            let stop = Arc::clone(&stop);
+            move || accept_loop(reg, tx, stop)
+        })
+        .map_err(|e| AppError::Other(format!("spawn tcp-server thread failed: {e}")))?;
+
+    Ok(TcpServerConn {
+        port: bound,
+        reg,
+        status,
+        close_msg: msg,
+        stop,
         rx,
     })
 }
