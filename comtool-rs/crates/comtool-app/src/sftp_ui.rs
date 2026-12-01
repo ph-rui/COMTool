@@ -21,7 +21,7 @@ use crate::sidebar::SidebarTab;
 
 pub const COL_SIZE: f32 = 58.0;
 pub const COL_MODIFIED: f32 = 98.0;
-pub const COL_PERM: f32 = 54.0;
+pub const COL_PERM: f32 = 66.0;
 pub const COL_OWNER: f32 = 70.0;
 const COL_FIXED: f32 = COL_SIZE + COL_MODIFIED + COL_PERM + COL_OWNER;
 const ROW_H: f32 = 20.0;
@@ -70,6 +70,22 @@ pub fn fallback_sidebar_tab(current: SidebarTab, can_show: bool) -> SidebarTab {
     } else {
         current
     }
+}
+
+/// 定宽列：egui 0.37 的 `allocate_ui_with_layout` 只按实际使用量推进
+/// 游标（文档注明），需要把剩余宽度也占住，否则下一列紧贴上一列文字。
+fn fixed_col(ui: &mut egui::Ui, w: f32, add: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(w, ROW_H),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            add(ui);
+            let rem = ui.available_size();
+            if rem.x > 0.5 {
+                ui.allocate_response(egui::vec2(rem.x, ROW_H), egui::Sense::hover());
+            }
+        },
+    );
 }
 
 /// 绘制 SFTP 面板（在侧栏 Panel 内容区调用）。
@@ -263,15 +279,11 @@ fn draw_pane_body(pane: &mut SftpPane, ui: &mut egui::Ui) -> Vec<SftpAct> {
                 RichText::new(format!("名称 {}", glyph(SortColumn::Name))).small(),
             )
             .frame(false);
-            ui.allocate_ui_with_layout(
-                egui::vec2(name_w, ROW_H),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    if ui.add(name_btn).clicked() {
-                        pane.set_sort(SortColumn::Name);
-                    }
-                },
-            );
+            fixed_col(ui, name_w, |ui| {
+                if ui.add(name_btn).clicked() {
+                    pane.set_sort(SortColumn::Name);
+                }
+            });
             for (col, w, title) in [
                 (SortColumn::Size, COL_SIZE, "大小 (KB)"),
                 (SortColumn::Modified, COL_MODIFIED, "最后修改"),
@@ -279,19 +291,15 @@ fn draw_pane_body(pane: &mut SftpPane, ui: &mut egui::Ui) -> Vec<SftpAct> {
             ] {
                 let g = glyph(col);
                 let btn = egui::Button::new(RichText::new(format!("{title} {g}")).small()).frame(false);
-                ui.allocate_ui_with_layout(egui::vec2(w, ROW_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                fixed_col(ui, w, |ui| {
                     if ui.add(btn).clicked() {
                         pane.set_sort(col);
                     }
                 });
             }
-            ui.allocate_ui_with_layout(
-                egui::vec2(COL_OWNER, ROW_H),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.label(RichText::new("所有者").small());
-                },
-            );
+            fixed_col(ui, COL_OWNER, |ui| {
+                ui.label(RichText::new("所有者").small());
+            });
         });
     }
     ui.separator();
@@ -325,33 +333,30 @@ fn draw_pane_body(pane: &mut SftpPane, ui: &mut egui::Ui) -> Vec<SftpAct> {
                     .horizontal(|ui| {
                         ui.set_height(ROW_H);
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(name_w, ROW_H),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                ui.add(egui::Label::new(name_rt).truncate());
-                            },
-                        );
+                        // 选中背景先画，避免盖住文字（egui 后画覆盖先画）。
+                        if is_sel {
+                            let r = egui::Rect::from_min_max(
+                                ui.cursor().min,
+                                ui.cursor().min + egui::vec2(name_w + COL_FIXED, ROW_H),
+                            );
+                            ui.painter().rect_filled(r, 0.0, Color32::from_rgb(0xdb, 0xea, 0xfe));
+                        }
+                        fixed_col(ui, name_w, |ui| {
+                            ui.add(egui::Label::new(name_rt).truncate());
+                        });
                         for (w, txt) in [
                             (COL_SIZE, size_kb_text(&e)),
                             (COL_MODIFIED, modified_text(&e)),
                             (COL_PERM, permission_text(&e)),
                             (COL_OWNER, e.owner.clone()),
                         ] {
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(w, ROW_H),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.add(egui::Label::new(RichText::new(txt).small()).truncate());
-                                },
-                            );
+                            fixed_col(ui, w, |ui| {
+                                ui.add(egui::Label::new(RichText::new(txt).small()).truncate());
+                            });
                         }
                     })
                     .response
                     .interact(Sense::click());
-                if is_sel {
-                    ui.painter().rect_filled(resp.rect, 0.0, Color32::from_rgb(0xdb, 0xea, 0xfe));
-                }
                 if resp.secondary_clicked() {
                     // 先选中再弹菜单（C# ApplyMenuVariant 语义）
                     if !is_sel {
