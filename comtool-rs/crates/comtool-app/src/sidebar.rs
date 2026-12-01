@@ -215,8 +215,6 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     } else {
         egui::Panel::left("comtool_sidebar")
             .default_size(260.0)
-            .min_size(160.0)
-            .max_size(560.0)
     };
     panel.show(ui, |ui| {
             ui.horizontal_top(|ui| {

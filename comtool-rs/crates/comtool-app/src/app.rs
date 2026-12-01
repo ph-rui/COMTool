@@ -1561,6 +1561,16 @@ impl ComtoolApp {
         if self.sftp_demo.is_none() {
             return;
         }
+        // 全部消费完就摘掉钩子，不再逐帧检查。
+        if let Some(d) = self.sftp_demo.as_ref()
+            && d.path.is_none()
+            && d.action.is_none()
+            && d.select.is_none()
+            && d.conflict.is_none()
+        {
+            self.sftp_demo = None;
+            return;
+        }
         let Some(tab_id) = self.tabs.get(self.active).map(|t| t.id) else {
             return;
         };
