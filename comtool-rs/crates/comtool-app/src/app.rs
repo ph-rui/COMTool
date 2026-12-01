@@ -1574,6 +1574,10 @@ impl ComtoolApp {
         let Some(tab_id) = self.tabs.get(self.active).map(|t| t.id) else {
             return;
         };
+        // 首帧连接未完成时会被回退逻辑送回会话页，连接就绪后补切回来。
+        if crate::sftp_ui::sftp_rail_visible(self.tabs.get(self.active)) {
+            self.sidebar_tab = SidebarTab::SshBrowser;
+        }
         // 冲突自动应答（截图：冲突面板出现后按设定处理）。
         // 放在就绪门槛前：冲突只会在传输中出现，而门槛要求 !transferring。
         if let Some(answer) = self.sftp_demo.as_ref().and_then(|d| d.conflict)
