@@ -57,6 +57,16 @@ $wall = (Get-Date) - $t0
 W ("build wall: {0}m{1}s rc={2}" -f $wall.Minutes, $wall.Seconds, $rc)
 
 if ($rc -eq 0) {
+    # WP4 verification peer: examples/peer.exe built in the same release profile.
+    cmd /c "call `"$vcvars`" && cargo build --release -p comtool-zmodem --example peer 2>&1" | Tee-Object -FilePath $log -Append
+    $rcPeer = $LASTEXITCODE
+    if ($rcPeer -eq 0 -and (Test-Path "$src\target\release\examples\peer.exe")) {
+        W ("peer: " + (Get-Item "$src\target\release\examples\peer.exe").Length + " bytes")
+        W "PEER-DONE"
+    } else {
+        W ("BUILD-FAIL peer example rc=" + $rcPeer)
+        exit 1
+    }
     $deploy = "C:\Users\zhangrui\COMTool-Rust"
     New-Item -ItemType Directory -Force -Path $deploy | Out-Null
     Copy-Item "$src\target\release\comtool-app.exe" $deploy -Force
