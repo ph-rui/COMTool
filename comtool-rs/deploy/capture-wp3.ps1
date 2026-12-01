@@ -18,6 +18,7 @@ public class SW3 {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
     public static IntPtr FindByPid(uint wantPid, string title) {
         IntPtr found = IntPtr.Zero;
         EnumWindows((h, l) => {
@@ -169,7 +170,8 @@ function StartApp([hashtable]$EnvVars) {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
         return $null
     }
-    [void][SW3]::SetWindowPos($main, [IntPtr]::Zero, 0, 0, 1600, 1000, 0x14)
+    [void][SW3]::ShowWindow($main, 3)
+    [void][SW3]::SetWindowPos($main, [IntPtr]::Zero, 0, 0, 1920, 1040, 0x14)
     [void][SW3]::SetForegroundWindow($main)
     return $p
 }

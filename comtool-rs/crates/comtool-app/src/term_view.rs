@@ -163,8 +163,12 @@ pub fn draw_term(
     let m = raster_metrics(fonts);
 
     // 1) 随可用区域调整网格列/行
+    //
+    // 左侧留 PAD_X：第 0 列字形（如 `C`、`W`、`l`）的字面本来就贴着单元格
+    // 左缘，面板裁剪会把笔画切掉几个像素（Windows 全屏截图可见首字母缺半）。
+    const PAD_X: f32 = 4.0;
     let avail = ui.available_size_before_wrap();
-    let cols = ((avail.x / m.char_w).floor() as u16).clamp(10, 300);
+    let cols = (((avail.x - PAD_X) / m.char_w).floor() as u16).clamp(10, 300);
     let rows = ((avail.y / m.char_h).floor() as u16).clamp(3, 150);
     if tab.term.size() != (cols, rows) {
         tab.term.resize(cols, rows);
@@ -220,12 +224,12 @@ pub fn draw_term(
     // 3) 帧模型（宽字符 ink 居中 dy 在此缓存）
     let frame = build_frame(&tab.term, fonts, &mut tab.off, &m);
     let (tc, tr) = tab.term.size();
-    let w = ((tc as f32) * m.char_w).round() as f32;
+    let w = ((tc as f32) * m.char_w).round() as f32 + PAD_X;
     let h = ((tr as f32) * m.char_h).round() as f32;
     let area = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click_and_drag());
     let (area_rect, resp) = area;
     let painter = ui.painter();
-    let ox = area_rect.min.x;
+    let ox = area_rect.min.x + PAD_X;
     let oy = area_rect.min.y;
 
     // 4) 背景：整面底色 + 同色合并 fill
@@ -293,7 +297,9 @@ pub fn draw_term(
     if input_enabled {
         if resp.dragged_by(egui::PointerButton::Primary) {
             if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
-                if let Some(cell) = pos_to_cell(pos, area_rect, &m) {
+                // 命中测试用字形原点（含左内边距），与绘制坐标一致
+                let grid = egui::Rect::from_min_size(egui::pos2(ox, oy), egui::vec2(w - PAD_X, h));
+                if let Some(cell) = pos_to_cell(pos, grid, &m) {
                     let anchor = tab.sel.map(|s| s.anchor).unwrap_or(cell);
                     tab.sel = Some(Selection { anchor, end: cell });
                 }
