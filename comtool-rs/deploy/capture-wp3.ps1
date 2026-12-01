@@ -112,10 +112,11 @@ $telnetJob = Start-Job -ArgumentList $telnetLog -ScriptBlock {
         $rd = New-Object System.IO.StreamReader($stream, $ascii)
         $user = $rd.ReadLine()
         L ("user " + $user)
+        Send ($user + "`r`n")
         Send "Password: "
         $pass = $rd.ReadLine()
         L ("pass " + $pass)
-        Send "Welcome to mock telnet`r`n"
+        Send "`r`nWelcome to mock telnet`r`n"
         Start-Sleep -Seconds 600
     } catch {
         L ("TELNET-MOCK-ERROR " + $_.Exception.Message)

@@ -69,6 +69,18 @@ impl Conn for LocalConn {
     }
 
     fn status(&self) -> ConnStatus {
+        if self.status.load(Ordering::SeqCst) == ST_OPEN {
+            // Windows ConPTY 在子进程退出后不一定让 master 读端返回 EOF
+            // （conhost 仍持有管道），只靠读线程收不到结束事件；这里顺带
+            // 轮询子进程，UI 每帧调用 status() 即可及时翻成 Closed。
+            if let Ok(mut slot) = self.child.lock() {
+                if let Some(child) = slot.as_mut() {
+                    if matches!(child.try_wait(), Ok(Some(_))) {
+                        close_if_open(&self.status, &self.close_msg, "终端进程已退出");
+                    }
+                }
+            }
+        }
         match self.status.load(Ordering::SeqCst) {
             ST_OPEN => ConnStatus::Open,
             ST_CLOSED => ConnStatus::Closed(self.close_msg.lock().unwrap().clone()),
