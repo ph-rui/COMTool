@@ -6,6 +6,7 @@ members = [
     "crates/comtool-conn",
     "crates/comtool-servers",
     "crates/comtool-zmodem",
+    "crates/comtool-sftp",
     "crates/comtool-app",
 ]
 
@@ -16,6 +17,7 @@ license = "LGPL-3.0-or-later"
 
 [workspace.dependencies]
 ab_glyph = "0.2"
+async-trait = "0.1"
 alacritty_terminal = "0.26"
 base64 = "0.22"
 eframe = { version = "0.37", features = ["glow", "__screenshot"] }
@@ -30,13 +32,14 @@ serialport = "4.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "fs", "io-util"] }
 ttf-parser = "0.25"
 comtool-core = { path = "crates/comtool-core" }
 comtool-term = { path = "crates/comtool-term" }
 comtool-conn = { path = "crates/comtool-conn" }
 comtool-servers = { path = "crates/comtool-servers" }
 comtool-zmodem = { path = "crates/comtool-zmodem" }
+comtool-sftp = { path = "crates/comtool-sftp" }
 
 [profile.release]
 opt-level = 3
