@@ -120,11 +120,25 @@ function BaseEnv() {
     }
 }
 
-function Shot([string]$name, [int]$waitSec, [hashtable]$env) {
+function Shot([string]$name, [int]$waitSec, [hashtable]$env, [string]$doneFile = "", [long]$doneSize = 0) {
     $p = StartApp $env
     if (-not $p) { W ("WP5-FAIL " + $name + " window"); return }
     Start-Sleep -Seconds $waitSec
     FullShot $name
+    # 截图后等传输落定（文件达到完整大小）再杀进程，保证可校验。
+    if ($doneFile) {
+        $deadline = (Get-Date).AddSeconds(60)
+        while ((Get-Date) -lt $deadline) {
+            if ((Test-Path $doneFile) -and ((Get-Item $doneFile).Length -eq $doneSize)) { break }
+            if ($p.HasExited) { break }
+            Start-Sleep -Milliseconds 300
+        }
+        if ((Test-Path $doneFile) -and ((Get-Item $doneFile).Length -eq $doneSize)) {
+            W ("done-file " + $doneFile + " OK")
+        } else {
+            W ("WP5-FAIL done-file timeout: " + $doneFile)
+        }
+    }
     StopApp $p
 }
 
@@ -170,7 +184,7 @@ W "phase: download"
 $env = BaseEnv
 $env["COMTOOL_RS_SFTP_DOWNLOAD"] = "/home/zlgmcu/comtool-sftp-test/big.bin|" + $outDir + "\big.bin"
 $env["COMTOOL_RS_SFTP_THROTTLE_KBPS"] = "256"
-Shot "win-wp5-download" 7 $env
+Shot "win-wp5-download" 7 $env "$outDir\big.bin" 2097152
 
 # 6. image viewer
 W "phase: image"
