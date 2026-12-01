@@ -1600,7 +1600,7 @@ git push origin feature/rust-port
 4. **TCP 服务端客户端控件位置**：C# 在会话设置对话框，Rust 放在 tab 内终端上方；能力（列表/选择/断开）一致。
 5. **对话框简化**：不显示 C# 只读的 `Local` 字段（本地端点），不显示 TCP `Protocol`（见第 1 条）。
 6. **Telnet 停止屏**：C# 的 `Session stopped` + `R` 重启 + `S` 保存不在本 WP；断线只改状态栏，重开走侧栏。TCP/SSH 的对应行为同样留待后续。
-7. **ZMODEM 拦截、行尾隐式转换（implicitCrInLf/implicitLfInCr）、语法高亮**：Telnet/TCP 与 C# 一样挂在终端管道上，这些属 WP4/M4，本 WP 直通字节。
+7. **ZMODEM 拦截、行尾隐式转换（implicitCrInLf/implicitLfInCr）、语法高亮**：Telnet/TCP 与 C# 一样挂在终端管道上。ZMODEM 已在 WP4 完成（串口/TCP/Telnet/SSH/Local 共用 `TabZmodem`）；行尾转换与语法高亮属 M4，本 WP 直通字节。
 8. **密码存储**：Telnet 复用 SSH 的 `passwd_enc` 语义；非 Windows 明文（开发环境约定），Windows DPAPI。
 9. **`upsert` 保留 `extra`**：C# 编辑会话会丢未知键，Rust 保留（避免数据丢失）。
 10. **状态栏文案**：沿用 Rust 中文（`已连接 …`、`监听 0.0.0.0:{port} · {n} 个客户端`），C# 为英文（`Connected …` / `Listening on …` / `{n} client(s): …`）。

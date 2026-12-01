@@ -1427,14 +1427,14 @@ fn main(); // 接受一个 TCP 连接；读线程 feed，写线程排空 out_rx�
 - 截图清单与文件哈希。
 - 问题与修复、已知偏离（含串口实机待测）。
 
-- [ ] **Step 1: 本地先跑 example 自测**
+- [x] **Step 1: 本地先跑 example 自测**
 
 ```bash
 cargo build --release -p comtool-zmodem --example peer
 # 本机两个终端：peer 与一个 Rust 对端（或直接用 lrzsz 验证过的会话测试）
 ```
 
-- [ ] **Step 2: VM 构建、测试、截图**
+- [x] **Step 2: VM 构建、测试、截图**
 
 ```bash
 python3 /tmp/opencode/tools/vm-rust-deploy.py source
@@ -1442,7 +1442,7 @@ python3 /tmp/opencode/tools/vm-rust-deploy.py build
 python3 /tmp/opencode/run-wp4-verify.py
 ```
 
-- [ ] **Step 3: 回填与推送**
+- [x] **Step 3: 回填与推送**
 
 ```bash
 git add -A
@@ -1480,4 +1480,64 @@ git push origin feature/rust-port
 
 ## 实施回填
 
-（执行时在此追加：提交表、各 Task 实测、VM 验证、截图、问题与修复。）
+执行日期 2026-12-01。T1–T12 全部完成。
+
+### 提交表
+
+| 任务 | 提交 |
+|---|---|
+| T1 crate + CRC | `c6c5c9e` |
+| T2 编解码 + T3 检测器 | `a68a152` |
+| T4 文件名与元数据 | `bd240a7` |
+| T5 阻塞队列与读缓冲 | `8440862` |
+| T6 接收器 | `6f51833` |
+| T7 发送器 | `5e3ab7d` |
+| T8 会话线程 | `0cac155` |
+| T9 lrzsz 互通 | `509c04f` |
+| T10–T11 应用接入、进度/取消/文件对话框 | `87634c3` |
+| T1–T11 状态回填 | `2ab90a3` |
+| T12 example peer | `01346b9` |
+| T12 截图脚本与 peer 发布构建 | `2fe7f35` |
+| 修复：peer 读线程退出 | `1ddca55` |
+| 修复：取消/失败删除临时目录 | `f53248b` |
+| T12 脚本修正 | `58e02d8`、`aa9662d` |
+
+### 测试与构建
+
+- Linux 开发机：`cargo test -p comtool-zmodem` 70 项通过；`tests/lrzsz.rs` 11 项通过（`COMTOOL_LRZSZ_DIR=/tmp/opencode/lrzsz-bin`，lrzsz 0.12.20）；工作区全量通过。
+- VM（Windows Server 2019）`cargo test --workspace`：34 个 suite、246 项通过、0 失败、0 挂起、无超时。`tests/lrzsz.rs` 在 Windows 因 `#![cfg(unix)]` 编译为空目标（0 项）。
+- 构建：release 增量 18 s（主程序）+ 2 s（peer）；`comtool-app.exe` 23,960,064 字节，`peer.exe` 367,616 字节。
+
+### 端到端（TCP 回环，`examples/peer`）
+
+| 场景 | 结果 |
+|---|---|
+| 接收 512 KiB | 落盘文件 SHA-256 `A0B2DF81…22DC`，与源一致；界面 `Received 1 file(s)` |
+| 发送 512 KiB | 对端回传文件 SHA-256 与源一致；界面 `Files sent` |
+| 取消 4 MiB | 对端 stderr `peer cancelled the transfer`；界面 `File transfer cancelled` |
+| 取消/失败清理 | `cancel_removes_receive_temp_dir` 断言临时目录删除，半成品清理由 T6 单测覆盖 |
+
+对端进程退出码在 PowerShell `Start-Process -PassThru` 对象上读不到（`ExitCode` 为 null，不同写法均如此），因此成功/中止以对端 stderr 日志加哈希比对判定，不把退出码作为断言项。
+
+### 截图
+
+位于 `/tmp/opencode/vm-rust-artifacts/`，1920×1080。
+
+| 文件 | 内容 | SHA-256 |
+|---|---|---|
+| `win-wp4-receive.png` | 接收进度、速率/ETA、Cancel | `3b7c733e49b3ac230880ed398c3bfafe3bbae2edac82e76f4a82ac36f70ddbaf` |
+| `win-wp4-received.png` | 接收完成状态 | `9dc3339eb6b1f3755ad70a14de3e60274ba0cd979d3f6dd8090cb84130412abe` |
+| `win-wp4-send.png` | 发送进度、速率/ETA、Cancel | `0b5b19c97c07575905961c69107e447282ff6cb993e9b3f1a95de22a2ad2d07b` |
+| `win-wp4-sent.png` | 发送完成状态 | `b3f5d7b94f4aa93c36af36c77adca902ac8e6e794726f16184a101cf03c34888` |
+| `win-wp4-cancel.png` | 取消后状态 | `0a8a09b4e69362e6ff3de7044a18739f2c9dd71f3edd9640f6af7f4dbec8dbf8` |
+
+### 问题与修复
+
+1. Windows 上 `shutdown(Shutdown::Read)` 不唤醒阻塞中的 `recv`，peer 传输完成后不退出（首次截图超时 120 s）。读线程改为 300 ms 读超时 + 退出标志，协议结束后自行退出（`1ddca55`）。
+2. `TabZmodem` 在取消/失败时未删除接收临时目录，与 C# `ZmodemStream` 的 `TryDeleteDirectory` 不一致。`poll` 的 `Failed`/`Cancelled` 分支现在删除目录（`f53248b`）。
+3. 截图脚本原以进程退出码判定取消，PowerShell 读不到 `ExitCode` 导致误判。改看对端 stderr 中的 `cancelled the transfer`（`aa9662d`）。
+
+### 已知偏离
+
+见下节 10 条。本轮新增确认：peer 退出码不作断言项；TCP 回环验证覆盖协议与 UI，真实板端串口 `sz` 仍待设备。
+

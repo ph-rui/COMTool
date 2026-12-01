@@ -101,7 +101,7 @@ M1 已交付串口 + SSH 终端核心（VT 仿真 / 256 色 + truecolor / 回滚
 - Telnet：连 172.16.66.48:23 可交互
 - TCP：连本机监听端口回显正常
 - Local terminal：打开 cmd.exe 可执行命令
-- Zmodem：串口连板子，板端 `sz` 文件落盘 Windows
+- Zmodem：TCP 回环收发/取消已在 VM 完成（截图与 SHA-256 一致）；串口连板子、板端 `sz` 落盘待设备
 - 侧栏：单一会话列表，新建对话框含 5 种类型表单，与 C# 逐项对齐
 
 ### M3：网络诊断与服务器扩展
@@ -153,7 +153,7 @@ M1 已交付串口 + SSH 终端核心（VT 仿真 / 256 色 + truecolor / 回滚
 comtool-rs/crates/
 ├── comtool-core      M1 ✓ 配置/凭据（新服务器/会话配置项在此扩展，extra 保留）
 ├── comtool-term      M1 ✓ 仿真/CJK/光栅 → M4 +搜索/语法高亮
-├── comtool-zmodem    M2 新建：Zmodem 协议（检测/收发/校验），对应 C# COMTool.Zmodem
+├── comtool-zmodem    M2 ✓ 新建：Zmodem 协议（检测/收发/校验），对应 C# COMTool.Zmodem
 ├── comtool-conn      M1 串口/SSH → M2 +Telnet/TCP/Local/SFTP 客户端
 ├── comtool-servers   M2 新建：TFTP/FTP/HTTP → M3 +SSH 服务端/Telnet/Cron/Iperf/NFS/VNC 占位
 ├── comtool-net       M3 新建：网络扫描/端口扫描
