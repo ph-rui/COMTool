@@ -105,7 +105,7 @@ impl Conn for SshConn {
 
 /// russh 客户端 handler：接受任意主机密钥（M1 范围，T11 验收前不持久化指纹）。
 #[derive(Default)]
-struct SshHandler;
+pub(crate) struct SshHandler;
 
 impl client::Handler for SshHandler {
     type Error = russh::Error;
@@ -116,6 +116,54 @@ impl client::Handler for SshHandler {
     ) -> Result<bool, Self::Error> {
         Ok(true)
     }
+}
+
+/// 连接并完成认证（密码优先，失败试私钥）。SSH 终端与 SFTP 共用同一口径。
+pub(crate) async fn connect_authenticated(
+    host: &str,
+    port: u16,
+    user: &str,
+    passwd: &str,
+    key_path: &str,
+) -> Result<client::Handle<SshHandler>, String> {
+    let config = Arc::new(client::Config::default());
+
+    let mut handle = client::connect(config, (host, port), SshHandler).await
+        .map_err(|e| format!("connect failed: {e}"))?;
+
+    // 认证：密码优先，失败或未提供 → 尝试私钥
+    let mut ok = false;
+    if !passwd.is_empty() {
+        match handle.authenticate_password(user, passwd).await {
+            Ok(r) => ok = r.success(),
+            Err(e) => eprintln!("ssh password auth error: {e}"),
+        }
+    }
+    if !ok && !key_path.is_empty() {
+        match load_secret_key(key_path, None) {
+            Ok(pk) => {
+                // RSA 才需要签名 hash；ed25519 时 PrivateKeyWithHashAlg 内部置 None
+                let hash = handle
+                    .best_supported_rsa_hash()
+                    .await
+                    .ok()
+                    .flatten()
+                    .flatten();
+                match handle
+                    .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(pk), hash))
+                    .await
+                {
+                    Ok(r) => ok = r.success(),
+                    Err(e) => eprintln!("ssh key auth error: {e}"),
+                }
+            }
+            Err(e) => return Err(format!("load key failed: {e}")),
+        }
+    }
+    if !ok {
+        return Err("authentication failed".to_string());
+    }
+    Ok(handle)
 }
 
 fn close_if_open(status: &Arc<AtomicU8>, msg: &Arc<Mutex<String>>, m: &str) {
@@ -137,52 +185,13 @@ async fn run_session(
     status: &Arc<AtomicU8>,
     msg: &Arc<Mutex<String>>,
 ) {
-    let config = Arc::new(client::Config::default());
-
-    let mut handle = match client::connect(config, (host.as_str(), port), SshHandler).await {
-        Ok(h) => h,
+    let handle = match connect_authenticated(&host, port, &user, &passwd, &key_path).await {
+        Ok(handle) => handle,
         Err(e) => {
-            close_if_open(status, msg, &format!("ssh: connect failed: {e}"));
+            close_if_open(status, msg, &format!("ssh: {e}"));
             return;
         }
     };
-
-    // 认证：密码优先，失败或未提供 → 尝试私钥
-    let mut ok = false;
-    if !passwd.is_empty() {
-        match handle.authenticate_password(&user, &passwd).await {
-            Ok(r) => ok = r.success(),
-            Err(e) => eprintln!("ssh password auth error: {e}"),
-        }
-    }
-    if !ok && !key_path.is_empty() {
-        match load_secret_key(&key_path, None) {
-            Ok(pk) => {
-                // RSA 才需要签名 hash；ed25519 时 PrivateKeyWithHashAlg 内部置 None
-                let hash = handle
-                    .best_supported_rsa_hash()
-                    .await
-                    .ok()
-                    .flatten()
-                    .flatten();
-                match handle
-                    .authenticate_publickey(&user, PrivateKeyWithHashAlg::new(Arc::new(pk), hash))
-                    .await
-                {
-                    Ok(r) => ok = r.success(),
-                    Err(e) => eprintln!("ssh key auth error: {e}"),
-                }
-            }
-            Err(e) => {
-                close_if_open(status, msg, &format!("ssh: load key failed: {e}"));
-                return;
-            }
-        }
-    }
-    if !ok {
-        close_if_open(status, msg, "ssh: authentication failed");
-        return;
-    }
 
     let mut channel = match handle.channel_open_session().await {
         Ok(c) => c,
