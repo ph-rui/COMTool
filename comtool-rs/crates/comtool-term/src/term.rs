@@ -8,10 +8,13 @@ use std::sync::{Arc, Mutex};
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::{Config, Term as AlacTerm};
-use alacritty_terminal::vte::ansi::{Color, CursorShape, Processor};
+use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Processor};
+
+use crate::highlight::{HighlightScheme, find_spans};
 
 /// 视口尺寸（alacritty `term::test::TermSize` 属测试辅助模块，此处自建）。
 #[derive(Clone, Copy)]
@@ -75,6 +78,12 @@ impl EventListener for EventQueue {
     }
 }
 
+/// 可见格子的字符区间与默认前景标记：`(cell_start, cell_end, col, width, default_fg)`。
+type CellOffset = (usize, usize, u16, u16, bool);
+
+/// 可见行文本及其格子偏移表。
+type HighlightRow = (String, Vec<CellOffset>);
+
 pub struct Term {
     term: AlacTerm<EventQueue>,
     parser: Processor,
@@ -82,6 +91,13 @@ pub struct Term {
     cols: u16,
     rows: u16,
     dirty: bool,
+    highlight_scheme: HighlightScheme,
+    /// 内容/视口版本：write、scroll、resize 时递增。
+    highlight_rev: u64,
+    /// 缓存对应的版本。
+    highlight_cache_rev: u64,
+    /// 可见区着色结果 `(row, start_col, end_col, rgb)`。
+    highlight_cache: Vec<(u16, u16, u16, u32)>,
 }
 
 // ---- 颜色解析（内置 xterm-256color 标准调色板） ----
@@ -158,6 +174,10 @@ impl Term {
             cols,
             rows,
             dirty: false,
+            highlight_scheme: HighlightScheme::Default,
+            highlight_rev: 0,
+            highlight_cache_rev: u64::MAX,
+            highlight_cache: Vec::new(),
         }
     }
 
@@ -165,6 +185,7 @@ impl Term {
     pub fn write(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.term, bytes);
         self.dirty = true;
+        self.highlight_rev = self.highlight_rev.wrapping_add(1);
     }
 
     /// 取走待回写给 PTY 的应答字节（DSR 等）；无应答返回空。
@@ -182,6 +203,7 @@ impl Term {
         self.cols = cols;
         self.rows = rows;
         self.dirty = true;
+        self.highlight_rev = self.highlight_rev.wrapping_add(1);
         self.term.resize(ViewSize {
             cols: cols as usize,
             rows: rows as usize,
@@ -192,6 +214,7 @@ impl Term {
     pub fn scroll(&mut self, lines: i32) {
         self.term.scroll_display(Scroll::Delta(lines));
         self.dirty = true;
+        self.highlight_rev = self.highlight_rev.wrapping_add(1);
     }
 
     /// 取走 dirty 标记（渲染缓存失效）。
@@ -254,6 +277,114 @@ impl Term {
     /// 空格子默认背景色（模板格 bg，随 OSC 11 等动态设置联动）。
     pub fn default_bg(&self) -> u32 {
         resolve_color(self.term.grid().cursor.template.bg, self.term.colors())
+    }
+
+    /// 默认前景色（高亮绘制时用于还原不参与着色的字符）。
+    pub fn default_fg(&self) -> u32 {
+        resolve_color(self.term.grid().cursor.template.fg, self.term.colors())
+    }
+
+    /// 当前语法高亮方案。
+    pub fn highlight_scheme(&self) -> HighlightScheme {
+        self.highlight_scheme
+    }
+
+    /// 切换高亮方案；清缓存并在下次读取时按当前可见区重算。
+    pub fn set_highlight_scheme(&mut self, scheme: HighlightScheme) {
+        self.highlight_scheme = scheme;
+        self.highlight_cache.clear();
+        self.highlight_cache_rev = u64::MAX;
+        self.highlight_rev = self.highlight_rev.wrapping_add(1);
+    }
+
+    /// 可见区语法高亮格子：`(row, start_col, end_col, rgb)`。
+    ///
+    /// 只覆盖默认前景色的格子；显式 ANSI 前景、备用屏均不着色。
+    /// 结果按 `highlight_rev` 缓存，视口或内容变化后按当前可见行重算。
+    pub fn highlight_cells(&mut self) -> Vec<(u16, u16, u16, u32)> {
+        let active = !matches!(
+            self.highlight_scheme,
+            HighlightScheme::Default | HighlightScheme::PerLine
+        ) && !self.term.mode().contains(TermMode::ALT_SCREEN);
+        if !active {
+            self.highlight_cache.clear();
+            self.highlight_cache_rev = self.highlight_rev;
+            return Vec::new();
+        }
+        if self.highlight_cache_rev == self.highlight_rev {
+            return self.highlight_cache.clone();
+        }
+
+        let scheme = self.highlight_scheme;
+        let mut out: Vec<(u16, u16, u16, u32)> = Vec::new();
+        for (row, (text, cells)) in self.visible_rows_with_offsets().iter().enumerate() {
+            let spans = find_spans(text, scheme);
+            if spans.is_empty() {
+                continue;
+            }
+            for span in &spans {
+                // 同一命中内相邻格子合并为一段，减少绘制条目。
+                let mut run: Option<(u16, u16)> = None;
+                for &(start, end, col, width, default_fg) in cells {
+                    if !default_fg || start >= span.end || end <= span.start {
+                        continue;
+                    }
+                    match run {
+                        Some((s, e)) if e == col => run = Some((s, col + width)),
+                        Some((s, e)) => {
+                            out.push((row as u16, s, e, span.color));
+                            run = Some((col, col + width));
+                        }
+                        None => run = Some((col, col + width)),
+                    }
+                }
+                if let Some((s, e)) = run {
+                    out.push((row as u16, s, e, span.color));
+                }
+            }
+        }
+        self.highlight_cache = out.clone();
+        self.highlight_cache_rev = self.highlight_rev;
+        out
+    }
+
+    /// 可见区逐行文本与格子字符偏移表：`(cell_start, cell_end, col, width, 默认前景)`。
+    fn visible_rows_with_offsets(&self) -> Vec<HighlightRow> {
+        let grid = self.term.grid();
+        let mut rows: Vec<HighlightRow> = Vec::new();
+        let mut text = String::new();
+        let mut cells: Vec<CellOffset> = Vec::new();
+        for e in grid.display_iter() {
+            if e.point.column.0 == 0 && !cells.is_empty() {
+                rows.push((std::mem::take(&mut text), std::mem::take(&mut cells)));
+            }
+            let c = e.cell;
+            let col = e.point.column.0 as u16;
+            let start = text.chars().count();
+            let width = if c.flags.contains(Flags::WIDE_CHAR) {
+                2
+            } else if c.flags.contains(Flags::WIDE_CHAR_SPACER)
+                || c.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
+            {
+                0
+            } else {
+                1
+            };
+            if width > 0 {
+                text.push(c.c);
+            }
+            cells.push((
+                start,
+                text.chars().count(),
+                col,
+                width,
+                matches!(c.fg, Color::Named(NamedColor::Foreground)),
+            ));
+        }
+        if !cells.is_empty() {
+            rows.push((text, cells));
+        }
+        rows
     }
 
     pub fn cursor(&self) -> CursorState {
@@ -386,6 +517,72 @@ mod tests {
         let (hits, truncated) = term.search("中文", 1);
         assert!(truncated, "命中数超过 limit 必须标记截断");
         let _ = hits;
+    }
+
+    #[test]
+    fn highlight_recolors_only_default_foreground() {
+        let mut term = Term::new(40, 6, 100);
+        term.set_highlight_scheme(crate::HighlightScheme::ErrorWarning);
+        term.write(b"error occurred\r\n");
+        term.write(b"\x1b[31mred error\x1b[0m\r\n");
+        term.write(b"plain line\r\n");
+
+        let cells = term.highlight_cells();
+        let row0: Vec<_> = cells.iter().filter(|c| c.0 == 0).collect();
+        assert!(!row0.is_empty(), "第一行 error 必须着色");
+        let row1: Vec<_> = cells.iter().filter(|c| c.0 == 1).collect();
+        assert!(row1.is_empty(), "显式 ANSI 前景不得覆盖: {row1:?}");
+    }
+
+    #[test]
+    fn switching_scheme_recolors_existing_lines() {
+        let mut term = Term::new(40, 6, 100);
+        term.write(b"error: failed\r\n# shell comment\r\n");
+        assert!(term.highlight_cells().is_empty(), "默认方案不着色");
+
+        term.set_highlight_scheme(crate::HighlightScheme::UnixShell);
+        assert!(
+            term.highlight_cells().iter().any(|c| c.3 == 0x60ff60),
+            "注释整行变绿"
+        );
+
+        term.set_highlight_scheme(crate::HighlightScheme::Default);
+        assert!(term.highlight_cells().is_empty(), "切回默认清空");
+    }
+
+    #[test]
+    fn cjk_span_covers_two_cells() {
+        let mut term = Term::new(40, 6, 100);
+        term.set_highlight_scheme(crate::HighlightScheme::ErrorWarning);
+        term.write("错误 error\r\n".as_bytes());
+        let cells = term.highlight_cells();
+        let error = cells.iter().find(|c| c.1 == 5).expect("error 起点第 5 格");
+        assert_eq!((error.1, error.2), (5, 10), "宽字符占 4 格 + 空格");
+    }
+
+    #[test]
+    fn cache_invalidates_after_scroll() {
+        let mut term = Term::new(20, 3, 100);
+        term.set_highlight_scheme(crate::HighlightScheme::ErrorWarning);
+        term.write(b"error a\r\nerror b\r\nerror c\r\n");
+        term.write(b"plain\r\nplain\r\nplain\r\n");
+        assert!(term.highlight_cells().is_empty(), "底部三行无错误");
+
+        term.scroll_to_line(-1);
+        assert!(
+            !term.highlight_cells().is_empty(),
+            "滚动后必须按新的可见行重算，不能返回旧缓存"
+        );
+    }
+
+    #[test]
+    fn alt_screen_is_not_colored() {
+        let mut term = Term::new(40, 6, 100);
+        term.set_highlight_scheme(crate::HighlightScheme::ErrorWarning);
+        term.write(b"\x1b[?1049h");
+        term.write(b"error in vim\r\n");
+        assert!(term.highlight_cells().is_empty());
+        term.write(b"\x1b[?1049l");
     }
 
     #[test]
