@@ -32,6 +32,19 @@ fn defaults_match_csharp() {
     assert!(f.prompt_on_connect);
     assert!(f.enable_runtime_limit);
     assert_eq!(f.runtime_seconds, 3600);
+
+    let s = comtool_core::config::SshServerSettings::default();
+    assert_eq!(s.port, 22);
+    assert_eq!(s.root_directory, "");
+    assert!(s.enable_runtime_limit);
+    assert_eq!(s.runtime_seconds, 3600);
+
+    let t = comtool_core::config::TelnetServerSettings::default();
+    assert_eq!(t.port, 23);
+    assert_eq!(t.password, "");
+    assert!(t.prompt_on_connect);
+    assert!(t.enable_runtime_limit);
+    assert_eq!(t.runtime_seconds, 3600);
 }
 
 #[test]
@@ -44,9 +57,37 @@ fn fixture_servers_are_typed() {
     assert!(cfg.servers.tftp.show_download_info);
     assert_eq!(cfg.servers.ftp.port, 21);
     assert!(cfg.servers.ftp.allow_anonymous);
-    for key in ["ssh", "telnet", "nfs", "vnc", "cron", "iperf"] {
+    assert_eq!(cfg.servers.ssh.port, 22);
+    assert_eq!(cfg.servers.ssh.root_directory, "");
+    assert_eq!(cfg.servers.telnet.port, 23);
+    for key in ["nfs", "vnc", "cron", "iperf"] {
         assert!(cfg.servers.extra.contains_key(key), "missing servers.{key}");
     }
+}
+
+#[test]
+fn ssh_telnet_typed_and_keep_unknown_keys() {
+    let raw = r#"{
+      "servers": {
+        "ssh": {"port": 2222, "rootDirectory": "D:/share", "extraSsh": 1},
+        "telnet": {"port": 2323, "password": "p", "promptOnConnect": false},
+        "nfs": {"port": 2049}
+      }
+    }"#;
+    let cfg: AppConfig = serde_json::from_str(raw).unwrap();
+    assert_eq!(cfg.servers.ssh.port, 2222);
+    assert_eq!(cfg.servers.ssh.root_directory, "D:/share");
+    assert!(cfg.servers.ssh.extra.contains_key("extraSsh"));
+    assert_eq!(cfg.servers.telnet.port, 2323);
+    assert_eq!(cfg.servers.telnet.password, "p");
+    assert!(!cfg.servers.telnet.prompt_on_connect);
+    assert!(cfg.servers.extra.contains_key("nfs"));
+
+    let text = serde_json::to_string(&cfg).unwrap();
+    assert!(text.contains("\"rootDirectory\":\"D:/share\""));
+    assert!(text.contains("extraSsh"));
+    let back: AppConfig = serde_json::from_str(&text).unwrap();
+    assert_eq!(cfg, back);
 }
 
 #[test]

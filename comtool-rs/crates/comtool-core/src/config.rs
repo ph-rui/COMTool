@@ -63,6 +63,9 @@ fn def_tftp_port() -> u16 {
 fn def_ftp_port() -> u16 {
     21
 }
+fn def_telnet_server_port() -> u16 {
+    23
+}
 fn def_true() -> bool {
     true
 }
@@ -377,7 +380,64 @@ impl Default for FtpServerSettings {
     }
 }
 
-/// `servers` 配置段：已知三类显式建模，其余服务器段（ssh/telnet/nfs/vnc/cron/iperf）
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshServerSettings {
+    #[serde(default = "def_ssh_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub root_directory: String,
+    #[serde(default = "def_true")]
+    pub enable_runtime_limit: bool,
+    #[serde(default = "def_runtime_seconds")]
+    pub runtime_seconds: u32,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+impl Default for SshServerSettings {
+    fn default() -> Self {
+        Self {
+            port: def_ssh_port(),
+            root_directory: String::new(),
+            enable_runtime_limit: true,
+            runtime_seconds: def_runtime_seconds(),
+            extra: HashMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelnetServerSettings {
+    #[serde(default = "def_telnet_server_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default = "def_true")]
+    pub prompt_on_connect: bool,
+    #[serde(default = "def_true")]
+    pub enable_runtime_limit: bool,
+    #[serde(default = "def_runtime_seconds")]
+    pub runtime_seconds: u32,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+impl Default for TelnetServerSettings {
+    fn default() -> Self {
+        Self {
+            port: def_telnet_server_port(),
+            password: String::new(),
+            prompt_on_connect: true,
+            enable_runtime_limit: true,
+            runtime_seconds: def_runtime_seconds(),
+            extra: HashMap::new(),
+        }
+    }
+}
+
+/// `servers` 配置段：已知五类显式建模，其余服务器段（nfs/vnc/cron/iperf）
 /// 与未来新增段经 `extra` 原样保留。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ServerSettings {
@@ -387,6 +447,10 @@ pub struct ServerSettings {
     pub tftp: TftpServerSettings,
     #[serde(default)]
     pub ftp: FtpServerSettings,
+    #[serde(default)]
+    pub ssh: SshServerSettings,
+    #[serde(default)]
+    pub telnet: TelnetServerSettings,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
 }
