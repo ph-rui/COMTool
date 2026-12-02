@@ -900,6 +900,7 @@ version = "0.1.0"
 dependencies = [
  "comtool-conn",
  "comtool-core",
+ "comtool-net",
  "comtool-servers",
  "comtool-sftp",
  "comtool-term",

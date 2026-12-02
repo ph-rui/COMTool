@@ -11,6 +11,7 @@ comtool-core = { workspace = true }
 comtool-term = { workspace = true }
 comtool-zmodem = { workspace = true }
 comtool-sftp = { workspace = true }
+comtool-net = { workspace = true }
 eframe = { workspace = true }
 egui = { workspace = true }
 image = { workspace = true }

@@ -2,6 +2,7 @@
 //! 可执行入口见 main.rs（bin 目标复用本库）。
 
 pub mod app;
+pub mod net_ui;
 pub mod sftp_pane;
 pub mod sftp_ui;
 pub mod sftp_windows;
