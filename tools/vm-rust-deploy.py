@@ -8,6 +8,7 @@
         build    VM 上 cargo build --release（15-40min），exe 部署到 C:\\Users\\zhangrui\\COMTool-Rust
         selftest VM 上跑 --selftest-smoke / --selftest-replay-raw4（headless，系统字体）
         shot     启动主程序，窗口区域 CopyFromScreen 截图（wgpu 失败自动切 glow 重试）
+        wp6      M3-WP6：网络扫描仪 + 端口扫描仪各截一张图
         all      依次全部
 产物拉回到 /tmp/opencode/vm-rust-artifacts/。
 """
@@ -29,7 +30,7 @@ APPDIR = r"C:\Users\zhangrui\COMTool-Rust"
 ART = "/tmp/opencode/vm-rust-artifacts"
 
 PS1S = ("setup-vm-rust.ps1", "build-vm.ps1", "selftest-vm.ps1", "screenshot.ps1",
-        "capture-app2.ps1")
+        "capture-app2.ps1", "capture-wp6.ps1")
 
 
 def log(m):
@@ -179,6 +180,50 @@ def main():
                 log("fetch %s failed: %s" % (remote, e))
         log("capture OK")
 
+    def step_wp6():
+        # Screenshots need the interactive desktop (session 1); the SSH session
+        # runs in session 0 where the GPU surface cannot be created. Reuse the
+        # WP5 pattern: an interactive task run as zhangrui via schtasks.
+        task = "COMToolWp6"
+        tr = ("powershell -NoProfile -ExecutionPolicy Bypass -File "
+              + REMOTE_HOME + r"\capture-wp6.ps1")
+        run_cmd('schtasks /delete /tn %s /f' % task, t=60)
+        rc, out, err = run_cmd(
+            'schtasks /create /tn %s /tr "%s" /sc once /st 23:59 /ru zhangrui /it /f'
+            % (task, tr), t=120)
+        if rc != 0:
+            log("schtasks create failed rc=%d: %s" % (rc, err[-300:]))
+            sys.exit(1)
+        rc, out, err = run_cmd('schtasks /run /tn %s' % task, t=120)
+        if rc != 0:
+            log("schtasks run failed rc=%d: %s" % (rc, err[-300:]))
+            sys.exit(1)
+
+        remote_log = REMOTE_HOME + r"\vm-wp6-log"
+        local_log = ""
+        deadline = time.time() + 300
+        while time.time() < deadline:
+            time.sleep(3)
+            try:
+                sftp.get(remote_log, os.path.join(ART, "vm-wp6-log"))
+            except Exception:
+                continue
+            with open(os.path.join(ART, "vm-wp6-log"), encoding="utf-8", errors="replace") as f:
+                local_log = f.read()
+            if "WP6-DONE" in local_log:
+                break
+        run_cmd('schtasks /delete /tn %s /f' % task, t=60)
+        log(local_log[-1500:])
+        if "WP6-DONE" not in local_log or "WP6-FAIL" in local_log or "WP6-ERROR" in local_log:
+            log("WP6 CAPTURE FAILED")
+            sys.exit(1)
+        for name in ("wp6-netscan", "wp6-portscan"):
+            remote = REMOTE_HOME + "\\" + name + ".png"
+            local = os.path.join(ART, name + ".png")
+            sftp.get(remote, local)
+            log("fetched %s (%d KB)" % (name + ".png", os.path.getsize(local) // 1024))
+        log("wp6 OK")
+
     def fetch_logs():
         for f in ("vm-rust-setup.log", "vm-rust-build.log", "vm-rust-selftest.log",
                   "vm-rust-shot.log", "raw4-cjk.png", "smoke.png"):
@@ -195,6 +240,9 @@ def main():
     if steps_arg == "capture":
         log("--- step: capture ---")
         step_capture(tuple(sys.argv[2:]))
+    elif steps_arg == "wp6":
+        log("--- step: wp6 ---")
+        step_wp6()
     else:
         for s in ("setup", "source", "build", "selftest", "shot"):
             if steps_arg not in ("all", s):
