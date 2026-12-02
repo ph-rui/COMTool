@@ -29,7 +29,7 @@ use crate::sftp_pane::{CompletedRead, Prompt, PromptMode, ReadTarget, SftpPane};
 use crate::sftp_ui::{OpenMode, SftpAct};
 use crate::sftp_windows::{self, SftpWindows};
 use crate::sidebar::{ConnState, SessionKind, SidebarTab};
-use crate::tabs::{Tab, status_text};
+use crate::tabs::Tab;
 use crate::zmodem_dialog::ZmodemSendDialog;
 use crate::zmodem_tab::PendingSend;
 
@@ -1932,39 +1932,31 @@ impl ComtoolApp {
                         }
                     });
                 }
-                // M2-WP1：新建入口移至侧栏头部「＋」（C# 对齐），tab 条只留 tab + 状态
+                // M2-WP1：新建入口移至侧栏头部「＋」（C# 对齐），tab 条只留 tab + Zmodem 进度。
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(tab) = self.tabs.get(self.active) {
-                        if let Some(progress) = tab.zmodem.progress() {
-                            let cancelling = tab.zmodem.is_cancelling();
-                            let label = if cancelling {
-                                "Cancelling..."
-                            } else {
-                                "Cancel"
-                            };
-                            if ui
-                                .add_enabled(!cancelling, egui::Button::new(label))
-                                .clicked()
-                            {
-                                zmodem_cancel = true;
-                            }
-                            ui.add(
-                                egui::ProgressBar::new(progress.fraction.unwrap_or(0.0))
-                                    .desired_width(150.0)
-                                    .animate(progress.fraction.is_none())
-                                    .text(progress.label.clone()),
-                            );
-                            if !progress.detail.is_empty() {
-                                ui.label(egui::RichText::new(&progress.detail).small());
-                            }
+                    if let Some(tab) = self.tabs.get(self.active)
+                        && let Some(progress) = tab.zmodem.progress()
+                    {
+                        let cancelling = tab.zmodem.is_cancelling();
+                        let label = if cancelling {
+                            "Cancelling..."
                         } else {
-                            let text = tab
-                                .zmodem
-                                .status_text()
-                                .map(str::to_string)
-                                .or_else(|| tab.conn.as_ref().and_then(|c| c.status_line()))
-                                .unwrap_or_else(|| status_text(&tab.status));
-                            ui.label(egui::RichText::new(text).small());
+                            "Cancel"
+                        };
+                        if ui
+                            .add_enabled(!cancelling, egui::Button::new(label))
+                            .clicked()
+                        {
+                            zmodem_cancel = true;
+                        }
+                        ui.add(
+                            egui::ProgressBar::new(progress.fraction.unwrap_or(0.0))
+                                .desired_width(150.0)
+                                .animate(progress.fraction.is_none())
+                                .text(progress.label.clone()),
+                        );
+                        if !progress.detail.is_empty() {
+                            ui.label(egui::RichText::new(&progress.detail).small());
                         }
                     }
                 });
@@ -1976,6 +1968,12 @@ impl ComtoolApp {
         if zmodem_cancel && let Some(tab) = self.tabs.get_mut(self.active) {
             tab.cancel_zmodem();
         }
+
+        // ── 底部状态栏（横贯整窗，位于侧栏与中央区之下）──
+        egui::Panel::bottom("comtool_status_bar").show(ui, |ui| {
+            crate::monitor_ui::draw_status_bar(self, ui);
+        });
+        crate::monitor_ui::draw_save_prompt(self, &ctx);
 
         // ── 左侧会话栏 ──
         crate::sidebar::draw_sidebar(self, ui);
@@ -2503,6 +2501,7 @@ pub fn create_app(config_path: Option<std::path::PathBuf>) -> Result<ComtoolApp,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tabs::status_text;
 
     /// headless 构造：fixture config（1 串口 RK3588 + 1 SSH rk3588）+ 系统字体。
     fn test_app() -> (ComtoolApp, std::path::PathBuf) {

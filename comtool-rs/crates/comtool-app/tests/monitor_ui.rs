@@ -62,3 +62,24 @@ fn formatted_uses_remote_monitor_options() {
     };
     assert_eq!(state.formatted(&cfg), "box");
 }
+
+use std::time::{Duration, UNIX_EPOCH};
+
+#[test]
+fn default_file_name_is_utc_compact() {
+    // 2026-12-02 03:04:05 UTC
+    let t = UNIX_EPOCH + Duration::from_secs(1_796_180_645);
+    assert_eq!(
+        comtool_app::monitor_ui::default_monitor_file_name(t),
+        "remote-monitor-20261202-030405.txt"
+    );
+}
+
+#[test]
+fn save_text_creates_utf8_file() {
+    let dir = std::env::temp_dir().join(format!("comtool-mon-save-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("m.txt");
+    comtool_app::monitor_ui::save_monitor_text(&path, "↑1.00Mb/s").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "↑1.00Mb/s");
+}
