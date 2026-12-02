@@ -69,6 +69,31 @@ fn def_true() -> bool {
 fn def_runtime_seconds() -> u32 {
     3600
 }
+
+fn def_scan_o1() -> String {
+    "192".into()
+}
+fn def_scan_o2() -> String {
+    "168".into()
+}
+fn def_scan_o3() -> String {
+    "1".into()
+}
+fn def_scan_from() -> String {
+    "1".into()
+}
+fn def_scan_to() -> String {
+    "254".into()
+}
+fn def_scan_ip() -> String {
+    "127.0.0.1".into()
+}
+fn def_port_from() -> String {
+    "1".into()
+}
+fn def_port_to() -> String {
+    "65535".into()
+}
 fn def_telnet_transport() -> String {
     "telnet".into()
 }
@@ -366,6 +391,63 @@ pub struct ServerSettings {
     pub extra: HashMap<String, Value>,
 }
 
+/// 「网络扫描仪」上次输入的 IP 段（C# `ComtoolConfig.networkScan`）。
+/// 字段是字符串原值，与 C# 一致（`"001"` 往返不变）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkScanSettings {
+    #[serde(default = "def_scan_o1")]
+    pub octet1: String,
+    #[serde(default = "def_scan_o2")]
+    pub octet2: String,
+    #[serde(default = "def_scan_o3")]
+    pub octet3: String,
+    #[serde(default = "def_scan_from")]
+    pub from: String,
+    #[serde(default = "def_scan_to")]
+    pub to: String,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+impl Default for NetworkScanSettings {
+    fn default() -> Self {
+        Self {
+            octet1: def_scan_o1(),
+            octet2: def_scan_o2(),
+            octet3: def_scan_o3(),
+            from: def_scan_from(),
+            to: def_scan_to(),
+            extra: HashMap::new(),
+        }
+    }
+}
+
+/// 「端口扫描仪」上次输入的目标与端口范围（C# `ComtoolConfig.portScan`）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortScanSettings {
+    #[serde(default = "def_scan_ip")]
+    pub ip: String,
+    #[serde(default = "def_port_from")]
+    pub from: String,
+    #[serde(default = "def_port_to")]
+    pub to: String,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+impl Default for PortScanSettings {
+    fn default() -> Self {
+        Self {
+            ip: def_scan_ip(),
+            from: def_port_from(),
+            to: def_port_to(),
+            extra: HashMap::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(rename = "version", default = "def_version")]
@@ -386,6 +468,10 @@ pub struct AppConfig {
     pub telnet_sessions: Vec<TelnetSession>,
     #[serde(rename = "tcpSessions", default)]
     pub tcp_sessions: Vec<TcpSession>,
+    #[serde(rename = "networkScan", default)]
+    pub network_scan: NetworkScanSettings,
+    #[serde(rename = "portScan", default)]
+    pub port_scan: PortScanSettings,
     #[serde(default)]
     pub servers: ServerSettings,
     /// 其余未知顶层字段原样保留（C# JsonExtensionData 对等语义）。
@@ -405,6 +491,8 @@ impl Default for AppConfig {
             ssh_sessions: Vec::new(),
             telnet_sessions: Vec::new(),
             tcp_sessions: Vec::new(),
+            network_scan: NetworkScanSettings::default(),
+            port_scan: PortScanSettings::default(),
             servers: ServerSettings::default(),
             extra: HashMap::new(),
         }
@@ -429,10 +517,10 @@ impl AppConfig {
     /// 缩进为 2 空格（serde pretty）；JSON 语义与 C# 版 4 空格输出等价，
     /// C# 端 System.Text.Json 读回不受空白影响。
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
         }
         let json = serde_json::to_string_pretty(self)?;
         std::fs::write(path, json + "\n")?;
@@ -444,10 +532,10 @@ impl AppConfig {
 /// Windows `%APPDATA%\COMTool-Avalonia` / 其他 `~/.config/comtool-avalonia`
 /// （与 C# `ConfigPaths.AvaloniaConfigDirectory` 一致）。
 pub fn config_dir() -> std::path::PathBuf {
-    if let Ok(p) = std::env::var("COMTOOL_AVALONIA_CONFIG_DIR") {
-        if !p.is_empty() {
-            return std::path::PathBuf::from(p);
-        }
+    if let Ok(p) = std::env::var("COMTOOL_AVALONIA_CONFIG_DIR")
+        && !p.is_empty()
+    {
+        return std::path::PathBuf::from(p);
     }
     #[cfg(windows)]
     {

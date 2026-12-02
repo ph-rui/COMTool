@@ -48,8 +48,6 @@ fn unknown_top_level_fields_preserved() {
         "sshSessionsMigrated",
         "sessionSidebar",
         "macros",
-        "networkScan",
-        "portScan",
         "remoteMonitor",
         "window",
         "terminal",
@@ -59,7 +57,7 @@ fn unknown_top_level_fields_preserved() {
         assert!(cfg.extra.contains_key(key), "missing unknown field: {key}");
     }
     // M2-WP3 T1：这两个键已显式建模，不再留在 extra。
-    for key in ["telnetSessions", "tcpSessions"] {
+    for key in ["telnetSessions", "tcpSessions", "networkScan", "portScan"] {
         assert!(!cfg.extra.contains_key(key), "已显式建模: {key}");
     }
 }
