@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::{Config, Term as AlacTerm};
@@ -45,6 +46,14 @@ pub struct CursorState {
     pub col: u16,
     pub row: u16,
     pub visible: bool,
+}
+
+/// 一次查找命中：`line` 为绝对行号（历史区为负），列区间为 `[start, end)`，单位 cell。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchMatch {
+    pub line: i32,
+    pub start: u16,
+    pub end: u16,
 }
 
 /// 终端需要回报给 PTY 的应答（DSR 光标位置等）。
@@ -260,5 +269,141 @@ impl Term {
             row: row.clamp(0, (self.rows - 1) as i32) as u16,
             visible,
         }
+    }
+
+    /// 跨回滚区查找：大小写不敏感、按行匹配、不跨行拼接。
+    ///
+    /// 返回 `(hits, truncated)`；命中数达到 `limit` 后若仍有剩余命中，
+    /// `truncated = true`（调用方在计数后追加 `+`）。
+    pub fn search(&self, needle: &str, limit: usize) -> (Vec<SearchMatch>, bool) {
+        let needle: Vec<char> = needle.chars().collect();
+        if needle.is_empty() || limit == 0 {
+            return (Vec::new(), false);
+        }
+        let grid = self.term.grid();
+        let top = grid.topmost_line().0;
+        let bottom = grid.bottommost_line().0;
+        let cols = grid.columns();
+        let mut hits: Vec<SearchMatch> = Vec::new();
+        let mut truncated = false;
+
+        'outer: for line in top..=bottom {
+            let mut cells: Vec<(char, u16, u16)> = Vec::with_capacity(cols);
+            for col in 0..cols {
+                let cell = &grid[Line(line)][Column(col)];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER)
+                    || cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                let width = if cell.flags.contains(Flags::WIDE_CHAR) {
+                    2
+                } else {
+                    1
+                };
+                cells.push((cell.c, col as u16, width));
+            }
+            // 行尾空格不参与匹配（终端 buffer 右侧以空格填充）。
+            while matches!(cells.last(), Some((c, _, _)) if *c == ' ') {
+                cells.pop();
+            }
+            if cells.len() < needle.len() {
+                continue;
+            }
+            for i in 0..=(cells.len() - needle.len()) {
+                if !needle
+                    .iter()
+                    .enumerate()
+                    .all(|(k, want)| char_eq_fold(cells[i + k].0, *want))
+                {
+                    continue;
+                }
+                if hits.len() >= limit {
+                    truncated = true;
+                    break 'outer;
+                }
+                let last = cells[i + needle.len() - 1];
+                hits.push(SearchMatch {
+                    line,
+                    start: cells[i].1,
+                    end: last.1 + last.2,
+                });
+            }
+        }
+        (hits, truncated)
+    }
+
+    /// 把绝对行号滚到可见区中部；超出回滚范围时钳位。
+    pub fn scroll_to_line(&mut self, line: i32) {
+        let history = self.term.grid().history_size() as i32;
+        let offset = (self.rows as i32 / 2) - line;
+        let offset = offset.clamp(0, history);
+        let current = self.term.grid().display_offset() as i32;
+        self.scroll(offset - current);
+    }
+
+    pub fn display_offset(&self) -> usize {
+        self.term.grid().display_offset()
+    }
+}
+
+/// 单字符大小写折叠比较；多字符展开（如 `ß`）按不等处理。
+fn char_eq_fold(a: char, b: char) -> bool {
+    if a == b {
+        return true;
+    }
+    let mut al = a.to_lowercase();
+    let mut bl = b.to_lowercase();
+    match (al.next(), bl.next(), al.next(), bl.next()) {
+        (Some(x), Some(y), None, None) => x == y,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Term;
+
+    #[test]
+    fn search_is_case_insensitive_and_keeps_scrollback() {
+        let mut term = Term::new(20, 4, 100);
+        term.write(b"first HELLO\r\nsecond hello\r\nthird\r\n");
+        let (hits, truncated) = term.search("hello", 10_000);
+        assert!(!truncated);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].line, 0);
+        assert_eq!((hits[0].start, hits[0].end), (6, 11));
+        assert_eq!(hits[1].line, 1);
+    }
+
+    #[test]
+    fn search_reports_truncation_and_handles_cjk() {
+        let mut term = Term::new(20, 4, 100);
+        term.write("中文中文\r\n".as_bytes());
+        let (hits, _) = term.search("中文", 1);
+        assert_eq!(hits.len(), 1);
+        assert_eq!((hits[0].start, hits[0].end), (0, 4), "两个宽字符覆盖 4 格");
+        let (hits, truncated) = term.search("中文", 1);
+        assert!(truncated, "命中数超过 limit 必须标记截断");
+        let _ = hits;
+    }
+
+    #[test]
+    fn scroll_to_line_moves_history_into_view() {
+        let mut term = Term::new(20, 4, 100);
+        for i in 0..40 {
+            term.write(format!("line {i}\r\n").as_bytes());
+        }
+        let (hits, _) = term.search("line 5", 10);
+        let target = hits[0].line;
+        assert!(target < 0, "该行应已滚入历史: {target}");
+        term.scroll_to_line(target);
+        let offset = term.display_offset();
+        assert!(offset > 0, "必须滚入历史区");
+        assert!(
+            (0..4).any(|row| term.visible_text()[row].contains("line 5")),
+            "目标行必须可见: {:?}",
+            term.visible_text()
+        );
     }
 }

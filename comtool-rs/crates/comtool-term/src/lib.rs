@@ -21,6 +21,6 @@ pub use keys::{Key, Modifiers, key_to_bytes};
 pub use selftest::{
     CjkState, EXPECTED_LEN, RowMetric, SPLIT_AT, measure_rows, raw4_bytes, replay_raw4,
 };
-pub use term::{CellInfo, CursorState, Term};
+pub use term::{CellInfo, CursorState, SearchMatch, Term};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
