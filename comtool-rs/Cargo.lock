@@ -952,7 +952,12 @@ dependencies = [
 name = "comtool-servers"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "rand",
+ "russh",
+ "sha2",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

@@ -12,12 +12,14 @@ use std::sync::{Arc, Mutex};
 pub mod ftp;
 pub mod http;
 pub mod pathguard;
+pub mod ssh;
 pub mod telnet;
 pub mod tftp;
 
 pub use ftp::{FtpConfig, FtpServer};
 pub use http::{HttpConfig, HttpFileServer};
 pub use pathguard::{JoinMode, has_parent_segment, join_under_root};
+pub use ssh::{SshConfig, SshServer};
 pub use telnet::{TelnetConfig, TelnetServer};
 pub use tftp::{TftpConfig, TftpServer};
 
@@ -51,6 +53,8 @@ pub enum ServerError {
     Bind(#[from] std::io::Error),
     #[error("invalid root: {0}")]
     Root(String),
+    #[error("{0}")]
+    Other(String),
 }
 
 /// 服务器统一接口（对应 C# `IServerHost`）。
