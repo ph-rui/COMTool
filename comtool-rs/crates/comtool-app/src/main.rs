@@ -4,8 +4,11 @@
 //! `--selftest-smoke`：headless 冒烟（pty 伪串口 → conn → term → CPU 光栅 →
 //! smoke.png + tab 状态保留断言），exit 0 通过 / 2 失败，不开窗口。
 
+// GUI 程序按窗口子系统链接，否则启动时 Windows 会给进程分配一个控制台窗口
+// （标题为 exe 路径），与 C# 版观感不一致，也会挡住截图。
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use comtool_app::app;
-use comtool_app::smoke;
 
 use eframe::egui;
 

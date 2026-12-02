@@ -300,6 +300,8 @@ pub struct ComtoolApp {
     sftp_open_with: Option<Entry>,
     /// SFTP 验收钩子（COMTOOL_RS_SFTP_*，首帧解析一次）。
     sftp_demo: Option<SftpDemo>,
+    /// 验收钩子要求常驻 SSH 浏览器页（钩子消费完后仍保持，截图期间不被回退）。
+    sftp_demo_tab: bool,
 }
 
 /// SFTP 截图验收的排队动作（每项执行一次）。
@@ -349,6 +351,7 @@ impl ComtoolApp {
             sftp_windows: SftpWindows::new(),
             sftp_open_with: None,
             sftp_demo: None,
+            sftp_demo_tab: false,
         }
     }
 
@@ -1561,7 +1564,7 @@ impl ComtoolApp {
         if self.sftp_demo.is_none() {
             return;
         }
-        // 全部消费完就摘掉钩子，不再逐帧检查。
+        // 全部消费完就摘掉钩子，不再逐帧检查（截图脚本据标记文件判断可以截屏）。
         if let Some(d) = self.sftp_demo.as_ref()
             && d.path.is_none()
             && d.action.is_none()
@@ -1569,15 +1572,14 @@ impl ComtoolApp {
             && d.conflict.is_none()
         {
             self.sftp_demo = None;
+            if let Ok(mark) = std::env::var("COMTOOL_RS_DEMO_SFTP_MARK") {
+                let _ = std::fs::write(mark, b"READY\n");
+            }
             return;
         }
         let Some(tab_id) = self.tabs.get(self.active).map(|t| t.id) else {
             return;
         };
-        // 首帧连接未完成时会被回退逻辑送回会话页，连接就绪后补切回来。
-        if crate::sftp_ui::sftp_rail_visible(self.tabs.get(self.active)) {
-            self.sidebar_tab = SidebarTab::SshBrowser;
-        }
         // 冲突自动应答（截图：冲突面板出现后按设定处理）。
         // 放在就绪门槛前：冲突只会在传输中出现，而门槛要求 !transferring。
         if let Some(answer) = self.sftp_demo.as_ref().and_then(|d| d.conflict)
@@ -1688,9 +1690,12 @@ impl ComtoolApp {
             ctx.request_repaint();
         }
         // SFTP：SSH 断开后侧栏退回会话页；驱动验收钩子；取回查看器字节。
-        if self.sidebar_tab == SidebarTab::SshBrowser
-            && !crate::sftp_ui::sftp_rail_visible(self.tabs.get(self.active))
-        {
+        let rail = crate::sftp_ui::sftp_rail_visible(self.tabs.get(self.active));
+        if rail && (self.sftp_demo_tab || self.sftp_demo.is_some()) {
+            // 验收钩子期间固定显示 SSH 浏览器页：连接就绪前侧栏会被回退到会话页，
+            // 钩子消费完就摘除，若只在钩子存续期切换会漏掉后到的就绪时点。
+            self.sidebar_tab = SidebarTab::SshBrowser;
+        } else if self.sidebar_tab == SidebarTab::SshBrowser && !rail {
             self.sidebar_tab = SidebarTab::Sessions;
         }
         self.pump_sftp_demo();
@@ -1799,6 +1804,7 @@ impl ComtoolApp {
                 && self.sftp_demo.is_none()
             {
                 self.sftp_demo = Self::parse_sftp_demo();
+                self.sftp_demo_tab = true;
                 let has_sftp_tab = self
                     .tabs
                     .get(self.active)
