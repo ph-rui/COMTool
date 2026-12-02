@@ -955,6 +955,7 @@ dependencies = [
  "base64",
  "rand",
  "russh",
+ "russh-sftp",
  "sha2",
  "thiserror 2.0.21",
  "tokio",
