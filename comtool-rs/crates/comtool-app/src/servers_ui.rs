@@ -8,8 +8,10 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use comtool_core::config::AppConfig;
+pub use comtool_servers::ssh::current_username;
 use comtool_servers::{
-    FtpConfig, FtpServer, HttpConfig, HttpFileServer, LogQueue, ServerHost, TftpConfig, TftpServer,
+    FtpConfig, FtpServer, HttpConfig, HttpFileServer, LogQueue, ServerHost, SshConfig, SshServer,
+    TelnetConfig, TelnetServer, TftpConfig, TftpServer,
 };
 
 /// 日志保留上限（C# `MaxLogLines`）。
@@ -71,9 +73,16 @@ impl ServerKind {
         }
     }
 
-    /// 本 WP 只实现 TFTP/FTP/HTTP，其余 6 行在 M3 补齐。
+    /// 已实现 TFTP/FTP/HTTP/SSH/Telnet，其余 4 行在后续 WP 补齐。
     pub fn is_implemented(self) -> bool {
-        matches!(self, ServerKind::Tftp | ServerKind::Ftp | ServerKind::Http)
+        matches!(
+            self,
+            ServerKind::Tftp
+                | ServerKind::Ftp
+                | ServerKind::Http
+                | ServerKind::Ssh
+                | ServerKind::Telnet
+        )
     }
 
     /// 与 C# `IServerHost.Name` 对齐。
@@ -94,16 +103,18 @@ impl ServerKind {
     /// 启动未实现行时写入日志的文案；已实现返回 `None`。
     pub fn placeholder_message(self) -> Option<&'static str> {
         match self {
-            ServerKind::Tftp | ServerKind::Ftp | ServerKind::Http => None,
+            ServerKind::Tftp
+            | ServerKind::Ftp
+            | ServerKind::Http
+            | ServerKind::Ssh
+            | ServerKind::Telnet => None,
             ServerKind::Nfs => Some(
                 "NFS 服务器暂未实现：真实 NFS 服务需要系统级组件（portmapper/mountd/NFSd），本版本仅预留界面",
             ),
             ServerKind::Vnc => {
                 Some("VNC 服务器暂未实现：需要 RFB 协议与虚拟画面，本版本仅预留界面")
             }
-            ServerKind::Ssh | ServerKind::Telnet | ServerKind::Cron | ServerKind::Iperf => {
-                Some("暂未实现（M3）")
-            }
+            ServerKind::Cron | ServerKind::Iperf => Some("暂未实现（M3）"),
         }
     }
 }
@@ -253,11 +264,25 @@ impl ServerManager {
                 cfg.servers.http.enable_runtime_limit,
                 cfg.servers.http.runtime_seconds,
             ),
+            ServerKind::Ssh => (
+                cfg.servers.ssh.root_directory.as_str(),
+                cfg.servers.ssh.enable_runtime_limit,
+                cfg.servers.ssh.runtime_seconds,
+            ),
+            ServerKind::Telnet => (
+                "",
+                cfg.servers.telnet.enable_runtime_limit,
+                cfg.servers.telnet.runtime_seconds,
+            ),
             _ => unreachable!("占位行已在上面返回"),
         };
 
         let root = resolve_root(kind, configured_root);
-        if !root.is_dir() {
+        let needs_root = matches!(
+            kind,
+            ServerKind::Tftp | ServerKind::Ftp | ServerKind::Http | ServerKind::Ssh
+        );
+        if needs_root && !root.is_dir() {
             self.row_mut(kind)
                 .push_message(format!("根目录不存在：{}", root.display()));
             return false;
@@ -289,6 +314,19 @@ impl ServerManager {
                     port: cfg.servers.http.port,
                     root,
                     allow_directory_listing: cfg.servers.http.allow_directory_listing,
+                },
+                logs,
+            )),
+            ServerKind::Ssh => Box::new(SshServer::new(
+                SshConfig {
+                    port: cfg.servers.ssh.port,
+                    root,
+                },
+                logs,
+            )),
+            ServerKind::Telnet => Box::new(TelnetServer::new(
+                TelnetConfig {
+                    port: cfg.servers.telnet.port,
                 },
                 logs,
             )),
@@ -528,15 +566,48 @@ mod tests {
                 .contains("NFS 服务器暂未实现")
         );
 
-        assert!(!manager.start(ServerKind::Ssh, &cfg));
+        assert!(!manager.start(ServerKind::Cron, &cfg));
         assert!(
             manager
-                .row(ServerKind::Ssh)
+                .row(ServerKind::Cron)
                 .lines
                 .front()
                 .unwrap()
                 .ends_with("暂未实现（M3）")
         );
         assert!(!manager.any_running());
+    }
+
+    #[test]
+    fn ssh_and_telnet_start_on_ephemeral_port() {
+        let mut cfg = AppConfig::default();
+        cfg.servers.ssh.port = 0;
+        cfg.servers.telnet.port = 0;
+        let mut manager = ServerManager::new();
+
+        assert!(
+            manager.start(ServerKind::Ssh, &cfg),
+            "{:?}",
+            manager.row(ServerKind::Ssh).lines
+        );
+        assert!(manager.row(ServerKind::Ssh).running);
+        manager.stop(ServerKind::Ssh);
+        assert!(!manager.row(ServerKind::Ssh).running);
+
+        assert!(
+            manager.start(ServerKind::Telnet, &cfg),
+            "{:?}",
+            manager.row(ServerKind::Telnet).lines
+        );
+        assert!(manager.row(ServerKind::Telnet).running);
+        manager.pump_logs();
+        assert!(
+            manager
+                .row(ServerKind::Telnet)
+                .lines
+                .iter()
+                .any(|l| l.contains("Telnet server started"))
+        );
+        manager.stop(ServerKind::Telnet);
     }
 }

@@ -1,4 +1,4 @@
-//! `Servers management` 窗口（独立顶层 viewport）与三个服务器设置面板。
+//! `Servers management` 窗口（独立顶层 viewport）与五个服务器设置面板。
 //!
 //! 窗口只在 `app.servers_open` 时显示；标题栏关闭仅隐藏窗口并保存配置，
 //! 不停止已启动的服务器（C# `ServersSession` 同语义）。
@@ -145,6 +145,8 @@ fn draw_panel(app: &mut ComtoolApp, ui: &mut egui::Ui) {
             ServerKind::Tftp => draw_tftp_settings(app, ui),
             ServerKind::Ftp => draw_ftp_settings(app, ui),
             ServerKind::Http => draw_http_settings(app, ui),
+            ServerKind::Ssh => draw_ssh_settings(app, ui),
+            ServerKind::Telnet => draw_telnet_settings(app, ui),
             _ => unreachable!(),
         }
     } else {
@@ -290,6 +292,49 @@ fn draw_http_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
         "允许用户列出文件夹内容",
     );
     draw_port_row(ui, "监听端口", &mut settings.port);
+    draw_runtime_row(
+        ui,
+        &mut settings.enable_runtime_limit,
+        &mut settings.runtime_seconds,
+    );
+}
+
+fn draw_ssh_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+    let user = crate::servers_ui::current_username();
+    let settings = &mut app.cfg.servers.ssh;
+    ui.label(format!(
+        "This is a simple SSH/SFTP server: you can only log on using your current Windows login (\"{user}\") and the associated password.\n如需完整的 Windows SSH 服务器，请下载 MobaSSH。"
+    ));
+    ui.hyperlink_to("https://mobash.mobatek.net", "https://mobash.mobatek.net");
+    ui.add_space(4.0);
+    draw_port_row(ui, "监听端口", &mut settings.port);
+    draw_runtime_row(
+        ui,
+        &mut settings.enable_runtime_limit,
+        &mut settings.runtime_seconds,
+    );
+}
+
+fn draw_telnet_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+    let settings = &mut app.cfg.servers.telnet;
+    ui.label("这是一个简单的 Telnet 服务器。");
+    ui.label("- 远程用户只能登录当前的 COMTool 会话");
+    ui.label("- 没有可用的高级选项");
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [LABEL_W, 20.0],
+            egui::Label::new("监听端口").halign(egui::Align::RIGHT),
+        );
+        ui.add(egui::DragValue::new(&mut settings.port).range(1..=65535).speed(1.0));
+        ui.add_space(16.0);
+        ui.label("密码");
+        ui.add_sized(
+            [120.0, 20.0],
+            egui::TextEdit::singleline(&mut settings.password),
+        );
+    });
+    ui.checkbox(&mut settings.prompt_on_connect, "在接受任何传入的连接前提示我");
     draw_runtime_row(
         ui,
         &mut settings.enable_runtime_limit,
