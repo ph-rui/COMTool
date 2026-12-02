@@ -940,6 +940,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "comtool-net"
+version = "0.1.0"
+dependencies = [
+ "dns-lookup",
+ "tokio",
+]
+
+[[package]]
 name = "comtool-servers"
 version = "0.1.0"
 dependencies = [
@@ -1265,6 +1273,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a"
 dependencies = [
  "libloading",
+]
+
+[[package]]
+name = "dns-lookup"
+version = "4.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "263c0ccfc6b3b6a93e959edad4f985779e76c0b36dbb2e13e3d27c690974adf1"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "socket2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

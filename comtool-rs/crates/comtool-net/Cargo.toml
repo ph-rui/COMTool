@@ -1,0 +1,9 @@
+[package]
+name = "comtool-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dns-lookup = "4"
+tokio = { workspace = true }
