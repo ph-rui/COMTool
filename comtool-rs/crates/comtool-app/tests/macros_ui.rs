@@ -188,6 +188,54 @@ use comtool_app::macro_ui::{
     text_is_recordable,
 };
 
+use comtool_app::macro_ui::MacroPopup;
+
+#[test]
+fn macro_execution_sends_to_captured_tab() {
+    let (mut app, _) = app("run", "{}");
+    let first = app.new_tab_plain("a");
+    let idx = app
+        .add_macro(
+            "m",
+            vec![MacroStep::Text { text: "hello".into(), key_delay_ms: 0 }],
+            None,
+        )
+        .unwrap();
+    app.active = first;
+    assert!(app.start_macro_at(idx, 0));
+    assert!(!app.start_macro_at(idx, 0), "执行中不可重入");
+
+    let second = app.new_tab_plain("b");
+    app.tick_macro_at(0);
+    assert!(app.tabs[first].term.visible_text().join("").contains("hello"));
+    assert!(!app.tabs[second].term.visible_text().join("").contains("hello"));
+    assert!(app.macro_execution.is_none());
+}
+
+#[test]
+fn popup_selection_wraps_and_take_closes() {
+    let (mut app, _) = app("popup", "{}");
+    app.add_macro("a", vec![MacroStep::Sleep { ms: 1 }], None);
+    app.add_macro("b", vec![MacroStep::Sleep { ms: 1 }], None);
+    app.macro_popup = Some(MacroPopup::default());
+    assert_eq!(app.macro_popup_selected(), Some(0));
+    app.macro_popup_move(1);
+    assert_eq!(app.macro_popup_selected(), Some(1));
+    app.macro_popup_move(1);
+    assert_eq!(app.macro_popup_selected(), Some(0), "末尾循环");
+    app.macro_popup_move(-1);
+    assert_eq!(app.macro_popup_selected(), Some(1), "首个向前循环到末尾");
+    assert_eq!(app.macro_popup_take(), Some(1));
+    assert!(app.macro_popup.is_none());
+}
+
+#[test]
+fn popup_does_not_open_without_macros() {
+    let (mut app, _) = app("popup-empty", "{}");
+    app.macro_popup_toggle();
+    assert!(app.macro_popup.is_none());
+}
+
 fn sample_macro(steps: Vec<MacroStep>) -> Macro {
     Macro {
         id: "id".into(),

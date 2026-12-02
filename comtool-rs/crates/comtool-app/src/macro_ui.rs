@@ -333,6 +333,79 @@ pub fn draw_recording_banner(app: &mut crate::app::ComtoolApp, ui: &mut egui::Ui
     }
 }
 
+/// `Ctrl+Space` 宏弹层：屏幕居中、宽 300，列出全部宏（名 + 热键），
+/// 选中行填充 `theme.selection`；点击行立即执行并关闭。
+/// 键盘（↑/↓/Enter/Esc）在 `ComtoolApp::ui` 的输入阶段处理。
+pub fn draw_macro_popup(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
+    if app.macro_popup.is_none() {
+        return;
+    }
+    let Some(selected) = app.macro_popup_selected() else {
+        return;
+    };
+    let width = 300.0;
+    let mut clicked: Option<usize> = None;
+    egui::Area::new(egui::Id::unique("macro_popup"))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(app.theme.panel_bg)
+                .stroke(egui::Stroke::new(1.0, app.theme.border))
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::same(6))
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    ui.label(
+                        egui::RichText::new("宏")
+                            .size(11.0)
+                            .color(app.theme.section_text),
+                    );
+                    ui.add_space(2.0);
+                    for (i, m) in app.macros.iter().enumerate() {
+                        let hotkey = app
+                            .hotkey_for(i)
+                            .map(|h| format!("  [{}]", h))
+                            .unwrap_or_default();
+                        let text = format!("{}{}", m.name, hotkey);
+                        let frame = egui::Frame::new()
+                            .fill(if i == selected {
+                                app.theme.selection
+                            } else {
+                                egui::Color32::TRANSPARENT
+                            })
+                            .corner_radius(3.0)
+                            .inner_margin(egui::Margin {
+                                left: 4,
+                                right: 4,
+                                top: 2,
+                                bottom: 2,
+                            });
+                        let resp = frame
+                            .show(ui, |ui| {
+                                ui.set_width(width - 20.0);
+                                ui.label(egui::RichText::new(&text).size(12.0))
+                            })
+                            .response
+                            .interact(egui::Sense::click());
+                        if resp.clicked() {
+                            clicked = Some(i);
+                        }
+                    }
+                    ui.add_space(2.0);
+                    ui.label(
+                        egui::RichText::new("↑↓ 选择，Enter 执行，Esc 关闭")
+                            .size(10.0)
+                            .color(app.theme.section_text),
+                    );
+                });
+        });
+    if let Some(i) = clicked {
+        app.macro_popup = None;
+        app.start_macro(i);
+    }
+}
+
 /// 宏编辑窗口（C# `MacroEditorWindow`，560×400 不可缩放）：
 /// 左步骤列表（`summary()`），右四按钮，底部快捷键下拉 + 确定/取消。
 pub fn draw_macro_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {

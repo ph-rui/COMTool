@@ -17,7 +17,7 @@ use comtool_core::{
     AppConfig, Macro, SerialSession, SshSession, TcpSession, TcpTarget, TelnetSession,
     resolve_passwd_enc, resolve_session_password, store_passwd_enc, store_session_password,
 };
-use comtool_core::macros::{MacroRecorder, MacroStep};
+use comtool_core::macros::{MacroRecorder, MacroRun, MacroRunState, MacroSink, MacroStep};
 use comtool_sftp::cache::cache_path;
 use comtool_sftp::classifier::{FileKind, classify};
 use comtool_sftp::conflict::ConflictAction;
@@ -367,6 +367,21 @@ enum SftpDemoAction {
     Perm(String, String),
 }
 
+/// 宏回放输出目标：Send 写终端/连接，Wait 读回滚区 + 可见区文本。
+struct TabSink<'a> {
+    tab: &'a mut Tab,
+}
+
+impl MacroSink for TabSink<'_> {
+    fn send_text(&mut self, text: &str) {
+        self.tab.send_text(text);
+    }
+
+    fn capture_output(&self) -> String {
+        self.tab.term.transcript()
+    }
+}
+
 impl ComtoolApp {
     pub fn new(cfg: AppConfig, fonts: FontSet, cfg_path: std::path::PathBuf) -> Self {
         let net_scan = NetworkScanState::new(cfg.network_scan.clone());
@@ -678,6 +693,194 @@ impl ComtoolApp {
     /// 停止录制并合成步骤（真实时间）。
     pub fn stop_recording(&mut self) -> Option<Vec<MacroStep>> {
         self.stop_recording_at(crate::macro_ui::now_ms())
+    }
+
+    /// 开始回放（真实时钟）。
+    pub fn start_macro(&mut self, index: usize) -> bool {
+        self.start_macro_at(index, crate::macro_ui::now_ms())
+    }
+
+    /// 开始回放（指定逻辑时钟）：目标 tab 固定为开始时的活动 tab（Review Focus 1/6）。
+    pub fn start_macro_at(&mut self, index: usize, now_ms: i64) -> bool {
+        if self.macro_recording.is_some() || self.macro_execution.is_some() {
+            return false;
+        }
+        let Some(tab) = self.tabs.get(self.active) else {
+            return false;
+        };
+        let Some(m) = self.macros.get(index) else {
+            return false;
+        };
+        let run = MacroRun::new(m, now_ms);
+        self.macro_execution = Some(crate::macro_ui::MacroExecution {
+            target_tab_id: tab.id,
+            run,
+        });
+        true
+    }
+
+    /// 每帧推进回放（真实时钟）。
+    pub fn tick_macro(&mut self) {
+        self.tick_macro_at(crate::macro_ui::now_ms());
+    }
+
+    /// 每帧推进回放：目标 tab 已关闭则取消；Completed/Cancelled 后清空。
+    pub fn tick_macro_at(&mut self, now_ms: i64) {
+        let Some(exec) = self.macro_execution.as_mut() else {
+            return;
+        };
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == exec.target_tab_id) else {
+            self.macro_execution = None;
+            return;
+        };
+        let mut sink = TabSink { tab };
+        let state = exec.run.tick(now_ms, &mut sink);
+        if state != MacroRunState::Running {
+            self.macro_execution = None;
+        }
+    }
+
+    /// 取消回放。
+    pub fn cancel_macro(&mut self) {
+        self.macro_execution = None;
+    }
+
+    /// 任一对话框/浮层占用键盘时，宏热键与 `Ctrl+Space` 不生效。
+    fn macro_keys_blocked(&self) -> bool {
+        self.dialog_open
+            || self.ssh_prompt.is_some()
+            || self.remove_confirm.is_some()
+            || self.find.open
+            || self.macro_editor.is_some()
+            || self.macro_name_dialog.is_some()
+            || self.macro_confirm.is_some()
+            || self.macro_info.is_some()
+            || self.macro_path_dialog.is_some()
+    }
+
+    /// 每帧宏键盘处理：`Ctrl+Space` 弹层 → 弹层导航 → 热键触发 → 推进回放。
+    fn handle_macro_keys(&mut self, ctx: &egui::Context) {
+        if !self.macro_keys_blocked() {
+            // Ctrl+Space：无输入焦点时切换弹层。
+            let ctrl_space = ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::CTRL, egui::Key::Space)
+            });
+            if ctrl_space && ctx.memory(|m| m.focused().is_none()) {
+                self.macro_popup_toggle();
+            }
+            if self.macro_popup.is_some() {
+                let up =
+                    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
+                let down =
+                    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+                if up {
+                    self.macro_popup_move(-1);
+                }
+                if down {
+                    self.macro_popup_move(1);
+                }
+                let enter =
+                    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                let escape =
+                    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                if enter {
+                    if let Some(i) = self.macro_popup_take() {
+                        self.start_macro(i);
+                    }
+                } else if escape {
+                    self.macro_popup = None;
+                }
+            } else if self.macro_recording.is_none() && self.macro_execution.is_none() {
+                // 热键：取本帧第一个命中的按键事件，消费后再启动回放。
+                let mut hit: Option<(usize, egui::Key, egui::Modifiers)> = None;
+                ctx.input(|i| {
+                    'outer: for ev in &i.events {
+                        let egui::Event::Key {
+                            key,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } = ev
+                        else {
+                            continue;
+                        };
+                        for idx in 0..self.macros.len() {
+                            if let Some(h) = self.hotkey_for(idx)
+                                && h.matches_egui(*key, modifiers)
+                            {
+                                hit = Some((idx, *key, *modifiers));
+                                break 'outer;
+                            }
+                        }
+                    }
+                });
+                if let Some((idx, key, modifiers)) = hit {
+                    ctx.input_mut(|i| {
+                        i.events.retain(|e| {
+                            !matches!(
+                                e,
+                                egui::Event::Key {
+                                    key: k,
+                                    pressed: true,
+                                    modifiers: m,
+                                    ..
+                                } if *k == key && *m == modifiers
+                            )
+                        });
+                    });
+                    self.start_macro(idx);
+                }
+            }
+        }
+        self.tick_macro();
+    }
+
+    /// 宏 id 对应热键（解析失败视为无）。
+    pub fn hotkey_for(&self, index: usize) -> Option<crate::macro_hotkey::Hotkey> {
+        self.macros
+            .get(index)
+            .and_then(|m| m.hotkey.as_deref())
+            .and_then(crate::macro_hotkey::Hotkey::parse)
+    }
+
+    /// `Ctrl+Space` 弹层开关：已开则关；无宏/录制中/执行中不打开。
+    pub fn macro_popup_toggle(&mut self) {
+        if self.macro_popup.is_some() {
+            self.macro_popup = None;
+            return;
+        }
+        if self.macros.is_empty()
+            || self.macro_recording.is_some()
+            || self.macro_execution.is_some()
+        {
+            return;
+        }
+        self.macro_popup = Some(crate::macro_ui::MacroPopup::default());
+    }
+
+    /// 弹层选中行上下移动（环绕）。
+    pub fn macro_popup_move(&mut self, delta: i32) {
+        let len = self.macros.len();
+        let Some(popup) = self.macro_popup.as_mut() else {
+            return;
+        };
+        if len == 0 {
+            return;
+        }
+        let cur = popup.selected.min(len - 1) as i32;
+        popup.selected = (cur + delta).rem_euclid(len as i32) as usize;
+    }
+
+    /// 弹层当前选中索引（宏少于一页时钳制）。
+    pub fn macro_popup_selected(&self) -> Option<usize> {
+        let popup = self.macro_popup.as_ref()?;
+        (!self.macros.is_empty()).then(|| popup.selected.min(self.macros.len() - 1))
+    }
+
+    /// 关闭弹层并返回选中索引。
+    pub fn macro_popup_take(&mut self) -> Option<usize> {
+        let popup = self.macro_popup.take()?;
+        (!self.macros.is_empty()).then(|| popup.selected.min(self.macros.len() - 1))
     }
 
     /// 写回某 SSH 会话的 `monitor` 开关并立即保存。
@@ -1033,6 +1236,14 @@ impl ComtoolApp {
             return;
         }
         let tab_id = self.tabs[idx].id;
+        // 回放目标 tab 关闭即取消（Review Focus 6）。
+        if self
+            .macro_execution
+            .as_ref()
+            .is_some_and(|e| e.target_tab_id == tab_id)
+        {
+            self.cancel_macro();
+        }
         // 先写取消序列，再关连接（顺序与 C# 一致）。
         if let Some(tab) = self.tabs.get_mut(idx) {
             tab.cancel_zmodem();
@@ -2027,6 +2238,7 @@ impl ComtoolApp {
         {
             self.find.open();
         }
+        self.handle_macro_keys(&ctx);
         // 服务器日志入行与运行时限（窗口关闭时也要计时/停止）。
         self.servers.pump_logs();
         self.servers.tick(std::time::Instant::now());
@@ -2317,6 +2529,9 @@ impl ComtoolApp {
 
         // ── 关于对话框 ──
         crate::about::draw_about(self, &ctx);
+
+        // ── Ctrl+Space 宏弹层 ──
+        crate::macro_ui::draw_macro_popup(self, &ctx);
 
         // ── 非 Windows 的 Zmodem 发送文件选择窗 ──
         #[cfg(not(windows))]

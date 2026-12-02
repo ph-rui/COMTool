@@ -276,6 +276,36 @@ impl Term {
             .collect()
     }
 
+    /// 回滚区 + 可见区的纯文本：行尾空格去掉、末尾空白行省略、`\n` 连接。
+    /// 宏 Wait 步骤的输出匹配与回放捕获用（C# `TerminalControl` 文本导出对等）。
+    pub fn transcript(&self) -> String {
+        let grid = self.term.grid();
+        let top = grid.topmost_line().0;
+        let bottom = grid.bottommost_line().0;
+        let cols = grid.columns();
+        let mut lines: Vec<String> = Vec::new();
+        for line in top..=bottom {
+            let mut s = String::new();
+            for col in 0..cols {
+                let cell = &grid[Line(line)][Column(col)];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER)
+                    || cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                s.push(cell.c);
+            }
+            while s.ends_with(' ') {
+                s.pop();
+            }
+            lines.push(s);
+        }
+        while matches!(lines.last(), Some(l) if l.trim().is_empty()) {
+            lines.pop();
+        }
+        lines.join("\n")
+    }
+
     /// 空格子默认背景色（模板格 bg，随 OSC 11 等动态设置联动）。
     pub fn default_bg(&self) -> u32 {
         resolve_color(self.term.grid().cursor.template.bg, self.term.colors())
@@ -496,6 +526,18 @@ fn char_eq_fold(a: char, b: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::Term;
+
+    #[test]
+    fn transcript_joins_history_and_drops_trailing_blanks() {
+        let mut term = Term::new(20, 3, 100);
+        for i in 0..6 {
+            term.write(format!("line {i}\r\n").as_bytes());
+        }
+        let text = term.transcript();
+        assert!(text.contains("line 0"), "回滚区仍应包含: {text}");
+        assert!(text.contains("line 5"));
+        assert!(!text.ends_with("\n\n"), "末尾空行应省略: {text:?}");
+    }
 
     #[test]
     fn search_is_case_insensitive_and_keeps_scrollback() {
