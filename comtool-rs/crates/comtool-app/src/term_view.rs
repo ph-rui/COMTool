@@ -229,8 +229,10 @@ pub fn draw_term(
         }
     }
 
-    // 3) 帧模型（宽字符 ink 居中 dy 在此缓存）
+    // 3) 帧模型（宽字符 ink 居中 dy 在此缓存）；语法高亮只改默认前景色格子的字形色。
     let frame = build_frame(&tab.term, fonts, &mut tab.off, &m);
+    let hl_cells = tab.term.highlight_cells();
+    let default_fg = tab.term.default_fg();
     let (tc, tr) = tab.term.size();
     let w = ((tc as f32) * m.char_w).round() + PAD_X;
     let h = ((tr as f32) * m.char_h).round();
@@ -298,12 +300,21 @@ pub fn draw_term(
             ox + g.col as f32 * m.char_w,
             oy + g.row as f32 * m.char_h + g.dy,
         );
+        let fg = if g.fg == default_fg {
+            hl_cells
+                .iter()
+                .find(|(row, start, end, _)| *row == g.row && g.col >= *start && g.col < *end)
+                .map(|c| c.3)
+                .unwrap_or(g.fg)
+        } else {
+            g.fg
+        };
         painter.text(
             pos,
             egui::Align2::LEFT_TOP,
             g.ch.to_string(),
             fid,
-            u32_to_color32(g.fg),
+            u32_to_color32(fg),
         );
     }
 

@@ -645,7 +645,7 @@ mod tests {
     #[test]
     fn rail_visible_only_for_live_ssh_tab() {
         use crate::tabs::Tab;
-        let mut tab = Tab::new(1, "ssh", 80, 24, 500);
+        let mut tab = Tab::new(1, "ssh", 80, 24, 500, comtool_term::HighlightScheme::Default);
         assert!(!sftp_rail_visible(Some(&tab)), "无 SFTP 面板");
         tab.sftp = Some(SftpPane::new(comtool_core::SshSession {
             key: "u@h:22".into(),

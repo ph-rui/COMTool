@@ -7,7 +7,7 @@
 //! （FontSet 加载的字体字节按 'static 泄漏，每 tab 一份会重复泄漏 17MB CJK 字体）。
 
 use comtool_conn::{Conn, ConnStatus};
-use comtool_term::{CjkOffset, Key, Modifiers, Term, key_to_bytes};
+use comtool_term::{CjkOffset, HighlightScheme, Key, Modifiers, Term, key_to_bytes};
 use comtool_zmodem::TransferResult;
 
 use crate::sftp_pane::SftpPane;
@@ -81,12 +81,21 @@ pub struct Tab {
 }
 
 impl Tab {
-    pub fn new(id: u64, title: &str, cols: u16, rows: u16, scrollback: u32) -> Self {
+    pub fn new(
+        id: u64,
+        title: &str,
+        cols: u16,
+        rows: u16,
+        scrollback: u32,
+        scheme: HighlightScheme,
+    ) -> Self {
+        let mut term = Term::new(cols, rows, scrollback);
+        term.set_highlight_scheme(scheme);
         Tab {
             id,
             title: title.to_string(),
             session_id: None,
-            term: Term::new(cols, rows, scrollback),
+            term,
             off: CjkOffset::new(),
             sel: None,
             conn: None,
@@ -268,8 +277,8 @@ mod tests {
     #[test]
     fn tab_switch_preserves_state() {
         let mut tabs: Vec<Tab> = vec![
-            Tab::new(1, "com1", 80, 24, 1000),
-            Tab::new(2, "com2", 80, 24, 1000),
+            Tab::new(1, "com1", 80, 24, 1000, HighlightScheme::Default),
+            Tab::new(2, "com2", 80, 24, 1000, HighlightScheme::Default),
         ];
         tabs[0].term.write(b"hello tab0\r\n");
         tabs[1].term.write(b"world tab1\r\n");
@@ -292,7 +301,7 @@ mod tests {
 
     #[test]
     fn pump_rx_drains_into_term() {
-        let mut tab = Tab::new(1, "t", 20, 4, 100);
+        let mut tab = Tab::new(1, "t", 20, 4, 100, HighlightScheme::Default);
         let (conn, tx, _sent) = make_loop();
         tab.conn = Some(Box::new(conn));
         tx.send(b"ping".to_vec()).unwrap();
@@ -312,7 +321,7 @@ mod tests {
     #[test]
     fn pump_rx_replies_to_cursor_query() {
         // Windows ConPTY 启动 shell 前发 ESC[6n 并阻塞；终端必须回 ESC[row;colR。
-        let mut tab = Tab::new(1, "t", 20, 4, 100);
+        let mut tab = Tab::new(1, "t", 20, 4, 100, HighlightScheme::Default);
         let (conn, tx, sent) = make_loop();
         tab.conn = Some(Box::new(conn));
         tx.send(b"\x1b[6n".to_vec()).unwrap();
@@ -327,7 +336,7 @@ mod tests {
 
     #[test]
     fn selection_text_cjk_aware() {
-        let mut tab = Tab::new(1, "t", 20, 4, 100);
+        let mut tab = Tab::new(1, "t", 20, 4, 100, HighlightScheme::Default);
         tab.term.write(b"\xe4\xbd\xa0\xe5\xa5\xbdab\r\n"); // 你好ab
         // 列宽：你=0-1，好=2-3，a=4，b=5；选区 行0 列2..=4 → 「好a」
         tab.sel = Some(Selection {
@@ -340,7 +349,7 @@ mod tests {
 
     #[allow(clippy::type_complexity)]
     fn tab_with_loop() -> (Tab, mpsc::Sender<Vec<u8>>, Arc<Mutex<Vec<u8>>>) {
-        let mut tab = Tab::new(1, "t", 80, 24, 1000);
+        let mut tab = Tab::new(1, "t", 80, 24, 1000, HighlightScheme::Default);
         let (conn, tx, sent) = make_loop();
         tab.conn = Some(Box::new(conn));
         (tab, tx, sent)
@@ -422,7 +431,7 @@ mod tests {
 
     #[test]
     fn send_key_without_conn_echoes() {
-        let mut tab = Tab::new(1, "t", 20, 4, 100);
+        let mut tab = Tab::new(1, "t", 20, 4, 100, HighlightScheme::Default);
         tab.send_text("中");
         tab.send_key(Key::Enter, Default::default());
         assert!(tab.term.visible_text().iter().any(|l| l.contains("中")));

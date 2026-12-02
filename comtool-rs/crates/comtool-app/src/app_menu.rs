@@ -3,6 +3,8 @@
 //! 顺序按 spec §3.3：`Light theme`、`Dark theme`、分隔线、`查找`、
 //! 分隔线、`About COMTool`。`查找` 在 WP2 Task 4 接入，之前为禁用占位。
 
+use comtool_term::HighlightScheme;
+
 use crate::app::ComtoolApp;
 use crate::theme::Skin;
 
@@ -32,9 +34,31 @@ pub fn menu_body(app: &mut ComtoolApp, ui: &mut egui::Ui) {
         app.find.open();
         ui.close();
     }
+    ui.menu_button("语法高亮", |ui| {
+        for scheme in HighlightScheme::MENU {
+            let selected = app.highlight_scheme == scheme;
+            if ui.selectable_label(selected, scheme_label(scheme)).clicked() {
+                app.set_highlight_scheme(scheme);
+                ui.close();
+            }
+        }
+    });
     ui.separator();
     if ui.button("About COMTool").clicked() {
         app.about_open = true;
         ui.close();
+    }
+}
+
+/// 子菜单标签（对齐 C# `SyntaxHighlightMenuItems`）。
+fn scheme_label(scheme: HighlightScheme) -> &'static str {
+    match scheme {
+        HighlightScheme::Default => "默认",
+        HighlightScheme::ErrorWarning => "错误/警告/成功关键字",
+        HighlightScheme::UnixShell => "Unix shell 脚本",
+        HighlightScheme::Cisco => "Cisco（网络配置）",
+        HighlightScheme::Sql => "SQL 语法",
+        HighlightScheme::Standard => "标准关键字",
+        HighlightScheme::PerLine => "逐行",
     }
 }

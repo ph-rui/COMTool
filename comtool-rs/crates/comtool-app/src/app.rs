@@ -21,7 +21,7 @@ use comtool_sftp::cache::cache_path;
 use comtool_sftp::classifier::{FileKind, classify};
 use comtool_sftp::conflict::ConflictAction;
 use comtool_sftp::{Direction, Entry, Permission};
-use comtool_term::FontSet;
+use comtool_term::{FontSet, HighlightScheme};
 
 use crate::net_ui::{NetDemo, NetworkScanState, PortScanState, parse_net_demo};
 use crate::servers_ui::{ServerKind, ServerManager};
@@ -295,6 +295,8 @@ pub struct ComtoolApp {
     pub about_open: bool,
     /// 终端查找条状态（Ctrl+Shift+F）。
     pub find: crate::find_ui::FindState,
+    /// 语法高亮方案（全局单值，落盘 `terminal.syntaxHighlight`）。
+    pub highlight_scheme: HighlightScheme,
     /// 网络扫描仪窗口是否打开。
     pub net_scan_open: bool,
     /// 端口扫描仪窗口是否打开。
@@ -351,6 +353,7 @@ impl ComtoolApp {
         let net_scan = NetworkScanState::new(cfg.network_scan.clone());
         let port_scan = PortScanState::new(cfg.port_scan.clone());
         let theme = crate::theme::Theme::for_skin(crate::theme::normalize_skin(&cfg.skin));
+        let highlight_scheme = HighlightScheme::from_name(&cfg.terminal.syntax_highlight);
         let mut app = ComtoolApp {
             cfg,
             fonts,
@@ -372,6 +375,7 @@ impl ComtoolApp {
             applied_skin: None,
             about_open: false,
             find: crate::find_ui::FindState::default(),
+            highlight_scheme,
             net_scan_open: false,
             port_scan_open: false,
             net_scan,
@@ -403,7 +407,7 @@ impl ComtoolApp {
         self.next_id += 1;
         let idx = self.tabs.len();
         self.tabs
-            .push(Tab::new(id, title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK));
+            .push(Tab::new(id, title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK, self.highlight_scheme));
         self.active = idx;
         idx
     }
@@ -457,6 +461,16 @@ impl ComtoolApp {
         }
         .to_string();
         self.theme = crate::theme::Theme::for_skin(skin);
+        self.save_config();
+    }
+
+    /// 切换语法高亮方案：全部终端立即重染并写盘（C# `SetSyntaxHighlightScheme`）。
+    pub fn set_highlight_scheme(&mut self, scheme: HighlightScheme) {
+        self.highlight_scheme = scheme;
+        for tab in &mut self.tabs {
+            tab.term.set_highlight_scheme(scheme);
+        }
+        self.cfg.terminal.syntax_highlight = scheme.key().to_string();
         self.save_config();
     }
 
@@ -631,7 +645,7 @@ impl ComtoolApp {
         let id = self.next_id;
         self.next_id += 1;
         let idx = self.tabs.len();
-        let mut tab = Tab::new(id, &title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK);
+        let mut tab = Tab::new(id, &title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK, self.highlight_scheme);
         tab.session_id = Some(comtool_core::normalize_port_name(&port));
         self.tabs.push(tab);
         match open_serial(&s.serial) {
@@ -671,7 +685,7 @@ impl ComtoolApp {
         let id = self.next_id;
         self.next_id += 1;
         let idx = self.tabs.len();
-        let mut tab = Tab::new(id, &title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK);
+        let mut tab = Tab::new(id, &title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK, self.highlight_scheme);
         tab.session_id = Some(s.key.clone());
         // 远程监控开关随会话配置恢复（M4-WP1）。
         tab.monitor_enabled = s.monitor;
@@ -700,7 +714,7 @@ impl ComtoolApp {
         let id = self.next_id;
         self.next_id += 1;
         let idx = self.tabs.len();
-        let mut tab = Tab::new(id, &title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK);
+        let mut tab = Tab::new(id, &title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK, self.highlight_scheme);
         tab.session_id = Some(s.key.clone());
         self.tabs.push(tab);
         match open_telnet(&TelnetOpenOptions {
@@ -746,7 +760,7 @@ impl ComtoolApp {
         let id = self.next_id;
         self.next_id += 1;
         let idx = self.tabs.len();
-        let mut tab = Tab::new(id, &title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK);
+        let mut tab = Tab::new(id, &title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK, self.highlight_scheme);
         tab.session_id = Some(s.key.clone());
         self.tabs.push(tab);
 
@@ -793,7 +807,7 @@ impl ComtoolApp {
         let id = self.next_id;
         self.next_id += 1;
         let idx = self.tabs.len();
-        let tab = Tab::new(id, "terminal", DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK);
+        let tab = Tab::new(id, "terminal", DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK, self.highlight_scheme);
         self.tabs.push(tab);
         match open_local(DEFAULT_COLS, DEFAULT_ROWS) {
             Ok(conn) => {
