@@ -287,6 +287,12 @@ pub struct ComtoolApp {
     pub servers: ServerManager,
     /// 调试钩子：窗口打开后待启动的服务器（COMTOOL_RS_DEMO_SERVERS_START）。
     pub servers_demo_start: Vec<ServerKind>,
+    /// 当前界面主题；终端 ANSI 调色板不受影响。
+    pub theme: crate::theme::Theme,
+    /// 已应用到 egui 上下文的皮肤；变化时重设 `Visuals`。
+    applied_skin: Option<crate::theme::Skin>,
+    /// 关于窗口是否打开（WP2 Task 5 绘制）。
+    pub about_open: bool,
     /// 网络扫描仪窗口是否打开。
     pub net_scan_open: bool,
     /// 端口扫描仪窗口是否打开。
@@ -342,6 +348,7 @@ impl ComtoolApp {
     pub fn new(cfg: AppConfig, fonts: FontSet, cfg_path: std::path::PathBuf) -> Self {
         let net_scan = NetworkScanState::new(cfg.network_scan.clone());
         let port_scan = PortScanState::new(cfg.port_scan.clone());
+        let theme = crate::theme::Theme::for_skin(crate::theme::normalize_skin(&cfg.skin));
         let mut app = ComtoolApp {
             cfg,
             fonts,
@@ -359,6 +366,9 @@ impl ComtoolApp {
             servers_selected: None,
             servers: ServerManager::new(),
             servers_demo_start: Vec::new(),
+            theme,
+            applied_skin: None,
+            about_open: false,
             net_scan_open: false,
             port_scan_open: false,
             net_scan,
@@ -434,6 +444,17 @@ impl ComtoolApp {
         if let Err(e) = self.cfg.save(&self.cfg_path) {
             eprintln!("config save failed: {e}");
         }
+    }
+
+    /// 切换明暗主题：立即生效并写盘（C# `OnLightThemeClick` / `OnDarkThemeClick`）。
+    pub fn set_skin(&mut self, skin: crate::theme::Skin) {
+        self.cfg.skin = match skin {
+            crate::theme::Skin::Dark => "dark",
+            crate::theme::Skin::Light => "light",
+        }
+        .to_string();
+        self.theme = crate::theme::Theme::for_skin(skin);
+        self.save_config();
     }
 
     /// 写回某 SSH 会话的 `monitor` 开关并立即保存。
@@ -1769,6 +1790,12 @@ impl ComtoolApp {
 
     fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        // 主题：启动时按配置应用；切换后下一帧重设 Visuals。
+        let skin = crate::theme::normalize_skin(&self.cfg.skin);
+        if self.applied_skin != Some(skin) {
+            crate::theme::apply(&ctx, &self.theme);
+            self.applied_skin = Some(skin);
+        }
         // 服务器日志入行与运行时限（窗口关闭时也要计时/停止）。
         self.servers.pump_logs();
         self.servers.tick(std::time::Instant::now());
@@ -1910,6 +1937,7 @@ impl ComtoolApp {
         let mut zmodem_cancel = false;
         egui::Panel::top("comtool_tabs").show(ui, |ui| {
             ui.horizontal(|ui| {
+                crate::app_menu::menu_button(self, ui);
                 for (i, tab) in self.tabs.iter().enumerate() {
                     let label = egui::RichText::new(&tab.title).small();
                     if ui
@@ -1961,7 +1989,9 @@ impl ComtoolApp {
                     }
                 });
             });
-        });
+        })
+        .response
+        .context_menu(|ui| crate::app_menu::menu_body(self, ui));
         if let Some(i) = close_idx {
             self.close_tab(i);
         }

@@ -2,6 +2,7 @@
 //! 可执行入口见 main.rs（bin 目标复用本库）。
 
 pub mod app;
+pub mod app_menu;
 pub mod iperf_binary;
 pub mod monitor_ui;
 pub mod theme;
