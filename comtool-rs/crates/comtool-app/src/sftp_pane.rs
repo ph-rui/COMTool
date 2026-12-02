@@ -386,7 +386,8 @@ impl SftpPane {
                 }
             } else {
                 self.conflict_rename = ctx.suggested_rename.clone();
-                self.status_text = conflict_message(&ctx);
+                // C# 只在冲突面板里显示这条消息，状态行继续显示传输状态
+                // （Progress 的 Transferring 报告），不重复。
                 self.conflict_ctx = Some(ctx);
             }
             dirty = true;

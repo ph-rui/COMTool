@@ -227,6 +227,17 @@ fn draw_viewer(ctx: &egui::Context, v: &mut Viewer) -> bool {
             close = true;
             return;
         }
+        // 状态栏固定在窗口底部，与 C# 的 DockPanel 底栏一致；
+        // 若放在 CentralPanel 末尾，文本查看器的 ScrollArea 会占满高度把它挤出视野。
+        let status_id = ("sftp_viewer_status", v.id);
+        egui::Panel::bottom(status_id).show(ui, |ui| {
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.add_space(4.0);
+                ui.label(RichText::new(&v.status).weak().small());
+            });
+            ui.add_space(2.0);
+        });
         CentralPanel::default().show(ui, |ui| {
             match v.kind {
                 ViewerKind::Image => {
@@ -277,10 +288,6 @@ fn draw_viewer(ctx: &egui::Context, v: &mut Viewer) -> bool {
                     });
                 }
             }
-            ui.horizontal(|ui| {
-                ui.add_space(4.0);
-                ui.label(RichText::new(&v.status).weak().small());
-            });
         });
     });
     close
