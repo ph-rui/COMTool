@@ -560,7 +560,14 @@ mod tests {
         expected.extend_from_slice(&second);
         assert_eq!(std::fs::read(dir.path().join("up.bin")).unwrap(), expected);
 
-        let lines = logs.drain();
+        let mut lines = logs.drain();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !lines.iter().any(|l| l == "Upload: up.bin (688 bytes)")
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+            lines.extend(logs.drain());
+        }
         assert!(
             lines.iter().any(|l| l == "Upload: up.bin (688 bytes)"),
             "{lines:?}"
