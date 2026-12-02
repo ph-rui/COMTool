@@ -16,11 +16,11 @@
 | T4 | `46460ec` | 宏编辑器（560×400）、步骤编辑对话框（440×300）、热键下拉、步骤增删改 |
 | T5 | `ecaab59` | 热键匹配与触发、`Ctrl+Space` 弹层（↑↓/Enter/Esc）、查找条与对话框期间屏蔽 |
 | T6 | `b664283` | 导入/导出（`.mxtmacros`）、应用菜单宏子菜单、原生文件对话框、重名后缀 |
-| T7 | `c52e1fc` `e22b715` + 本次 | 对话框期间终端输入屏蔽、对话框固定尺寸与录制横幅重绘；关键字暂存测试去时序竞态；VM 验收与回填 |
+| T7 | `c52e1fc` `e22b715` `d201cea` + 本次 | 对话框期间终端输入屏蔽、对话框固定尺寸与录制横幅重绘；关键字暂存测试去时序竞态；评审修复（模态输入、宏 id 定位、监控停止阻塞）；VM 验收与回填 |
 
 ## 本机验证
 
-- `cargo test --workspace`：53 个测试目标，527 项通过，0 失败（`comtool-app` 139，其中 `macros_ui` 19 项）。
+- `cargo test --workspace`：53 个测试目标，534 项通过，0 失败（`comtool-app` 143，其中 `macros_ui` 23 项）。
 - `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
 - 全量测试首次重跑时 `pump_rx_highlights_keywords_and_flushes_pending` 偶发失败：旧断言要求 `err` 在 `pump_rx` 返回后仍留在暂存区，而 `feed` 与 `poll` 之间若被调度超过 `FLUSH_MS`（15 ms）就会立即补发。改为两种时序都断言不丢字节（`e22b715`），单测连续 5 次与全量重跑均通过。
 - 依赖未新增；宏相关代码只使用既有 `serde`/`egui`/`rfd`（Windows）依赖。
@@ -29,7 +29,7 @@
 
 - 命令（SSH 会话，非交互桌面）：
   `call D:\vsbt\VC\Auxiliary\Build\vcvars64.bat && set AWS_LC_SYS_PREBUILT_NASM=1 && cargo build -p comtool-app`
-- 结果：源码 SFTP 同步后增量构建成功，`target\debug\comtool-app.exe` 复制至 `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`；大小 81,418,752 字节，时间 2026-12-02 23:36:14。
+- 结果：源码 SFTP 同步后增量构建成功，`target\debug\comtool-app.exe` 复制至 `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`；评审修复后的构建大小 81,438,208 字节，时间 2026-12-03 00:32:56。
 - 6 条 `dead_code` 警告为既有 Windows 专用路径（`sftp.rs`、`smoke.rs`、`sftp_pick_*`、`set_pane_prompt` 等），本 WP 新增代码无告警。
 - 未终止 VM 上的 C# `COMTool.App.exe`（PID 33400），未操作 10.0.9.2；只按 PID 处理本进程与 `comtool-app.exe`。
 
@@ -57,6 +57,8 @@
 | `import-added` | PASS | 导入后名称 `demo|demo (imported)` |
 | `import-steps` | PASS | 导入宏步骤 `text,key` |
 
+评审修复（`d201cea`）后重新同步源码、构建并复跑同一脚本，上述 11 项断言仍全部 PASS，`WP5-SUMMARY fail=0`。受模态背景层影响的编辑器与深色 About 截图已重拍并更新哈希。
+
 **界面路径**
 
 1. 宏页 → `录制新宏` → 终端输入 `echo hi` 回车 → `停止` → 命名 `demo`；配置写入 `text` + `key=RETURN`。
@@ -74,7 +76,7 @@
 | 文件 | 内容 | 大小 | SHA-256 |
 |---|---|---|---|
 | `m4-wp5-macros.png` | 宏页：`已保存的宏` 下 `demo` 行，右侧 `F5` 热键标记；终端为本地 cmd 提示符 | 47,419 B | `1093ab1bebe00c00f69a470ecfea5c17f0cd5199c30a038778a93d5e699c5911` |
-| `m4-wp5-editor.png` | 宏编辑器 `宏编辑: demo`（560×400）：步骤列表 `"echo hi"` 与 `RETURN`，右侧编辑/上方插入/下方插入/删除，底部快捷键 `<none>`、确定/取消 | 73,849 B | `b6b5e44018d6e3ea8f0b072adbbc85090b541e5c31c5d57cd00cd2325dd992b9` |
+| `m4-wp5-editor.png` | 宏编辑器 `宏编辑: demo`（560×400）：步骤列表 `"echo hi"` 与 `RETURN`，右侧编辑/上方插入/下方插入/删除，底部快捷键 `<none>`、确定/取消 | 74,024 B | `3719e9357fe02129b24ce050e017c2a85c514a68ad4a49cb238d8dca66b3220d` |
 | `m4-wp5-popup.png` | `Ctrl+Space` 弹层：标题「宏」、条目 `demo`、提示「↑↓ 选择, Enter 执行, Esc 关闭」 | 51,256 B | `8c34391986a245aabc046197434ae141eef180f1c201d3f1741409ab5f152d54` |
 | `m4-wp5-recording.png` | 录制横幅：红色「● 正在录制新宏: 您在当前终端中键入的所有内容都将被保存。」与右侧「停止」按钮；终端显示 `echo banner` 及输出 | 60,099 B | `c57065158917c4dd0c68597b087b7ec44a666ddf0c828c52845855dc6c009a39` |
 
@@ -91,6 +93,22 @@
 - **导入命名**：同名宏循环追加 ` (imported)` 直到唯一，与 C# `ImportMacrosText` 一致；导出默认文件名 `MobaXterm Macros.mxtmacros`、警告文案、成功提示均与 C# 相同。
 - **配置兼容**：宏对象保留未知字段（`extra`），`steps` 与旧 `text` 字段并存；两边均以 `steps` 非空作为已迁移判据，交叉读写不二次迁移（WP4 已记录，本 WP 未改变）。
 - **弹层条目**：已分配热键的宏在弹层中显示为 `demo [F5]`（校准截图可见）；本次交付图在写入热键前拍摄，显示为 `demo`，不影响条目与操作验证。
+
+## 评审修复（`d201cea`）
+
+M4 全分支评审提出 1 项 Critical、3 项 Important 与若干 Minor，本 WP 相关项已处理：
+
+- **输入屏蔽统一**：新增 `ComtoolApp::keyboard_captured()`，把连接设置、查找条、About、SSH 口令、删除确认、监控保存路径框、Zmodem 发送框与宏对话框一并纳入；终端输入与宏热键共用同一判据，避免逐个调用点遗漏。`keyboard_captured_covers_about_save_prompt_and_find` 覆盖 About、保存路径与查找条。
+- **对话框模态性**：`egui::Window` 不阻止背景点击。新增 `macro_ui::block_background()`，用透明 `egui::Modal` 全屏层挡住侧栏、菜单与终端，宏窗口提升到 `Order::Foreground` 保持原外观。About 与监控保存路径框同样处理，About 改为居中锚定（C# 为 `ShowDialog`）。`macro_keys_blocked()` 复用 `keyboard_captured()`，宏对话框打开期间背景宏执行也被拒绝。
+- **宏定位改为稳定 id**：`MacroEditor`、`NamePurpose::Rename`、`MacroConfirmKind::Delete` 保存宏 `id` 而非列表下标；对话框打开期间复制/删除/导入导致列表变化时，写回、重命名与删除仍指向原宏。`editor_writes_back_by_id_after_list_changes` 覆盖该路径。
+- **步骤编辑写回**：步骤对话框「确定」改为按对话框自身的 `editing` 行写回（`MacroEditor::apply_step_editor`），不再使用可能已变化的 `selected`；`step_editor_writes_to_its_own_row_not_current_selection` 覆盖。
+- **关键字大小写**：`comtool-zmodem` 的八条规则改用 `RegexBuilder::case_insensitive(true)`，与 C# `RegexOptions.IgnoreCase` 对齐；补 `ERROR`、`Failed`、`Permission denied`、`HTTPS://` 测试。
+- **监控停止阻塞**：`MonitorHandle::stop()` 不再在 UI 线程 `join` 可能阻塞 5 s 的采集线程；已结束的线程回收，仍在运行的分离退出。`stop_does_not_block_ui_thread_on_slow_source` 用 400 ms 慢源断言停止耗时低于 100 ms。
+- **切换 tab 的查找**：`FindState` 记录 `tab_id`，切换后在新终端重跑当前查询，避免把上一个终端的行号画到新终端。
+- **命名框全选**：首次聚焦时按 C# `box.SelectAll()` 全选默认名称，输入即替换。
+- **关闭录制目标 tab**：停止录制并进入命名保存流程（对齐 C# `MainWindow.axaml.cs:3245-3257`），`closing_recorded_tab_stops_and_offers_save` 覆盖。
+
+未处理的 Minor 为标签配色：浅色主题 C# 未选中为 `#ffffff`、选中为 `#4d4d4d→#1f1f1f` 竖向渐变加白字，Rust 分别为 `#e6e6e6` 与 `#ffffff` 加 `#1c1c1c` 深字；深色主题 C# 标签条与未选中为 `#2b2b2b`，Rust 分别为 `#212121` 与 `#2d2d2d`。改色会同时改变 WP1–WP5 既有验收截图的标签区域，需整批重拍并重记哈希；本轮只记录差异，留待单独的视觉校对处理。
 
 ## 计划内未完成项
 
