@@ -316,6 +316,17 @@ pub fn draw_term(
             fid,
             u32_to_color32(fg),
         );
+        if g.underline {
+            // 下划线贴近基线，宽度略小于格宽，与 CPU 光栅的 1px 线一致。
+            let uy = oy + (g.row as f32 + 1.0) * m.char_h - 1.5;
+            painter.line_segment(
+                [
+                    egui::pos2(ox + g.col as f32 * m.char_w, uy),
+                    egui::pos2(ox + (g.col as f32 + 0.9) * m.char_w, uy),
+                ],
+                egui::Stroke::new(1.0, u32_to_color32(fg)),
+            );
+        }
     }
 
     // 6) 光标（1px 描边，与 CPU 光栅一致，避免块状光标污染测量）

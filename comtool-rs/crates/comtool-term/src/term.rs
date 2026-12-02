@@ -42,6 +42,7 @@ pub struct CellInfo {
     pub width: u8,
     pub fg: u32,
     pub bg: u32,
+    pub underline: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -252,6 +253,7 @@ impl Term {
                 width,
                 fg: resolve_color(c.fg, self.term.colors()),
                 bg: resolve_color(c.bg, self.term.colors()),
+                underline: c.flags.contains(Flags::UNDERLINE),
             });
         }
         if !cur.is_empty() {
@@ -517,6 +519,38 @@ mod tests {
         let (hits, truncated) = term.search("中文", 1);
         assert!(truncated, "命中数超过 limit 必须标记截断");
         let _ = hits;
+    }
+
+    #[test]
+    fn highlighted_keyword_bytes_keep_text() {
+        let mut h = comtool_zmodem::KeywordHighlighter::new();
+        let bytes = h.transform(b"success connected allowed\n");
+        let mut term = Term::new(60, 4, 100);
+        term.write(&bytes);
+        assert_eq!(term.visible_text()[0], "success connected allowed");
+    }
+
+    #[test]
+    fn keyword_sgr_does_not_change_text() {
+        let mut term = Term::new(60, 4, 100);
+        let bytes = b"\x1b[38;2;126;231;135msuccess\x1b[39m \x1b[38;2;255;255;102mwarning\x1b[39m\r\n";
+        term.write(bytes);
+        assert_eq!(term.visible_text()[0], "success warning");
+    }
+
+    #[test]
+    fn url_underline_flag_survives_to_cells() {
+        let mut h = comtool_zmodem::KeywordHighlighter::new();
+        let bytes = h.transform(b"see https://example.com/a b\r\n");
+        let mut term = Term::new(60, 4, 100);
+        term.write(&bytes);
+        let line = &term.visible_lines()[0];
+        let underlined: Vec<char> = line.iter().filter(|c| c.underline).map(|c| c.ch).collect();
+        assert_eq!(
+            underlined.iter().collect::<String>(),
+            "https://example.com/a",
+            "只有 URL 段带下划线: {underlined:?}"
+        );
     }
 
     #[test]

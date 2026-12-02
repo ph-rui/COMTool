@@ -25,6 +25,8 @@ pub struct GlyphDraw {
     pub dy: f32,
     pub fg: u32,
     pub bg: u32,
+    /// SGR 4：URL 等下划线标记（C# 关键字着色输出）。
+    pub underline: bool,
 }
 
 #[derive(Debug, Default, PartialEq, Clone)]
@@ -105,6 +107,7 @@ pub fn build_frame(
                         dy,
                         fg: kcell.fg,
                         bg: kcell.bg,
+                        underline: kcell.underline,
                     });
                     if kcell.width == 2 && k + 1 < end && row[k + 1].width == 0 {
                         k += 1;
