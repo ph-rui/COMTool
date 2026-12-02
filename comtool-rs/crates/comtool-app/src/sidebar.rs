@@ -193,12 +193,14 @@ fn state_color(state: ConnState) -> egui::Color32 {
     }
 }
 
-/// 侧栏最左 40 px 轨道：会话列表 / 工具页。
+/// 侧栏最左 40 px 轨道：会话列表 / 工具页 / 宏页。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum SidebarTab {
     #[default]
     Sessions,
     Tools,
+    /// 宏页：录制 + 已保存宏列表（C# `IsMacrosTab`）。
+    Macros,
     /// SSH 浏览器（SFTP 面板）；仅当活动 tab 是已连接的 SSH 会话时可见（C# 同）。
     SshBrowser,
 }
@@ -258,6 +260,22 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                     }
                     // C# rail 的「SSH browser」图标：只有选中 SSH tab 且已连接时出现。
                     let sftp_visible = crate::sftp_ui::sftp_rail_visible(app.tabs.get(app.active));
+                    if ui
+                        .add_sized(
+                            [32.0, 28.0],
+                            egui::Button::new(egui::RichText::new("▶").size(13.0))
+                                .fill(if app.sidebar_tab == SidebarTab::Macros {
+                                    rail_active
+                                } else {
+                                    rail_bg
+                                })
+                                .stroke(egui::Stroke::NONE),
+                        )
+                        .on_hover_text("宏（命令一键发送）")
+                        .clicked()
+                    {
+                        app.sidebar_tab = SidebarTab::Macros;
+                    }
                     if sftp_visible
                         && ui
                             .add_sized(
@@ -281,6 +299,7 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
             ui.vertical(|ui| match app.sidebar_tab {
                 SidebarTab::Sessions => draw_sessions(app, ui, &sections),
                 SidebarTab::Tools => draw_tools(app, ui),
+                SidebarTab::Macros => draw_macros(app, ui),
                 SidebarTab::SshBrowser => crate::sftp_ui::draw_sftp_pane(app, ui),
             });
         });
@@ -379,6 +398,109 @@ fn draw_tools(app: &mut ComtoolApp, ui: &mut egui::Ui) {
         .clicked()
     {
         app.open_port_scan_window();
+    }
+}
+
+/// 宏行展示文本：(名称, 热键)。
+pub fn macro_row_text(m: &comtool_core::macros::Macro) -> (String, Option<String>) {
+    (m.name.clone(), m.hotkey.clone())
+}
+
+/// 宏页：录制/停止按钮 + 已保存宏列表。
+/// 右键菜单、双击执行、导入导出在 Task 6 接入。
+fn draw_macros(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+    ui.heading("宏");
+    ui.separator();
+    // 通栏按钮：录制新宏 / 停止录制宏（无活动 tab 或回放中禁用）。
+    let can_toggle = app.tabs.get(app.active).is_some()
+        && (app.is_recording() || app.macro_execution.is_none());
+    let label = if app.is_recording() { "停止录制宏" } else { "录制新宏" };
+    if ui
+        .add_enabled(can_toggle, egui::Button::new(label))
+        .on_hover_text("录制新宏 / 停止录制")
+        .clicked()
+    {
+        if app.is_recording() {
+            if let Some(steps) = app.stop_recording() {
+                app.macro_name_dialog = Some(crate::macro_ui::MacroNameDialog {
+                    value: crate::macro_ui::default_recorded_name(&steps),
+                    purpose: crate::macro_ui::NamePurpose::SaveRecording(steps),
+                });
+            }
+        } else {
+            app.start_recording();
+        }
+    }
+    ui.add_space(4.0);
+    let header_color = if app.macros.is_empty() {
+        egui::Color32::from_rgb(0x9e, 0x9e, 0x9e)
+    } else {
+        app.theme.section_text
+    };
+    ui.label(egui::RichText::new("已保存的宏").size(11.0).color(header_color));
+    for (i, m) in app.macros.iter().enumerate() {
+        let (name, hotkey) = macro_row_text(m);
+        let selected = app.macro_selected == Some(i);
+        let row = egui::Frame::new()
+            .fill(if selected {
+                app.theme.row_sel_bg
+            } else {
+                egui::Color32::TRANSPARENT
+            })
+            .stroke(if selected {
+                egui::Stroke::new(1.0, app.theme.row_sel_border)
+            } else {
+                egui::Stroke::NONE
+            })
+            .corner_radius(3.0)
+            .inner_margin(egui::Margin {
+                left: 4,
+                right: 4,
+                top: 3,
+                bottom: 3,
+            })
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_height(22.0);
+                    // MobaXterm 行图标：13 px 灰环 + 蓝色播放三角。
+                    let icon = ui.allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
+                    let c = icon.0.center();
+                    ui.painter().circle_stroke(
+                        c,
+                        5.5,
+                        egui::Stroke::new(
+                            1.2,
+                            egui::Color32::from_rgb(0x6e, 0x6e, 0x6e),
+                        ),
+                    );
+                    ui.painter().add(egui::epaint::Shape::Path(
+                        egui::epaint::PathShape::convex_polygon(
+                            vec![
+                                egui::pos2(c.x - 1.5, c.y - 3.0),
+                                egui::pos2(c.x - 1.5, c.y + 3.0),
+                                egui::pos2(c.x + 3.0, c.y),
+                            ],
+                            egui::Color32::from_rgb(0x21, 0x96, 0xf3),
+                            egui::Stroke::NONE,
+                        ),
+                    ));
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new(name).size(11.0));
+                    if let Some(h) = &hotkey {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                egui::RichText::new(h)
+                                    .size(10.0)
+                                    .color(egui::Color32::from_rgb(0x9e, 0x9e, 0x9e)),
+                            );
+                        });
+                    }
+                });
+            })
+            .response;
+        if row.clicked() {
+            app.macro_selected = Some(i);
+        }
     }
 }
 
@@ -579,5 +701,20 @@ mod tests {
         let states = vec![("telnet:u@h:23".to_string(), ConnState::Connecting)];
         let secs = build_sections(&cfg, &[], &states);
         assert_eq!(secs[0].rows[0].state, ConnState::Connecting);
+    }
+
+    #[test]
+    fn macro_row_text_carries_name_and_hotkey() {
+        let m = comtool_core::macros::Macro {
+            name: "deploy".into(),
+            hotkey: Some("F5".into()),
+            ..Default::default()
+        };
+        assert_eq!(macro_row_text(&m), ("deploy".into(), Some("F5".into())));
+        let plain = comtool_core::macros::Macro {
+            name: "plain".into(),
+            ..Default::default()
+        };
+        assert_eq!(macro_row_text(&plain), ("plain".into(), None));
     }
 }
