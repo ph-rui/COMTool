@@ -206,6 +206,8 @@ pub enum SidebarTab {
 pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     let tab_states = app.tab_states();
     let sections = build_sections(&app.cfg, &app.ports, &tab_states);
+    let rail_bg = app.theme.rail_bg;
+    let rail_active = app.theme.rail_active;
     // SSH 浏览器页与会话页各用一份 Panel 状态：宽度互相独立（C# 同）。
     let panel = if app.sidebar_tab == SidebarTab::SshBrowser {
         egui::Panel::left("comtool_sftp_browser")
@@ -221,11 +223,17 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                 egui::vec2(36.0, ui.available_height()),
                 egui::Layout::top_down(egui::Align::Center),
                 |ui| {
+                    ui.painter().rect_filled(ui.max_rect(), 0.0, rail_bg);
                     if ui
                         .add_sized(
                             [32.0, 28.0],
                             egui::Button::new(egui::RichText::new("≡").size(18.0))
-                                .selected(app.sidebar_tab == SidebarTab::Sessions),
+                                .fill(if app.sidebar_tab == SidebarTab::Sessions {
+                                    rail_active
+                                } else {
+                                    rail_bg
+                                })
+                                .stroke(egui::Stroke::NONE),
                         )
                         .on_hover_text("会话（保存的会话列表）")
                         .clicked()
@@ -236,7 +244,12 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                         .add_sized(
                             [32.0, 28.0],
                             egui::Button::new(egui::RichText::new("⚙").size(16.0))
-                                .selected(app.sidebar_tab == SidebarTab::Tools),
+                                .fill(if app.sidebar_tab == SidebarTab::Tools {
+                                    rail_active
+                                } else {
+                                    rail_bg
+                                })
+                                .stroke(egui::Stroke::NONE),
                         )
                         .on_hover_text("工具（网络服务器/扫描仪）")
                         .clicked()
@@ -250,7 +263,12 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                             .add_sized(
                                 [32.0, 28.0],
                                 egui::Button::new(egui::RichText::new("SF").size(11.0))
-                                    .selected(app.sidebar_tab == SidebarTab::SshBrowser),
+                                    .fill(if app.sidebar_tab == SidebarTab::SshBrowser {
+                                        rail_active
+                                    } else {
+                                        rail_bg
+                                    })
+                                    .stroke(egui::Stroke::NONE),
                             )
                             .on_hover_text("SSH 浏览器（SFTP 文件）")
                             .clicked()

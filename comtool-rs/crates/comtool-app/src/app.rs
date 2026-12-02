@@ -1950,9 +1950,22 @@ impl ComtoolApp {
             ui.horizontal(|ui| {
                 crate::app_menu::menu_button(self, ui);
                 for (i, tab) in self.tabs.iter().enumerate() {
-                    let label = egui::RichText::new(&tab.title).small();
+                    let selected = i == self.active;
+                    let label = egui::RichText::new(&tab.title).small().color(if selected {
+                        self.theme.tab_sel_fg
+                    } else {
+                        self.theme.window_text
+                    });
                     if ui
-                        .selectable_label(i == self.active, label)
+                        .add(
+                            egui::Button::new(label)
+                                .fill(if selected {
+                                    self.theme.tab_sel_bg
+                                } else {
+                                    self.theme.tab_unsel_bg
+                                })
+                                .stroke(egui::Stroke::new(1.0, self.theme.border)),
+                        )
                         .on_hover_text(format!("{} ({:?})", tab.title, tab.status))
                         .clicked()
                     {
@@ -2325,16 +2338,14 @@ impl ComtoolApp {
                         }
                     }
                     if let Some(err) = &self.dialog.error {
-                        ui.label(egui::RichText::new(err).color(egui::Color32::from_rgb(
-                            200, 30, 30,
-                        )));
+                        ui.label(egui::RichText::new(err).color(self.theme.danger));
                     }
                     ui.separator();
                     // C# ConnectionSettingsWindow：单个通栏蓝色 OPEN 按钮 + 底部「✕  Close」
                     let open_btn = egui::Button::new(
                         egui::RichText::new("OPEN").color(egui::Color32::WHITE),
                     )
-                    .fill(egui::Color32::from_rgb(0x0f, 0x88, 0xeb));
+                    .fill(self.theme.accent);
                     if ui
                         .add_sized([ui.available_width(), 28.0], open_btn)
                         .clicked()
@@ -2481,7 +2492,7 @@ fn draw_tcp_client_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
         }
     });
     if let Some(err) = &app.tcp_client_error {
-        ui.label(egui::RichText::new(err).color(egui::Color32::from_rgb(200, 30, 30)));
+        ui.label(egui::RichText::new(err).color(app.theme.danger));
     }
 }
 

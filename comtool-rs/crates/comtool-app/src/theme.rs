@@ -41,6 +41,12 @@ pub struct Theme {
     pub selection: Color32,
     pub search_hit: Color32,
     pub search_current: Color32,
+    pub row_sel_bg: Color32,
+    pub row_sel_border: Color32,
+    pub row_sel_text: Color32,
+    pub link_text: Color32,
+    pub warn_bg: Color32,
+    pub warn_border: Color32,
 }
 
 const fn rgb(v: u32) -> Color32 {
@@ -74,6 +80,12 @@ impl Theme {
                 selection: Color32::from_rgba_unmultiplied(70, 120, 255, 90),
                 search_hit: rgb(0xfff3b0),
                 search_current: rgb(0xffb74d),
+                row_sel_bg: rgb(0xdbeafe),
+                row_sel_border: rgb(0x60a5fa),
+                row_sel_text: rgb(0x1d4ed8),
+                link_text: rgb(0x2b579a),
+                warn_bg: rgb(0xfff4ce),
+                warn_border: rgb(0xd8b45a),
             },
             Skin::Dark => Self {
                 window_bg: rgb(0x212121),
@@ -99,6 +111,12 @@ impl Theme {
                 selection: Color32::from_rgba_unmultiplied(70, 120, 255, 120),
                 search_hit: rgb(0x5c4b00),
                 search_current: rgb(0xb35c00),
+                row_sel_bg: rgb(0x1f3a5f),
+                row_sel_border: rgb(0x2f6fb0),
+                row_sel_text: rgb(0x8ab4f8),
+                link_text: rgb(0x8ab4f8),
+                warn_bg: rgb(0x4a3a12),
+                warn_border: rgb(0x8a6d2f),
             },
         }
     }
@@ -123,7 +141,9 @@ impl Theme {
             rgb(0xf7f7f7)
         };
         v.override_text_color = Some(self.window_text);
+        v.window_stroke = egui::Stroke::new(1.0, self.border);
         v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, self.border);
+        v.widgets.noninteractive.bg_fill = self.panel_bg;
         v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, self.border);
         v.selection.bg_fill = self.selection;
         v

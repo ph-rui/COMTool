@@ -6,7 +6,7 @@
 //! 权限 54, 所有者 70；C# 首列 18px FontAwesome 图标列省略（无图标字体，
 //! 目录/链接以 `/`、`@` 后缀标识，偏离已登记）。
 
-use egui::{self, Color32, PointerButton, RichText, Sense};
+use egui::{self, PointerButton, RichText, Sense};
 
 use comtool_conn::ConnStatus;
 use comtool_sftp::conflict::ConflictAction;
@@ -105,14 +105,18 @@ pub fn draw_sftp_pane(app: &mut ComtoolApp, ui: &mut egui::Ui) {
             return;
         };
         pane.ensure_loaded();
-        draw_pane_body(pane, ui)
+        draw_pane_body(pane, ui, &app.theme)
     };
     for act in acts {
         app.apply_sftp_act(ui.ctx(), tab_id, act);
     }
 }
 
-fn draw_pane_body(pane: &mut SftpPane, ui: &mut egui::Ui) -> Vec<SftpAct> {
+fn draw_pane_body(
+    pane: &mut SftpPane,
+    ui: &mut egui::Ui,
+    theme: &crate::theme::Theme,
+) -> Vec<SftpAct> {
     let mut acts: Vec<SftpAct> = Vec::new();
 
     // ── 工具条（C# 图标行 → 文本按钮，tooltip 对齐 C# 中文提示）──
@@ -228,8 +232,8 @@ fn draw_pane_body(pane: &mut SftpPane, ui: &mut egui::Ui) -> Vec<SftpAct> {
         let mut prompt = pane.prompt.take().unwrap();
         let mut result: Option<Vec<SftpAct>> = None;
         egui::Frame::default()
-            .fill(Color32::from_rgb(0xdb, 0xea, 0xfe))
-            .stroke(egui::Stroke::new(1.0, Color32::from_rgb(0x60, 0xa5, 0xfa)))
+            .fill(theme.row_sel_bg)
+            .stroke(egui::Stroke::new(1.0, theme.row_sel_border))
             .inner_margin(egui::Margin::symmetric(6, 4))
             .corner_radius(3.0)
             .show(ui, |ui| {
@@ -237,7 +241,7 @@ fn draw_pane_body(pane: &mut SftpPane, ui: &mut egui::Ui) -> Vec<SftpAct> {
                     ui.label(
                         RichText::new(&prompt.title)
                             .strong()
-                            .color(Color32::from_rgb(0x1d, 0x4e, 0xd8)),
+                            .color(theme.row_sel_text),
                     );
                     ui.add(egui::TextEdit::singleline(&mut prompt.text).desired_width(180.0));
                     let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -327,7 +331,8 @@ fn draw_pane_body(pane: &mut SftpPane, ui: &mut egui::Ui) -> Vec<SftpAct> {
     ui.separator();
 
     // ── 状态行 + 进度 + 取消 / 冲突面板（固定在面板底部；列表占其余高度）──
-    egui::Panel::bottom("sftp_footer").show(ui, |ui| draw_footer(pane, ui, &mut acts));
+    egui::Panel::bottom("sftp_footer")
+        .show(ui, |ui| draw_footer(pane, ui, &mut acts, theme));
 
     // ── 列表区（含 .. 行；空白处右键 = 目录级菜单）──
     let prev_selected = pane.selected.clone();
@@ -349,7 +354,7 @@ fn draw_pane_body(pane: &mut SftpPane, ui: &mut egui::Ui) -> Vec<SftpAct> {
                     let is_sel = pane.selected.as_deref() == Some(e.path.as_str());
                     let name_rt = RichText::new(display_name(&e)).small();
                     let name_rt = if e.is_dir || e.is_symlink {
-                        name_rt.color(Color32::from_rgb(0x2b, 0x57, 0x9a))
+                        name_rt.color(theme.link_text)
                     } else {
                         name_rt
                     };
@@ -363,11 +368,7 @@ fn draw_pane_body(pane: &mut SftpPane, ui: &mut egui::Ui) -> Vec<SftpAct> {
                                     ui.cursor().min,
                                     ui.cursor().min + egui::vec2(name_w + COL_FIXED, ROW_H),
                                 );
-                                ui.painter().rect_filled(
-                                    r,
-                                    0.0,
-                                    Color32::from_rgb(0xdb, 0xea, 0xfe),
-                                );
+                                ui.painter().rect_filled(r, 0.0, theme.row_sel_bg);
                             }
                             fixed_col(ui, name_w, |ui| {
                                 ui.add(egui::Label::new(name_rt).truncate());
@@ -519,7 +520,12 @@ fn draw_pane_body(pane: &mut SftpPane, ui: &mut egui::Ui) -> Vec<SftpAct> {
 }
 
 /// 状态行（含进度条 / 取消 / Retry）、冲突应答面板与底部通栏监控开关。
-fn draw_footer(pane: &mut SftpPane, ui: &mut egui::Ui, acts: &mut Vec<SftpAct>) {
+fn draw_footer(
+    pane: &mut SftpPane,
+    ui: &mut egui::Ui,
+    acts: &mut Vec<SftpAct>,
+    theme: &crate::theme::Theme,
+) {
     // ── 状态行 + 进度 + 取消 ──
     ui.horizontal(|ui| {
         ui.add(egui::Label::new(RichText::new(pane.status_text.clone()).small()).truncate());
@@ -551,8 +557,8 @@ fn draw_footer(pane: &mut SftpPane, ui: &mut egui::Ui, acts: &mut Vec<SftpAct>) 
     if let Some(ctx) = pane.conflict_ctx.as_ref() {
         let msg = conflict_message(ctx);
         egui::Frame::default()
-            .fill(Color32::from_rgb(0xff, 0xf4, 0xce))
-            .stroke(egui::Stroke::new(1.0, Color32::from_rgb(0xd8, 0xb4, 0x5a)))
+            .fill(theme.warn_bg)
+            .stroke(egui::Stroke::new(1.0, theme.warn_border))
             .inner_margin(6.0)
             .corner_radius(3.0)
             .show(ui, |ui| {

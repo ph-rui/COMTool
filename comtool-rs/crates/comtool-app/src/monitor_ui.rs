@@ -218,7 +218,7 @@ pub fn draw_status_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     );
 
     ui.horizontal_wrapped(|ui| match &snapshot {
-        Some(snap) => draw_segments(ui, snap, &history, options),
+        Some(snap) => draw_segments(ui, snap, &history, options, &app.theme),
         None => {
             let text = app
                 .tabs
@@ -325,7 +325,7 @@ pub fn draw_save_prompt(app: &mut ComtoolApp, ctx: &egui::Context) {
                 }
             });
             if let Some(err) = &app.monitor.last_error {
-                ui.colored_label(egui::Color32::from_rgb(0xd8, 0x4a, 0x2f), err);
+                ui.colored_label(app.theme.danger, err);
             }
         });
     if !open {
@@ -335,21 +335,10 @@ pub fn draw_save_prompt(app: &mut ComtoolApp, ctx: &egui::Context) {
     }
 }
 
-fn seg_frame(dark: bool) -> egui::Frame {
-    let (fill, stroke) = if dark {
-        (
-            egui::Color32::from_rgb(0x2b, 0x2b, 0x2b),
-            egui::Color32::from_rgb(0x3a, 0x3a, 0x3a),
-        )
-    } else {
-        (
-            egui::Color32::WHITE,
-            egui::Color32::from_rgb(0xd0, 0xd0, 0xd0),
-        )
-    };
+fn seg_frame(theme: &crate::theme::Theme) -> egui::Frame {
     egui::Frame::default()
-        .fill(fill)
-        .stroke(egui::Stroke::new(1.0, stroke))
+        .fill(theme.mon_seg_bg)
+        .stroke(egui::Stroke::new(1.0, theme.mon_seg_border))
         .corner_radius(3.0)
         .inner_margin(egui::Margin::symmetric(4, 1))
 }
@@ -359,12 +348,12 @@ fn draw_segments(
     snap: &MonitorSnapshot,
     history: &VecDeque<f64>,
     options: MonitorOptions,
+    theme: &crate::theme::Theme,
 ) {
-    let dark = ui.visuals().dark_mode;
     if options.show_host
         && let Some(host) = snap.host.as_deref().filter(|h| !h.is_empty())
     {
-        seg_frame(dark).show(ui, |ui| {
+        seg_frame(theme).show(ui, |ui| {
             ui.label(host);
         });
     }
@@ -372,7 +361,7 @@ fn draw_segments(
         && let Some(cpu) = snap.cpu_percent
     {
         let pct = cpu.round().clamp(0.0, 100.0) as i32;
-        seg_frame(dark).show(ui, |ui| {
+        seg_frame(theme).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(format!("CPU {pct}%"));
                 draw_cpu_bars(ui, history);
@@ -382,28 +371,28 @@ fn draw_segments(
     if options.show_ram
         && let Some((used, total)) = snap.ram
     {
-        seg_frame(dark).show(ui, |ui| {
+        seg_frame(theme).show(ui, |ui| {
             ui.label(format!("RAM {used:.2} GB / {total:.2} GB"));
         });
     }
     if options.show_net_up
         && let Some(up) = snap.net_up_mbps
     {
-        seg_frame(dark).show(ui, |ui| {
+        seg_frame(theme).show(ui, |ui| {
             ui.label(format!("↑{up:.2} Mb/s"));
         });
     }
     if options.show_net_down
         && let Some(down) = snap.net_down_mbps
     {
-        seg_frame(dark).show(ui, |ui| {
+        seg_frame(theme).show(ui, |ui| {
             ui.label(format!("↓{down:.2} Mb/s"));
         });
     }
     if options.show_uptime
         && let Some(uptime) = snap.uptime
     {
-        seg_frame(dark).show(ui, |ui| {
+        seg_frame(theme).show(ui, |ui| {
             ui.label(format!("UP {}", format_uptime(uptime)));
         });
     }
@@ -412,14 +401,10 @@ fn draw_segments(
     {
         for (mount, pct) in partitions {
             let hot = *pct >= 80;
-            seg_frame(dark).show(ui, |ui| {
+            seg_frame(theme).show(ui, |ui| {
                 let mut text = egui::RichText::new(format!("{mount}: {pct}%"));
                 if hot {
-                    text = text.color(if dark {
-                        egui::Color32::from_rgb(0xff, 0x6b, 0x6b)
-                    } else {
-                        egui::Color32::from_rgb(0xd8, 0x4a, 0x2f)
-                    });
+                    text = text.color(theme.mon_seg_hot);
                 }
                 ui.label(text);
             });
