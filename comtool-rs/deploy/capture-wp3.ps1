@@ -1,259 +1,308 @@
-# M2-WP3 end-to-end: mock Telnet (2323) / TCP echo (2399), open each session,
-# capture screenshots. Runs in session 1 via schtasks (interactive desktop).
+# M4-WP3: syntax highlight acceptance.
+# Runs in session 1 via schtasks (interactive desktop), same pattern as WP7.
+# Phase find:  open the SSH session, type a line with three "root" tokens,
+#              press Ctrl+Shift+F, search "root", shoot the find bar.
+# Phase theme: switch to Dark theme through the app menu, shoot, then read
+#              config.json to confirm skin=dark and unknownKey preserved.
+# Phase about: restart with the saved config (dark must persist), open
+#              About COMTool from the menu, shoot the dialog.
+#
+# Capture: per-window PrintWindow composited onto a 1920x1080 canvas.
 # ASCII-only + CRLF (PS 5.1 reads BOM-less .ps1 as CP936).
 param([string]$OutDir = "D:\Users\zhangrui")
 Add-Type -AssemblyName System.Drawing
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type @'
-using System;
-using System.Text;
-using System.Runtime.InteropServices;
-public class SW3 {
-    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lp, IntPtr l);
-    public delegate bool EnumWindowsProc(IntPtr h, IntPtr l);
-    [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
-    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
-    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-    [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Rt, B; }
-    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
-    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
-    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
-    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
-    public static IntPtr FindByPid(uint wantPid, string title) {
-        IntPtr found = IntPtr.Zero;
-        EnumWindows((h, l) => {
-            uint pid;
-            GetWindowThreadProcessId(h, out pid);
-            if (pid == wantPid) {
-                var sb = new StringBuilder(256);
-                GetWindowText(h, sb, 256);
-                if (sb.ToString() == title && IsWindowVisible(h)) { found = h; return false; }
-            }
-            return true;
-        }, IntPtr.Zero);
-        return found;
-    }
-}
-'@
 $log = "$OutDir\vm-wp3-log"
 Remove-Item $log -ErrorAction SilentlyContinue
 function W($m) {
     [System.IO.File]::AppendAllText($log, "$m`n", (New-Object System.Text.UTF8Encoding $false))
     Write-Host $m
 }
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-function FullShot([string]$name) {
-    $b = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
-    $g = [System.Drawing.Graphics]::FromImage($b)
-    $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+$capDef = @'
+using System;
+using System.IO;
+using System.Text;
+using System.Drawing;
+using System.Runtime.InteropServices;
+public class WinCap {
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lp, IntPtr l);
+    public delegate bool EnumWindowsProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll")] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Rt, B; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    public struct Win { public IntPtr H; public string Title; public string Class; public R Rect; }
+    public static IntPtr MainHandle(uint pid) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((h, l) => {
+            uint p2;
+            GetWindowThreadProcessId(h, out p2);
+            if (p2 == pid) {
+                var t = new StringBuilder(256);
+                GetWindowText(h, t, 256);
+                if (t.ToString() == "COMTool (Rust)" && IsWindowVisible(h)) { found = h; return false; }
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+    public static System.Collections.Generic.List<Win> VisibleWins(uint pid) {
+        var list = new System.Collections.Generic.List<Win>();
+        EnumWindows((h, l) => {
+            uint p2; GetWindowThreadProcessId(h, out p2);
+            if (p2 == pid && IsWindowVisible(h)) {
+                R r; GetWindowRect(h, out r);
+                var t = new StringBuilder(256); GetWindowText(h, t, 256);
+                var c = new StringBuilder(128); GetClassName(h, c, 128);
+                list.Add(new Win { H = h, Title = t.ToString(), Class = c.ToString(), Rect = r });
+            }
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
+    public static bool SavePng(IntPtr h, string path, out string detail) {
+        detail = "";
+        R r;
+        if (!GetWindowRect(h, out r)) { detail = "GetWindowRect failed"; return false; }
+        int w = r.Rt - r.L, ht = r.B - r.T;
+        if (w <= 0 || ht <= 0) { detail = "empty rect"; return false; }
+        if (w > 3200) w = 3200; if (ht > 2200) ht = 2200;
+        var bmp = new Bitmap(w, ht, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        try {
+            using (var g = Graphics.FromImage(bmp)) {
+                g.Clear(System.Drawing.Color.Magenta);
+                IntPtr hdc = g.GetHdc();
+                PrintWindow(h, hdc, 2);
+                g.ReleaseHdc(hdc);
+            }
+            bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+            detail = "ok " + w + "x" + ht;
+            return true;
+        } catch (Exception ex) {
+            detail = "ex: " + ex.Message;
+            return false;
+        } finally {
+            bmp.Dispose();
+        }
+    }
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
+    public static void Click(int x, int y) {
+        SetCursorPos(x, y);
+        System.Threading.Thread.Sleep(80);
+        mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(80);
+        mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(120);
+    }
+    [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+    public static void KeyCombo() {
+        keybd_event(0x11, 0, 0, UIntPtr.Zero);
+        keybd_event(0x10, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(60);
+        keybd_event(0x46, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(80);
+        keybd_event(0x46, 0, 2, UIntPtr.Zero);
+        keybd_event(0x10, 0, 2, UIntPtr.Zero);
+        keybd_event(0x11, 0, 2, UIntPtr.Zero);
+    }
+}
+'@
+$ct = Add-Type -PassThru -TypeDefinition $capDef -ReferencedAssemblies "System.Drawing" 2>&1
+foreach ($item in $ct) { W ("Add-Type: " + $item) }
+if (-not (($ct | ForEach-Object { "$_" }) -contains "WinCap")) {
+    W "WP1-FAIL WinCap type not compiled"
+    W "WP1-DONE"
+    exit 1
+}
+
+function CompositeShot([string]$name, $proc) {
+    $bmp = New-Object System.Drawing.Bitmap(1920, 1080)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.Clear([System.Drawing.Color]::FromArgb(24, 26, 32))
+    $wins = [WinCap]::VisibleWins($proc.Id)
+    function DrawAt($g, $w, $tmp, [int]$x, [int]$y) {
+        Remove-Item $tmp -ErrorAction SilentlyContinue
+        $detail = ""
+        [WinCap]::SavePng($w.H, $tmp, [ref]$detail) | Out-Null
+        if (-not (Test-Path $tmp)) { W ("  win skip [" + $w.Title + "]: " + $detail); return }
+        $bytes = [System.IO.File]::ReadAllBytes($tmp)
+        $stream = New-Object System.IO.MemoryStream(,$bytes)
+        $img = [System.Drawing.Image]::FromStream($stream)
+        $g.DrawImage($img, $x, $y)
+        $img.Dispose(); $stream.Dispose()
+        W ("  win drawn [" + $w.Title + "] at " + $x + "," + $y + " (" + $detail + ")")
+    }
+    foreach ($w in $wins) { if ($w.Title -eq "COMTool (Rust)") { DrawAt $g $w "$OutDir\.wincap-tmp.png" 0 0 } }
+    foreach ($w in $wins) {
+        if ($w.Title -ne "COMTool (Rust)" -and $w.Title.Length -gt 0 -and $w.Class -ne "ConsoleWindowClass") {
+            $rw = $w.Rect.Rt - $w.Rect.L
+            $rh = $w.Rect.B - $w.Rect.T
+            $x = [int](1920 - $rw) / 2
+            $y = [int](1080 - $rh) / 2
+            if ($x -lt 0) { $x = 0 }
+            if ($y -lt 0) { $y = 0 }
+            DrawAt $g $w "$OutDir\.wincap-tmp.png" $x $y
+        }
+    }
     $g.Dispose()
     $path = "$OutDir\" + $name + ".png"
-    $b.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
-    $b.Dispose()
-    W ("shot " + $name + " " + $bounds.Width + "x" + $bounds.Height)
+    $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+    $bmp.Dispose()
+    W ("shot " + $name + " windows=" + $wins.Count)
 }
+
+
 
 trap {
     W ("WP3-ERROR " + $_.Exception.GetType().Name + ": " + $_.Exception.Message)
     W "WP3-DONE"
     exit 1
 }
+
+Add-Type -AssemblyName System.Windows.Forms
 $appdir = "C:\Users\zhangrui\COMTool-Rust"
 $exe = Join-Path $appdir "comtool-app.exe"
 $cfgdir = "$OutDir\wp3cfg"
-$telnetLog = "$OutDir\mock-telnet.log"
+New-Item -ItemType Directory -Force $cfgdir | Out-Null
+$config = '{"version":3,"skin":"light","terminal":{"syntaxHighlight":"error_warning","fontSize":14.5,"future":true},"sshSessions":[{"key":"zlgmcu@172.16.66.48:22","host":"172.16.66.48","port":22,"user":"zlgmcu","alias":"zlgmcu","ssh_key":"C:\\Users\\zhangrui\\.ssh\\id_rsa","monitor":false}],"unknownKey":1}'
+[System.IO.File]::WriteAllText("$cfgdir\config.json", $config, (New-Object System.Text.UTF8Encoding $false))
 Set-Location $appdir
 W ("session id=" + (Get-Process -Id $PID).SessionId + " user=" + $env:USERNAME + " time=" + (Get-Date -Format "HH:mm:ss"))
-if (-not (Test-Path $exe)) { W "WP3-FAIL missing exe"; W "WP3-DONE"; exit 0 }
-if (-not (Test-Path "$cfgdir\config.json")) { W "WP3-FAIL missing config"; W "WP3-DONE"; exit 0 }
 
-W "phase: kill stale app"
-taskkill /f /im comtool-app.exe 2>$null | Out-Null
-Start-Sleep -Seconds 1
-W "phase: clean files"
-Remove-Item Env:EFRAME_SCREENSHOT_TO -ErrorAction SilentlyContinue
-Remove-Item Env:COMTOOL_RS_RENDERER -ErrorAction SilentlyContinue
-Remove-Item "$appdir\app-stderr.log","$appdir\app-stdout.log" -ErrorAction SilentlyContinue
-Remove-Item $telnetLog -ErrorAction SilentlyContinue
-foreach ($n in @("win-wp3-telnet","win-wp3-tcp-client","win-wp3-tcp-server","win-wp3-local","win-wp3-sidebar","win-wp3-dialog-telnet")) {
-    Remove-Item "$OutDir\$n.png" -ErrorAction SilentlyContinue
-}
-Set-Item Env:COMTOOL_AVALONIA_CONFIG_DIR $cfgdir
-Remove-Item Env:COMTOOL_RS_DEMO_OPEN -ErrorAction SilentlyContinue
-Remove-Item Env:COMTOOL_RS_DEMO_DIALOG -ErrorAction SilentlyContinue
-
-W "phase: start mock jobs"
-# --- mock Telnet server: handshake, login, password, welcome ---
-$telnetJob = Start-Job -ArgumentList $telnetLog -ScriptBlock {
-    param($logPath)
-    function L($m) { [System.IO.File]::AppendAllText($logPath, "$m`n", (New-Object System.Text.UTF8Encoding $false)) }
-    try {
-        $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 2323)
-        $listener.Start()
-        $client = $listener.AcceptTcpClient()
-        $stream = $client.GetStream()
-        $stream.ReadTimeout = 30000
-        $buf = New-Object byte[] 12
-        $got = 0
-        while ($got -lt 12) {
-            $n = $stream.Read($buf, $got, 12 - $got)
-            if ($n -le 0) { break }
-            $got += $n
-        }
-        $hex = (($buf[0..($got - 1)]) | ForEach-Object { $_.ToString("X2") }) -join " "
-        if ($hex -eq "FF FB 18 FF FB 1F FF FB 03 FF FD 03") { L "HANDSHAKE OK" } else { L ("HANDSHAKE BAD " + $hex) }
-        $ascii = [System.Text.Encoding]::ASCII
-        function Send($s) {
-            $b = $ascii.GetBytes($s)
-            $stream.Write($b, 0, $b.Length)
-            $stream.Flush()
-        }
-        Send "login: "
-        $rd = New-Object System.IO.StreamReader($stream, $ascii)
-        $user = $rd.ReadLine()
-        L ("user " + $user)
-        Send ($user + "`r`n")
-        Send "Password: "
-        $pass = $rd.ReadLine()
-        L ("pass " + $pass)
-        Send "`r`nWelcome to mock telnet`r`n"
-        Start-Sleep -Seconds 600
-    } catch {
-        L ("TELNET-MOCK-ERROR " + $_.Exception.Message)
-    }
-}
-
-# --- TCP echo server on 2399 (banner + echo) ---
-$echoJob = Start-Job -ScriptBlock {
-    try {
-        $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 2399)
-        $listener.Start()
-        while ($true) {
-            $client = $listener.AcceptTcpClient()
-            $stream = $client.GetStream()
-            $stream.ReadTimeout = 60000
-            $banner = [System.Text.Encoding]::ASCII.GetBytes("TCP-ECHO-OK`r`n")
-            $stream.Write($banner, 0, $banner.Length)
-            $stream.Flush()
-            $buf = New-Object byte[] 4096
-            while ($true) {
-                $n = $stream.Read($buf, 0, $buf.Length)
-                if ($n -le 0) { break }
-                $stream.Write($buf, 0, $n)
-                $stream.Flush()
-            }
-        }
-    } catch {
-    }
-}
-W "phase: jobs started"
-Start-Sleep -Seconds 1
-
+$ENV_KEYS = @("COMTOOL_RS_DEMO_OPEN","COMTOOL_AVALONIA_CONFIG_DIR","COMTOOL_RS_RENDERER")
 function StartApp([hashtable]$EnvVars) {
     taskkill /f /im comtool-app.exe 2>$null | Out-Null
-    Start-Sleep -Milliseconds 500
-    Remove-Item Env:COMTOOL_RS_DEMO_OPEN -ErrorAction SilentlyContinue
-    Remove-Item Env:COMTOOL_RS_DEMO_DIALOG -ErrorAction SilentlyContinue
-    foreach ($k in $EnvVars.Keys) { Set-Item "Env:$k" $EnvVars[$k] }
-    $p = Start-Process -FilePath $exe -WorkingDirectory $appdir -PassThru `
-        -RedirectStandardOutput "$appdir\app-stdout.log" -RedirectStandardError "$appdir\app-stderr.log"
+    Start-Sleep -Milliseconds 400
+    foreach ($k in $ENV_KEYS) { Remove-Item ("Env:" + $k) -ErrorAction SilentlyContinue }
+    foreach ($k in $EnvVars.Keys) { Set-Item ("Env:" + $k) $EnvVars[$k] }
+    $p = Start-Process -FilePath $exe -WorkingDirectory $appdir -PassThru -RedirectStandardOutput "$appdir\app-stdout.log" -RedirectStandardError "$appdir\app-stderr.log"
     $main = [IntPtr]::Zero
-    for ($i = 0; $i -lt 24; $i++) {
+    for ($i = 0; $i -lt 40; $i++) {
         Start-Sleep -Milliseconds 500
         if ($p.HasExited) { W ("app exited code=" + $p.ExitCode); break }
-        $main = [SW3]::FindByPid($p.Id, "COMTool (Rust)")
+        $main = [WinCap]::MainHandle($p.Id)
         if ($main -ne [IntPtr]::Zero) { break }
     }
-    if ($main -eq [IntPtr]::Zero) {
-        W "WINDOW-NOT-FOUND"
-        if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
-        return $null
-    }
-    [void][SW3]::ShowWindow($main, 3)
-    [void][SW3]::SetWindowPos($main, [IntPtr]::Zero, 0, 0, 1920, 1040, 0x14)
-    [void][SW3]::SetForegroundWindow($main)
+    if ($main -eq [IntPtr]::Zero) { W "WINDOW-NOT-FOUND"; return $null }
+    [void][WinCap]::ShowWindow($main, 3)
+    [void][WinCap]::SetWindowPos($main, [IntPtr]::Zero, 0, 0, 1920, 1040, 4)
+    [void][WinCap]::SetForegroundWindow($main)
+    Start-Sleep -Milliseconds 600
     return $p
 }
-
-function StopApp($p) {
-    if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
-    Start-Sleep -Seconds 1
+function StopApp($p) { if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 500 }
+function SendLine([string]$text) {
+    Set-Clipboard -Value $text
+    Start-Sleep -Milliseconds 200
+    [System.Windows.Forms.SendKeys]::SendWait("^v")
+    Start-Sleep -Milliseconds 250
+    [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+    Start-Sleep -Milliseconds 700
+}
+function PickScheme([int]$y) {
+    [WinCap]::Click(20, 46)
+    Start-Sleep -Milliseconds 700
+    [WinCap]::Click(70, 139)
+    Start-Sleep -Milliseconds 700
+    [WinCap]::Click(200, $y)
+    Start-Sleep -Milliseconds 1200
 }
 
-W "phase: telnet shot"
-# 1) Telnet with auto-login
-$p = StartApp @{ "COMTOOL_RS_DEMO_OPEN" = "telnet:telnet:root@127.0.0.1:2323" }
-if ($p) { Start-Sleep -Seconds 6; FullShot "win-wp3-telnet"; StopApp $p } else { W "WP3-FAIL telnet window" }
+taskkill /f /im comtool-app.exe 2>$null | Out-Null
+Remove-Item "$OutDir\m4-wp3-keyword.png","$OutDir\m4-wp3-highlight.png","$OutDir\m4-wp3-standard.png","$OutDir\m4-wp3-cisco.png","$OutDir\m4-wp3-sql.png" -ErrorAction SilentlyContinue
 
-W "phase: tcp client shot"
-# 2) TCP client
-$p = StartApp @{ "COMTOOL_RS_DEMO_OPEN" = "tcp:tcp:client:127.0.0.1:2399" }
-if ($p) { Start-Sleep -Seconds 5; FullShot "win-wp3-tcp-client"; StopApp $p } else { W "WP3-FAIL tcp client window" }
+W "phase: keyword (error_warning)"
+$p = StartApp @{ "COMTOOL_AVALONIA_CONFIG_DIR" = $cfgdir; "COMTOOL_RS_DEMO_OPEN" = "ssh:zlgmcu@172.16.66.48:22" }
+if (-not $p) { W "WP3-FAIL window"; W "WP3-DONE"; exit 0 }
+Start-Sleep -Seconds 8
+[WinCap]::Click(1000, 500)
+Start-Sleep -Milliseconds 600
+SendLine "clear"
+SendLine "ls /no/such/error"
+SendLine "echo success connected allowed"
+SendLine "echo warning unknown disabled"
+SendLine "printf '\033[31merror\033[0m plain error\n'"
+SendLine "printf 'erro' && sleep 0.4 && printf 'r\n'"
+SendLine "echo https://example.com/ok"
+Start-Sleep -Milliseconds 900
+CompositeShot "m4-wp3-keyword" $p
 
-W "phase: tcp server shot"
-# 3) TCP server + one external client
-$p = StartApp @{ "COMTOOL_RS_DEMO_OPEN" = "tcp:tcp:server:2398" }
-if ($p) {
-    $tcpClientLog = "$OutDir\tcp-client.log"
-    Remove-Item $tcpClientLog -ErrorAction SilentlyContinue
-    $clientJob = Start-Job -ArgumentList $tcpClientLog -ScriptBlock {
-        param($logPath)
-        function L($m) { [System.IO.File]::AppendAllText($logPath, "$m`n", (New-Object System.Text.UTF8Encoding $false)) }
-        try {
-            $c = New-Object System.Net.Sockets.TcpClient
-            $c.Connect("127.0.0.1", 2398)
-            L ("connected " + (Get-Date -Format "HH:mm:ss"))
-            $s = $c.GetStream()
-            $b = [System.Text.Encoding]::ASCII.GetBytes("CLIENT-1`r`n")
-            $s.Write($b, 0, $b.Length)
-            $s.Flush()
-            Start-Sleep -Seconds 600
-        } catch {
-            L ("TCP-CLIENT-ERROR " + $_.Exception.Message)
-        }
-    }
-    Start-Sleep -Seconds 15
-    FullShot "win-wp3-tcp-server"
-    Start-Sleep -Seconds 6
-    FullShot "win-wp3-tcp-server-late"
-    Stop-Job $clientJob -ErrorAction SilentlyContinue
-    Remove-Job $clientJob -Force -ErrorAction SilentlyContinue
-    if (Test-Path $tcpClientLog) {
-        W "--- tcp-client ---"
-        Get-Content $tcpClientLog | ForEach-Object { W $_ }
-    } else {
-        W "--- tcp-client: no log ---"
-    }
-    StopApp $p
-} else { W "WP3-FAIL tcp server window" }
+W "phase: unix_shell"
+PickScheme 177
+[WinCap]::Click(1000, 500)
+Start-Sleep -Milliseconds 500
+SendLine "clear"
+SendLine "# this is a comment"
+SendLine 'echo $HOME'
+SendLine "if true; then echo ok; fi"
+SendLine "export VAR=42"
+Start-Sleep -Milliseconds 900
+CompositeShot "m4-wp3-highlight" $p
+$raw = [System.IO.File]::ReadAllText("$cfgdir\config.json")
+$j = $raw | ConvertFrom-Json
+W ("config after unix_shell: skin=" + $j.skin + " scheme=" + $j.terminal.syntaxHighlight + " fontSize=" + $j.terminal.fontSize + " future=" + $j.terminal.future + " unknownKey=" + $j.unknownKey)
+if ($j.terminal.syntaxHighlight -ne "unix_shell") { W "WP3-FAIL scheme not persisted" }
+if ($j.terminal.fontSize -ne 14.5) { W "WP3-FAIL fontSize lost" }
+if ($j.terminal.future -ne $true) { W "WP3-FAIL terminal.future lost" }
+if ($j.unknownKey -ne 1) { W "WP3-FAIL unknownKey lost" }
 
-W "phase: local shot"
-# 4) Local terminal
-$p = StartApp @{ "COMTOOL_RS_DEMO_OPEN" = "local" }
-if ($p) { Start-Sleep -Seconds 6; FullShot "win-wp3-local"; StopApp $p } else { W "WP3-FAIL local window" }
+W "phase: standard"
+PickScheme 234
+[WinCap]::Click(1000, 500)
+Start-Sleep -Milliseconds 500
+SendLine "clear"
+SendLine "[ 67705.015] value = none"
+SendLine "2026-12-02 19:00:00 boot ok"
+SendLine "null none localhost"
+SendLine "notice information starting"
+Start-Sleep -Milliseconds 900
+CompositeShot "m4-wp3-standard" $p
 
-W "phase: sidebar shot"
-# 5) Sidebar with 4 groups (no session open)
-$p = StartApp @{}
-if ($p) { Start-Sleep -Seconds 3; FullShot "win-wp3-sidebar"; StopApp $p } else { W "WP3-FAIL sidebar window" }
+W "phase: cisco"
+PickScheme 196
+[WinCap]::Click(1000, 500)
+Start-Sleep -Milliseconds 500
+SendLine "clear"
+SendLine "interface GigabitEthernet0/1"
+SendLine " description UPLINK"
+SendLine " ip address 192.168.1.10 255.255.255.0"
+SendLine " shutdown"
+Start-Sleep -Milliseconds 900
+CompositeShot "m4-wp3-cisco" $p
 
-W "phase: dialog shot"
-# 6) New-session dialog, Telnet panel
-$p = StartApp @{ "COMTOOL_RS_DEMO_DIALOG" = "telnet" }
-if ($p) { Start-Sleep -Seconds 3; FullShot "win-wp3-dialog-telnet"; StopApp $p } else { W "WP3-FAIL dialog window" }
+W "phase: sql"
+PickScheme 215
+[WinCap]::Click(1000, 500)
+Start-Sleep -Milliseconds 500
+SendLine "clear"
+SendLine "SELECT * FROM users WHERE id = 1;"
+SendLine "INSERT INTO t VALUES (null);"
+Start-Sleep -Milliseconds 900
+CompositeShot "m4-wp3-sql" $p
 
-Stop-Job $telnetJob -ErrorAction SilentlyContinue
-Stop-Job $echoJob -ErrorAction SilentlyContinue
-Remove-Job $telnetJob -Force -ErrorAction SilentlyContinue
-Remove-Job $echoJob -Force -ErrorAction SilentlyContinue
-if (Test-Path $telnetLog) {
-    W "--- mock-telnet ---"
-    Get-Content $telnetLog | ForEach-Object { W $_ }
+W "phase: restart persistence"
+PickScheme 177
+[WinCap]::Click(1000, 500)
+Start-Sleep -Milliseconds 500
+StopApp $p
+$p = StartApp @{ "COMTOOL_AVALONIA_CONFIG_DIR" = $cfgdir }
+if (-not $p) { W "WP3-FAIL restart window"; W "WP3-DONE"; exit 0 }
+Start-Sleep -Seconds 5
+$j2 = [System.IO.File]::ReadAllText("$cfgdir\config.json") | ConvertFrom-Json
+W ("config after restart: scheme=" + $j2.terminal.syntaxHighlight + " fontSize=" + $j2.terminal.fontSize + " future=" + $j2.terminal.future + " unknownKey=" + $j2.unknownKey)
+if ($j2.terminal.syntaxHighlight -ne "unix_shell") { W "WP3-FAIL scheme not persisted after restart" }
+if ($j2.terminal.fontSize -ne 14.5) { W "WP3-FAIL fontSize lost after restart" }
+if ($j2.terminal.future -ne $true) { W "WP3-FAIL terminal.future lost after restart" }
+if ($j2.unknownKey -ne 1) { W "WP3-FAIL unknownKey lost after restart" }
+if (Test-Path $appdir\app-stderr.log) {
+    W "app-stderr:"
+    Get-Content $appdir\app-stderr.log | ForEach-Object { W ("  " + $_) }
 }
-if (Test-Path "$appdir\app-stderr.log") {
-    W "--- app-stderr ---"
-    Get-Content "$appdir\app-stderr.log" -TotalCount 40 | ForEach-Object { W $_ }
-}
+StopApp $p
 W "WP3-DONE"
-exit 0
