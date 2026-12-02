@@ -39,6 +39,11 @@ const CMD_POLL_MS: u64 = 20;
 enum Cmd {
     Data(Vec<u8>),
     Resize(u16, u16),
+    /// 一次性 exec：在独立 channel 执行脚本，结果经 `reply` 返回。
+    Exec {
+        script: String,
+        reply: mpsc::Sender<Result<String, String>>,
+    },
     Stop,
 }
 
@@ -96,6 +101,15 @@ impl Conn for SshConn {
             ST_CLOSED => ConnStatus::Closed(self.close_msg.lock().unwrap().clone()),
             _ => ConnStatus::Connecting,
         }
+    }
+
+    fn exec_source(&self) -> Option<crate::conn::ExecSource> {
+        let tx = self.cmd_tx.clone()?;
+        Some(exec_source_with_timeout(
+            tx,
+            Arc::clone(&self.status),
+            Duration::from_secs(5),
+        ))
     }
 
     fn close(&mut self) {
@@ -174,6 +188,54 @@ fn close_if_open(status: &Arc<AtomicU8>, msg: &Arc<Mutex<String>>, m: &str) {
     }
 }
 
+/// 构造一个经命令队列转发的一次性 exec 源；连接非 Open 或超时返回错误。
+fn exec_source_with_timeout(
+    tx: mpsc::Sender<Cmd>,
+    status: Arc<AtomicU8>,
+    timeout: Duration,
+) -> crate::conn::ExecSource {
+    Arc::new(move |script: &str| {
+        if status.load(Ordering::SeqCst) != ST_OPEN {
+            return Err("ssh: not connected".to_string());
+        }
+        let (reply_tx, reply_rx) = mpsc::channel();
+        tx.send(Cmd::Exec {
+            script: script.to_string(),
+            reply: reply_tx,
+        })
+        .map_err(|_| "ssh: command channel closed".to_string())?;
+        reply_rx
+            .recv_timeout(timeout)
+            .map_err(|_| "ssh: exec timeout".to_string())?
+    })
+}
+
+/// 在独立 channel 执行脚本并收集 stdout；单次等待上限 5 s。
+async fn exec_once(
+    handle: &client::Handle<SshHandler>,
+    script: String,
+) -> Result<String, String> {
+    let mut channel = handle
+        .channel_open_session()
+        .await
+        .map_err(|e| format!("ssh: exec open failed: {e}"))?;
+    channel
+        .exec(true, script)
+        .await
+        .map_err(|e| format!("ssh: exec request failed: {e}"))?;
+    let mut out: Vec<u8> = Vec::new();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(5), channel.wait()).await {
+            Err(_) => return Err("ssh: exec timeout".to_string()),
+            Ok(None) => break,
+            Ok(Some(ChannelMsg::Data { data })) => out.extend_from_slice(&data),
+            Ok(Some(ChannelMsg::Eof)) | Ok(Some(ChannelMsg::Close)) => break,
+            Ok(Some(_)) => {}
+        }
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
 /// 连接 + 认证 + session/pty/shell + 读循环。全程在独立线程的 tokio runtime 内。
 /// 参数即一次会话的全部上下文；拆结构体只会增加转手，故保持平铺。
 #[allow(clippy::too_many_arguments)]
@@ -189,7 +251,7 @@ async fn run_session(
     msg: &Arc<Mutex<String>>,
 ) {
     let handle = match connect_authenticated(&host, port, &user, &passwd, &key_path).await {
-        Ok(handle) => handle,
+        Ok(handle) => Arc::new(handle),
         Err(e) => {
             close_if_open(status, msg, &format!("ssh: {e}"));
             return;
@@ -234,6 +296,14 @@ async fn run_session(
                     if let Err(e) = channel.window_change(cols as u32, rows as u32, 0, 0).await {
                         eprintln!("ssh window_change failed: {e}");
                     }
+                }
+                Cmd::Exec { script, reply } => {
+                    // 独立 channel 执行，交给 runtime 并发驱动，读循环继续。
+                    let handle = Arc::clone(&handle);
+                    tokio::spawn(async move {
+                        let result = exec_once(&handle, script).await;
+                        let _ = reply.send(result);
+                    });
                 }
                 Cmd::Stop => {
                     keep_going = false;
@@ -330,4 +400,42 @@ pub fn open_ssh(s: &SshSession) -> Result<Box<dyn Conn>, AppError> {
         close_msg: msg,
         rx: out_rx,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::conn::Conn;
+
+    #[test]
+    fn local_conn_has_no_exec_source() {
+        let conn = crate::local::open_local_command("true", &[], 80, 24).unwrap();
+        assert!(conn.exec_source().is_none());
+    }
+
+    #[test]
+    fn exec_source_returns_reply_and_times_out() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let status = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(ST_OPEN));
+
+        let source = super::exec_source_with_timeout(
+            tx.clone(),
+            status.clone(),
+            std::time::Duration::from_millis(50),
+        );
+        std::thread::spawn(move || {
+            if let Ok(Cmd::Exec { reply, .. }) = rx.recv() {
+                let _ = reply.send(Ok("out".into()));
+            }
+        });
+        assert_eq!(source("echo hi").unwrap(), "out");
+
+        let (tx2, _rx2) = std::sync::mpsc::channel();
+        let source2 = super::exec_source_with_timeout(
+            tx2,
+            status,
+            std::time::Duration::from_millis(20),
+        );
+        assert!(source2("sleep 99").is_err());
+    }
 }

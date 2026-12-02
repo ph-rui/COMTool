@@ -5,6 +5,8 @@
 
 use std::sync::mpsc;
 
+pub use crate::remote_monitor::ExecSource;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnStatus {
     Connecting,
@@ -29,6 +31,11 @@ pub trait Conn: Send {
     fn resize(&self, _cols: u16, _rows: u16) {}
 
     fn status(&self) -> ConnStatus;
+
+    /// 远程监控用的一次性 exec 通道；不支持的命令通道返回 `None`。
+    fn exec_source(&self) -> Option<ExecSource> {
+        None
+    }
 
     /// 状态栏专用文案（TCP 客户端显示对端、服务端显示监听/客户端数）。
     /// 默认 None → UI 用通用 `status_text(&ConnStatus)`。
