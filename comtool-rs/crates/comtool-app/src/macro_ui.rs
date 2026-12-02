@@ -37,6 +37,47 @@ pub fn default_recorded_name(steps: &[MacroStep]) -> String {
     }
 }
 
+/// egui 按键 → 26 键表内的按键名；不可录制的键返回 `None`。
+pub fn record_key_name(key: egui::Key) -> Option<&'static str> {
+    Some(match key {
+        egui::Key::Enter => "RETURN",
+        egui::Key::Tab => "TAB",
+        egui::Key::Backspace => "BACKSPACE",
+        egui::Key::Escape => "ESC",
+        egui::Key::ArrowUp => "UP",
+        egui::Key::ArrowDown => "DOWN",
+        egui::Key::ArrowLeft => "LEFT",
+        egui::Key::ArrowRight => "RIGHT",
+        egui::Key::Home => "HOME",
+        egui::Key::End => "END",
+        egui::Key::PageUp => "PAGEUP",
+        egui::Key::PageDown => "PAGEDOWN",
+        egui::Key::Insert => "INSERT",
+        egui::Key::Delete => "DELETE",
+        egui::Key::F1 => "F1",
+        egui::Key::F2 => "F2",
+        egui::Key::F3 => "F3",
+        egui::Key::F4 => "F4",
+        egui::Key::F5 => "F5",
+        egui::Key::F6 => "F6",
+        egui::Key::F7 => "F7",
+        egui::Key::F8 => "F8",
+        egui::Key::F9 => "F9",
+        egui::Key::F10 => "F10",
+        egui::Key::F11 => "F11",
+        egui::Key::F12 => "F12",
+        _ => return None,
+    })
+}
+
+/// 文本事件里是否有会被录进步骤的字符：与 `MacroRecorder::feed_text` 的
+/// 过滤一致（保留可打印字符与 `\t`、`\r`，丢弃其余控制字符如 `\n`）。
+/// 粘贴多行文本时 `\r` 保留、`\n` 丢弃，与 C# `FeedText` 相同。
+pub fn text_is_recordable(s: &str) -> bool {
+    s.chars()
+        .any(|c| !c.is_control() || c == '\t' || c == '\r')
+}
+
 /// 一次录制：目标是开始时的活动 tab，中途切 tab 不改变目标（Review Focus 1）。
 pub struct MacroRecording {
     pub target_tab_id: u64,
@@ -137,6 +178,48 @@ pub enum PathPurpose {
 pub struct MacroPathDialog {
     pub purpose: PathPurpose,
     pub value: String,
+}
+
+/// 录制横幅：终端上方 26 px 横条（`#fff3f3` 底、`#e03131` 上边线），
+/// 左侧文案、右侧「停止」按钮。点击停止：有输入则弹命名对话框，空录制直接丢弃。
+pub fn draw_recording_banner(app: &mut crate::app::ComtoolApp, ui: &mut egui::Ui) {
+    if !app.is_recording() {
+        return;
+    }
+    let mut stop_resp: Option<egui::Response> = None;
+    let inner = ui.horizontal(|ui| {
+        ui.set_min_height(26.0);
+        ui.label(
+            egui::RichText::new(RECORDING_BANNER_TEXT)
+                .size(11.0)
+                .color(egui::Color32::from_rgb(201, 42, 42)),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            stop_resp = Some(ui.add_sized(
+                [64.0, 20.0],
+                egui::Button::new(RECORDING_STOP_LABEL),
+            ));
+        });
+    });
+    let rect = inner.response.rect;
+    // `add` 插到图层后面，背景不压住已绘制的文字。
+    ui.painter().add(egui::epaint::RectShape::filled(
+        rect,
+        0.0,
+        egui::Color32::from_rgb(255, 243, 243),
+    ));
+    ui.painter().line_segment(
+        [rect.left_top(), rect.right_top()],
+        egui::Stroke::new(1.0, egui::Color32::from_rgb(224, 49, 49)),
+    );
+    if stop_resp.is_some_and(|r| r.clicked())
+        && let Some(steps) = app.stop_recording()
+    {
+        app.macro_name_dialog = Some(MacroNameDialog {
+            value: default_recorded_name(&steps),
+            purpose: NamePurpose::SaveRecording(steps),
+        });
+    }
 }
 
 #[cfg(test)]

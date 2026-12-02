@@ -8,8 +8,10 @@
 //! - 字体族名取自 FontSet 加载时的系统族名（egui system_fonts 按需加载，
 //!   与探针同一字体文件）；GPU 路径与 CPU 光栅的一致性由 T10/T11 截图对照。
 
+use comtool_core::macros::MacroRecorder;
 use comtool_term::{FontSet, Key, Modifiers, RasterMetrics, build_frame};
 
+use crate::macro_ui::{now_ms, record_key_name, text_is_recordable};
 use crate::tabs::{Selection, Tab};
 
 /// 由主字体度量推出单元几何（cell 宽 = '0' 前进宽度，行高 = ascent+descent，
@@ -167,6 +169,7 @@ pub fn draw_term(
     fonts: &FontSet,
     input_enabled: bool,
     highlights: &Highlights<'_>,
+    mut record: Option<&mut MacroRecorder>,
 ) {
     let m = raster_metrics(fonts);
 
@@ -194,6 +197,13 @@ pub fn draw_term(
                 egui::Event::Text(s) => {
                     if !mods_now.ctrl && !mods_now.alt {
                         tab.send_text(&s);
+                        // 录制旁路：文本事件与按键事件都会送进 recorder，
+                        // 过滤规则与 C# FeedText 一致（保留 \t/\r，丢弃 \n 等）。
+                        if text_is_recordable(&s)
+                            && let Some(r) = record.as_deref_mut()
+                        {
+                            r.feed_text(&s, now_ms());
+                        }
                     }
                 }
                 egui::Event::Key {
@@ -204,6 +214,12 @@ pub fn draw_term(
                     ..
                 } => {
                     if pressed && !repeat {
+                        // 录制旁路：先记特殊键，再照旧发送。
+                        if let Some(name) = record_key_name(key)
+                            && let Some(r) = record.as_deref_mut()
+                        {
+                            r.feed_key(name, now_ms());
+                        }
                         handle_key(ctx, tab, key, &modifiers);
                     }
                 }

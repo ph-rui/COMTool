@@ -17,7 +17,7 @@ use comtool_core::{
     AppConfig, Macro, SerialSession, SshSession, TcpSession, TcpTarget, TelnetSession,
     resolve_passwd_enc, resolve_session_password, store_passwd_enc, store_session_password,
 };
-use comtool_core::macros::MacroStep;
+use comtool_core::macros::{MacroRecorder, MacroStep};
 use comtool_sftp::cache::cache_path;
 use comtool_sftp::classifier::{FileKind, classify};
 use comtool_sftp::conflict::ConflictAction;
@@ -607,6 +607,43 @@ impl ComtoolApp {
         m.hotkey = hotkey;
         self.save_macros();
         true
+    }
+
+    /// 是否正在录制宏。
+    pub fn is_recording(&self) -> bool {
+        self.macro_recording.is_some()
+    }
+
+    /// 录制目标 tab id（开始时固定，中途切 tab 不改变）。
+    pub fn recording_target(&self) -> Option<u64> {
+        self.macro_recording.as_ref().map(|r| r.target_tab_id)
+    }
+
+    /// 开始录制：需要活动 tab，且不在录制/回放中。
+    pub fn start_recording(&mut self) -> bool {
+        if self.macro_recording.is_some() || self.macro_execution.is_some() {
+            return false;
+        }
+        let Some(tab) = self.tabs.get(self.active) else {
+            return false;
+        };
+        self.macro_recording = Some(crate::macro_ui::MacroRecording {
+            target_tab_id: tab.id,
+            recorder: MacroRecorder::default(),
+        });
+        true
+    }
+
+    /// 停止录制（逻辑毫秒时间）；无输入返回 `None`，调用方据此放弃保存。
+    pub fn stop_recording_at(&mut self, now_ms: i64) -> Option<Vec<MacroStep>> {
+        let mut rec = self.macro_recording.take()?;
+        let steps = rec.recorder.finish(now_ms);
+        (!steps.is_empty()).then_some(steps)
+    }
+
+    /// 停止录制并合成步骤（真实时间）。
+    pub fn stop_recording(&mut self) -> Option<Vec<MacroStep>> {
+        self.stop_recording_at(crate::macro_ui::now_ms())
     }
 
     /// 写回某 SSH 会话的 `monitor` 开关并立即保存。
@@ -2192,6 +2229,7 @@ impl ComtoolApp {
         if has_tab {
             egui::CentralPanel::default().show(ui, |ui| {
                 draw_tcp_client_bar(self, ui);
+                crate::macro_ui::draw_recording_banner(self, ui);
                 if let Some(tab) = self.tabs.get_mut(self.active) {
                     let input_enabled = !self.dialog_open && !self.find.open;
                     let highlights = self.find.highlight_rows(&tab.term);
@@ -2200,6 +2238,16 @@ impl ComtoolApp {
                         hit: self.theme.search_hit,
                         current: self.theme.search_current,
                     };
+                    // 录制旁路：只有目标 tab 仍是活动 tab 时才采集输入。
+                    let recording =
+                        self.macro_recording
+                            .as_ref()
+                            .is_some_and(|r| r.target_tab_id == tab.id);
+                    let record = if recording {
+                        self.macro_recording.as_mut().map(|r| &mut r.recorder)
+                    } else {
+                        None
+                    };
                     crate::term_view::draw_term(
                         &ctx,
                         ui,
@@ -2207,6 +2255,7 @@ impl ComtoolApp {
                         &self.fonts,
                         input_enabled,
                         &hl,
+                        record,
                     );
                 }
                 crate::find_ui::draw_find_bar(self, ui);

@@ -126,6 +126,65 @@ fn assign_hotkey_rejects_reserved_and_taken() {
     assert_eq!(raw["macros"][1]["hotkey"], "Ctrl+Shift+Z");
 }
 
+use comtool_app::macro_ui::{RECORDING_BANNER_TEXT, record_key_name, text_is_recordable};
+
+#[test]
+fn only_printable_text_is_recorded() {
+    assert!(text_is_recordable("ls"));
+    assert!(text_is_recordable("a\tb"), "含可打印字符即记录");
+    assert!(text_is_recordable("\r"), "C# FeedText 保留 \\r");
+    assert!(text_is_recordable("\t"), "C# FeedText 保留 \\t");
+    assert!(text_is_recordable("\r\n"), "粘贴换行：\\r 保留、\\n 丢弃，整体仍记录");
+    assert!(!text_is_recordable("\n"), "仅 \\n 会被 recorder 丢弃");
+    assert!(!text_is_recordable(""));
+}
+
+#[test]
+fn record_key_name_maps_special_keys() {
+    assert_eq!(record_key_name(egui::Key::Enter), Some("RETURN"));
+    assert_eq!(record_key_name(egui::Key::Backspace), Some("BACKSPACE"));
+    assert_eq!(record_key_name(egui::Key::ArrowUp), Some("UP"));
+    assert_eq!(record_key_name(egui::Key::PageDown), Some("PAGEDOWN"));
+    assert_eq!(record_key_name(egui::Key::F12), Some("F12"));
+    assert_eq!(record_key_name(egui::Key::A), None);
+    assert!(RECORDING_BANNER_TEXT.starts_with("● 正在录制新宏"));
+}
+
+#[test]
+fn start_stop_recording_returns_steps_and_clears() {
+    let (mut app, _) = app("rec", "{}");
+    assert!(!app.start_recording(), "无 tab 不可录制");
+    app.new_tab_plain("t");
+    assert!(app.start_recording());
+    assert!(app.is_recording());
+    assert_eq!(app.recording_target(), Some(app.tabs[app.active].id));
+    assert!(!app.start_recording(), "录制中不可重入");
+
+    {
+        let r = &mut app.macro_recording.as_mut().unwrap().recorder;
+        r.feed_text("ls", 0);
+        r.feed_key("RETURN", 10);
+    }
+    let steps = app.stop_recording_at(10).unwrap();
+    assert_eq!(
+        steps,
+        vec![
+            MacroStep::Text { text: "ls".into(), key_delay_ms: 0 },
+            MacroStep::Key { key: "RETURN".into() },
+        ]
+    );
+    assert!(!app.is_recording());
+}
+
+#[test]
+fn empty_recording_is_discarded() {
+    let (mut app, _) = app("rec-empty", "{}");
+    app.new_tab_plain("t");
+    assert!(app.start_recording());
+    assert_eq!(app.stop_recording_at(100), None);
+    assert!(!app.is_recording());
+}
+
 #[test]
 fn default_recorded_name_uses_first_text_line() {
     assert_eq!(
