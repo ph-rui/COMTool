@@ -153,9 +153,9 @@ pub fn draw_find_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                         if response.changed() {
                             find.refresh(term);
                         }
-                        if response.has_focus()
-                            && ui.input(|i| i.key_pressed(egui::Key::Escape))
-                        {
+                        // egui 在帧首处理 Escape 时会先清除控件焦点，
+                        // 因此不能以 has_focus 为前提；查找条打开时 Esc 一律关闭。
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             find.close();
                             return;
                         }
