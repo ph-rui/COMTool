@@ -36,6 +36,9 @@ fn def_encoding() -> String {
 fn def_conn_id() -> String {
     "serial".into()
 }
+fn def_syntax_highlight() -> String {
+    "default".into()
+}
 fn def_baudrate() -> u32 {
     115200
 }
@@ -214,6 +217,23 @@ impl Default for RemoteMonitorConfig {
             show_net_down: true,
             show_uptime: true,
             show_partitions: true,
+            extra: HashMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TerminalConfig {
+    #[serde(rename = "syntaxHighlight", default = "def_syntax_highlight")]
+    pub syntax_highlight: String,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+impl Default for TerminalConfig {
+    fn default() -> Self {
+        Self {
+            syntax_highlight: def_syntax_highlight(),
             extra: HashMap::new(),
         }
     }
@@ -707,6 +727,8 @@ pub struct AppConfig {
     pub network_scan: NetworkScanSettings,
     #[serde(rename = "remoteMonitor", default)]
     pub remote_monitor: RemoteMonitorConfig,
+    #[serde(rename = "terminal", default)]
+    pub terminal: TerminalConfig,
     #[serde(rename = "portScan", default)]
     pub port_scan: PortScanSettings,
     #[serde(default)]
@@ -730,6 +752,7 @@ impl Default for AppConfig {
             tcp_sessions: Vec::new(),
             network_scan: NetworkScanSettings::default(),
             remote_monitor: RemoteMonitorConfig::default(),
+            terminal: TerminalConfig::default(),
             port_scan: PortScanSettings::default(),
             servers: ServerSettings::default(),
             extra: HashMap::new(),

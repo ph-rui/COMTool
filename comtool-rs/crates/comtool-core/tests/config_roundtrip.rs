@@ -49,7 +49,6 @@ fn unknown_top_level_fields_preserved() {
         "sessionSidebar",
         "macros",
         "window",
-        "terminal",
         "items",
         "recentSessions",
     ] {
@@ -57,12 +56,14 @@ fn unknown_top_level_fields_preserved() {
     }
     // M2-WP3 T1：这两个键已显式建模，不再留在 extra。
     // M4-WP1 T1：remoteMonitor 已建模。
+    // M4-WP3 T1：terminal 已建模。
     for key in [
         "telnetSessions",
         "tcpSessions",
         "networkScan",
         "portScan",
         "remoteMonitor",
+        "terminal",
     ] {
         assert!(!cfg.extra.contains_key(key), "已显式建模: {key}");
     }
@@ -162,4 +163,28 @@ fn missing_remote_monitor_uses_csharp_defaults() {
     assert!(cfg.remote_monitor.show_host);
     assert!(cfg.remote_monitor.show_partitions);
     assert!(cfg.remote_monitor.extra.is_empty());
+}
+
+#[test]
+fn terminal_syntax_highlight_defaults_and_unknown_keys() {
+    let cfg: AppConfig = serde_json::from_str(
+        r#"{"terminal":{"fontSize":14.5,"syntaxHighlight":"cisco","future":true}}"#,
+    )
+    .unwrap();
+    assert_eq!(cfg.terminal.syntax_highlight, "cisco");
+    assert_eq!(cfg.terminal.extra["fontSize"], 14.5);
+    assert_eq!(cfg.terminal.extra["future"], true);
+
+    let text = serde_json::to_string(&cfg).unwrap();
+    assert!(text.contains(r#""syntaxHighlight":"cisco""#));
+    assert!(text.contains(r#""fontSize":14.5"#));
+    let back: AppConfig = serde_json::from_str(&text).unwrap();
+    assert_eq!(cfg, back);
+}
+
+#[test]
+fn missing_terminal_uses_default_scheme() {
+    let cfg: AppConfig = serde_json::from_str("{}").unwrap();
+    assert_eq!(cfg.terminal.syntax_highlight, "default");
+    assert!(cfg.terminal.extra.is_empty());
 }

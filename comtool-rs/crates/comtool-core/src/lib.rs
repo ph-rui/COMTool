@@ -7,7 +7,8 @@ pub mod session;
 
 pub use config::{
     AppConfig, FtpServerSettings, HttpServerSettings, RemoteMonitorConfig, SerialParams,
-    SerialSession, ServerSettings, SshSession, TcpSession, TelnetSession, TftpServerSettings,
+    SerialSession, ServerSettings, SshSession, TcpSession, TelnetSession, TerminalConfig,
+    TftpServerSettings,
 };
 pub use cred::{
     CredError, decrypt_password, encrypt_password, resolve_passwd_enc, resolve_session_password,
