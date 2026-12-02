@@ -6,10 +6,13 @@
 use std::net::Ipv4Addr;
 use std::sync::atomic::Ordering;
 
-use comtool_core::config::NetworkScanSettings;
-use comtool_net::scanner::{HostResult, Probes, ScanConfig, ScanEvent, ScanHandle, spawn_host_scan};
-use comtool_net::services::SERVICE_COLUMNS;
-use comtool_net::targets::SubnetRange;
+use comtool_core::config::{NetworkScanSettings, PortScanSettings};
+use comtool_net::portscan::{PortScanEvent, PortScanHandle, spawn_port_scan};
+use comtool_net::scanner::{
+    HostResult, Probes, ScanConfig, ScanEvent, ScanHandle, spawn_host_scan,
+};
+use comtool_net::services::{KNOWN_PORTS, SERVICE_COLUMNS, format_port_line};
+use comtool_net::targets::{SubnetRange, parse_ipv4, parse_port_range};
 
 /// 网络扫描表格中的一个服务格。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -31,7 +34,10 @@ impl ScanRow {
         Self {
             ip,
             name: String::new(),
-            cells: [PortCell { open: false, pending: true }; 7],
+            cells: [PortCell {
+                open: false,
+                pending: true,
+            }; 7],
         }
     }
 }
@@ -129,18 +135,15 @@ impl NetworkScanState {
     pub fn poll(&mut self) {
         let mut events = Vec::new();
         if let Some(handle) = &self.handle {
-            loop {
-                match handle.events.try_recv() {
-                    Ok(event) => events.push(event),
-                    Err(_) => break,
-                }
+            while let Ok(event) = handle.events.try_recv() {
+                events.push(event);
             }
         }
         for event in events {
             match event {
-                ScanEvent::Discovered {
-                    ip, open_ports, ..
-                } => self.apply_discovered(ip, &open_ports),
+                ScanEvent::Discovered { ip, open_ports, .. } => {
+                    self.apply_discovered(ip, &open_ports)
+                }
                 ScanEvent::Progress { done, total } => {
                     if self.scanning {
                         self.status = format!("扫描中… {done}/{total}");
@@ -217,6 +220,170 @@ impl NetworkScanState {
         candidate.octet3 = self.o3.clone();
         candidate.from = self.from.clone();
         candidate.to = self.to.clone();
+        if candidate == self.saved {
+            None
+        } else {
+            self.saved = candidate.clone();
+            Some(candidate)
+        }
+    }
+}
+
+/// 端口扫描窗口状态。
+pub struct PortScanState {
+    pub ip: String,
+    pub range_mode: bool,
+    pub from: String,
+    pub to: String,
+    pub status: String,
+    pub error: String,
+    pub result: String,
+    pub scanning: bool,
+    handle: Option<PortScanHandle>,
+    saved: PortScanSettings,
+}
+
+impl PortScanState {
+    /// 打开窗口时恢复上次输入；IP 非法时退回默认值（照 C#）。
+    pub fn new(saved: PortScanSettings) -> Self {
+        let ip_valid = parse_ipv4(&saved.ip).is_ok();
+        let range_valid = parse_port_range(&saved.from, &saved.to).is_ok();
+        let defaults = PortScanSettings::default();
+        Self {
+            ip: if ip_valid {
+                saved.ip.clone()
+            } else {
+                defaults.ip
+            },
+            range_mode: false,
+            from: if range_valid {
+                saved.from.clone()
+            } else {
+                defaults.from
+            },
+            to: if range_valid {
+                saved.to.clone()
+            } else {
+                defaults.to
+            },
+            status: String::new(),
+            error: String::new(),
+            result: String::new(),
+            scanning: false,
+            handle: None,
+            saved,
+        }
+    }
+
+    /// 本次要探测的端口列表；输入非法时返回错误文案。
+    pub fn ports(&self) -> Result<Vec<u16>, String> {
+        if self.range_mode {
+            let (from, to) = parse_port_range(&self.from, &self.to)?;
+            Ok((from..=to).collect())
+        } else {
+            Ok(KNOWN_PORTS.iter().map(|(port, _)| *port).collect())
+        }
+    }
+
+    /// 点 Start scan：校验、清空结果、启动后台扫描。
+    pub fn start(&mut self) -> Option<PortScanSettings> {
+        if self.scanning {
+            return None;
+        }
+        let ip = match parse_ipv4(&self.ip) {
+            Ok(ip) => ip,
+            Err(error) => {
+                self.error = error;
+                return None;
+            }
+        };
+        let ports = match self.ports() {
+            Ok(ports) => ports,
+            Err(error) => {
+                self.error = error;
+                return None;
+            }
+        };
+        let total = ports.len();
+        self.handle = Some(spawn_port_scan(ip, ports, ScanConfig::default()));
+        self.error.clear();
+        self.result.clear();
+        self.scanning = true;
+        self.status = format!("正在扫描 {ip}：0/{total}");
+
+        let mut settings = self.saved.clone();
+        settings.ip = self.ip.trim().to_string();
+        if let Ok((from, to)) = parse_port_range(&self.from, &self.to) {
+            settings.from = from.to_string();
+            settings.to = to.to_string();
+        }
+        Some(settings)
+    }
+
+    /// 每帧处理后台事件。
+    pub fn poll(&mut self) {
+        let mut events = Vec::new();
+        if let Some(handle) = &self.handle {
+            while let Ok(event) = handle.events.try_recv() {
+                events.push(event);
+            }
+        }
+        for event in events {
+            match event {
+                PortScanEvent::Progress { done, total } => self.on_progress(done, total),
+                PortScanEvent::Finished { open } => {
+                    self.on_finished(open);
+                    self.handle = None;
+                }
+            }
+        }
+    }
+
+    pub fn on_progress(&mut self, done: usize, total: usize) {
+        if self.scanning {
+            let ip = self.ip.trim();
+            self.status = format!("正在扫描 {ip}：{done}/{total}");
+        }
+    }
+
+    pub fn on_finished(&mut self, open: Vec<u16>) {
+        self.scanning = false;
+        if open.is_empty() {
+            self.status = "扫描完成：未发现开放端口".to_string();
+            self.result = "未发现开放端口".to_string();
+            return;
+        }
+        self.status = format!("扫描完成：发现 {} 个开放端口", open.len());
+        self.result = open
+            .iter()
+            .map(|port| format_port_line(*port))
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+
+    /// 停止扫描。
+    pub fn stop(&mut self) {
+        if let Some(handle) = &self.handle {
+            handle.cancel.store(true, Ordering::SeqCst);
+        }
+        self.handle = None;
+        self.scanning = false;
+        self.status = "扫描已停止".to_string();
+        self.result = "扫描已停止".to_string();
+    }
+
+    /// 关窗：停止扫描；IP 合法且有变化时返回要写盘的设置。
+    pub fn close_and_save(&mut self) -> Option<PortScanSettings> {
+        if self.scanning {
+            self.stop();
+        }
+        parse_ipv4(&self.ip).ok()?;
+        let mut candidate = self.saved.clone();
+        candidate.ip = self.ip.trim().to_string();
+        if let Ok((from, to)) = parse_port_range(&self.from, &self.to) {
+            candidate.from = from.to_string();
+            candidate.to = to.to_string();
+        }
         if candidate == self.saved {
             None
         } else {
@@ -312,6 +479,60 @@ mod tests {
         assert_eq!(state.close_and_save().unwrap().octet1, "10");
         assert!(state.close_and_save().is_none());
         state.o1 = "300".into();
+        assert!(state.close_and_save().is_none());
+    }
+    #[test]
+    fn port_state_invalid_ip() {
+        let mut state = PortScanState::new(PortScanSettings::default());
+        state.ip = "1.2.3".into();
+        assert!(state.start().is_none());
+        assert_eq!(state.error, "IP 地址无效（仅支持 IPv4 点分十进制）");
+    }
+
+    #[test]
+    fn port_state_known_mode_has_35_ports() {
+        let mut state = PortScanState::new(PortScanSettings::default());
+        assert_eq!(state.ports().unwrap().len(), 35);
+        state.range_mode = true;
+        state.from = "9".into();
+        state.to = "8".into();
+        assert_eq!(state.ports().unwrap_err(), "起始端口不能大于结束端口");
+    }
+
+    #[test]
+    fn port_state_progress_and_result_strings() {
+        let mut state = PortScanState::new(PortScanSettings::default());
+        state.scanning = true;
+        state.on_progress(10, 1000);
+        assert_eq!(state.status, "正在扫描 127.0.0.1：10/1000");
+        state.on_finished(Vec::new());
+        assert_eq!(state.status, "扫描完成：未发现开放端口");
+        assert_eq!(state.result, "未发现开放端口");
+        assert!(!state.scanning);
+
+        let mut state = PortScanState::new(PortScanSettings::default());
+        state.scanning = true;
+        state.on_finished(vec![22, 80]);
+        assert_eq!(state.status, "扫描完成：发现 2 个开放端口");
+        assert_eq!(
+            state.result,
+            "- Port #22 (ssh): listening\n- Port #80 (http): listening"
+        );
+    }
+
+    #[test]
+    fn port_state_stop_clears_and_saves_rules() {
+        let mut state = PortScanState::new(PortScanSettings::default());
+        state.scanning = true;
+        state.stop();
+        assert_eq!(state.status, "扫描已停止");
+        assert_eq!(state.result, "扫描已停止");
+
+        let mut state = PortScanState::new(PortScanSettings::default());
+        state.ip = "10.1.2.3".into();
+        assert_eq!(state.close_and_save().unwrap().ip, "10.1.2.3");
+        assert!(state.close_and_save().is_none());
+        state.ip = "bad".into();
         assert!(state.close_and_save().is_none());
     }
 }
