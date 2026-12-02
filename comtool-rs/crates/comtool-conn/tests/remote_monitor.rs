@@ -1,0 +1,80 @@
+use comtool_conn::remote_monitor::{
+    MonitorOptions, MonitorSnapshot, cpu_delta, format_uptime, net_rate, parse_dump,
+};
+
+const SAMPLE: &str = "MON_HOST=box\n\
+MON_CPU=cpu  10 0 5 80 5 0 0 0 0 0\n\
+MON_MEM=MemTotal: 8000000 kB|MemAvailable: 6000000 kB|\n\
+MON_UP=93784.12 100.0\n\
+MON_NET=1000 2000\n\
+MON_DF=12% /mnt/my disk|80% /|";
+
+#[test]
+fn parses_all_sections_and_keeps_mount_spaces() {
+    let d = parse_dump(SAMPLE);
+    assert_eq!(d.host.as_deref(), Some("box"));
+    assert_eq!(d.cpu, Some((85, 100)));
+    assert_eq!(d.mem, Some((8_000_000, 2_000_000)));
+    assert_eq!(d.net, Some((1000, 2000)));
+    assert_eq!(d.uptime_seconds, Some(93784.12));
+    assert_eq!(
+        d.partitions.as_deref(),
+        Some(&[("/mnt/my disk".to_string(), 12), ("/".to_string(), 80)][..])
+    );
+    assert!(d.has_any_section());
+}
+
+#[test]
+fn invalid_sections_are_none_and_non_linux_is_empty() {
+    let d = parse_dump("MON_CPU=garbage\nMON_MEM=Memory: 1 kB\nMON_DF=none\nhello\n");
+    assert!(d.cpu.is_none());
+    assert!(d.mem.is_none());
+    assert!(d.partitions.is_none());
+    assert!(!d.has_any_section());
+    assert!(!parse_dump("").has_any_section());
+}
+
+#[test]
+fn cpu_and_net_deltas_match_csharp() {
+    assert_eq!(cpu_delta(Some((80, 100)), Some((85, 120))), Some(75.0));
+    assert_eq!(cpu_delta(Some((80, 100)), Some((80, 100))), None);
+    assert_eq!(cpu_delta(None, Some((80, 100))), None);
+
+    // 元组为 (rx, tx)：rx 对应下载、tx 对应上传（C# NetRate 同）。
+    let (up, down) = net_rate(Some((0, 0)), Some((1_250_000, 2_500_000)), 2.0);
+    assert_eq!(up, 10.0);
+    assert_eq!(down, 5.0);
+    assert_eq!(net_rate(None, Some((1, 2)), 2.0), (0.0, 0.0));
+    assert_eq!(net_rate(Some((9, 9)), Some((1, 1)), 2.0), (0.0, 0.0));
+}
+
+#[test]
+fn uptime_uses_largest_unit_with_singular() {
+    assert_eq!(format_uptime(86_400.0), "1 day");
+    assert_eq!(format_uptime(172_800.0), "2 days");
+    assert_eq!(format_uptime(3_600.0), "1 hour");
+    assert_eq!(format_uptime(7_200.0), "2 hours");
+    assert_eq!(format_uptime(120.0), "2 min");
+    assert_eq!(format_uptime(9.0), "9 s");
+}
+
+#[test]
+fn format_omits_hidden_and_missing_segments() {
+    let snap = MonitorSnapshot {
+        host: Some("box".into()),
+        cpu_percent: Some(42.4),
+        ram: Some((1.5, 8.0)),
+        net_up_mbps: Some(0.12),
+        net_down_mbps: Some(1.5),
+        uptime: Some(86_400.0),
+        partitions: Some(vec![("/".into(), 80)]),
+    };
+    let all = MonitorOptions::default();
+    assert_eq!(
+        snap.format(all),
+        "box  42%  1.50 GB / 8.00 GB  ↑0.12Mb/s ↓1.50Mb/s  1 day  /: 80%"
+    );
+
+    let no_cpu = MonitorOptions { show_cpu: false, ..all };
+    assert!(!snap.format(no_cpu).contains("42%"));
+}
