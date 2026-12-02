@@ -84,6 +84,8 @@ pub enum OpKind {
 
 pub struct SftpPane {
     pub session: SshSession,
+    /// 该会话是否启用远程监控（SFTP 面板底部通栏开关）。
+    pub monitor_enabled: bool,
     pub handle: Option<SftpHandle>,
     status_rx: Option<mpsc::Receiver<Result<String, String>>>,
     /// 远端主目录（连接就绪后确定）。
@@ -140,8 +142,10 @@ pub struct SftpPane {
 
 impl SftpPane {
     pub fn new(session: SshSession) -> Self {
+        let monitor_enabled = session.monitor;
         Self {
             session,
+            monitor_enabled,
             handle: None,
             status_rx: None,
             home: String::new(),

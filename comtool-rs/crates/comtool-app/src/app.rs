@@ -313,6 +313,8 @@ pub struct ComtoolApp {
     sftp_demo: Option<SftpDemo>,
     /// 验收钩子要求常驻 SSH 浏览器页（钩子消费完后仍保持，截图期间不被回退）。
     sftp_demo_tab: bool,
+    /// 远程监控界面状态（M4-WP1）。
+    pub monitor: crate::monitor_ui::MonitorUiState,
 }
 
 /// SFTP 截图验收的排队动作（每项执行一次）。
@@ -370,6 +372,7 @@ impl ComtoolApp {
             sftp_open_with: None,
             sftp_demo: None,
             sftp_demo_tab: false,
+            monitor: crate::monitor_ui::MonitorUiState::new(),
         };
 
         // 「COMTool 启动时启动 Cron 服务器」：引擎失败只写行日志，不 panic。
@@ -430,6 +433,34 @@ impl ComtoolApp {
     pub fn save_config(&self) {
         if let Err(e) = self.cfg.save(&self.cfg_path) {
             eprintln!("config save failed: {e}");
+        }
+    }
+
+    /// 写回某 SSH 会话的 `monitor` 开关并立即保存。
+    pub fn set_session_monitor(&mut self, key: &str, enabled: bool) {
+        if let Some(session) = self.cfg.ssh_sessions.iter_mut().find(|s| s.key == key) {
+            session.monitor = enabled;
+            self.save_config();
+        }
+    }
+
+    /// 同步标签、SFTP 面板与配置中的远程监控开关。
+    pub fn set_monitor_enabled(&mut self, tab_id: u64, enabled: bool) {
+        let key = {
+            let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
+                return;
+            };
+            tab.monitor_enabled = enabled;
+            if let Some(pane) = tab.sftp.as_mut() {
+                pane.monitor_enabled = enabled;
+            }
+            tab.session_id.clone()
+        };
+        if self.monitor.suppressed_tab == Some(tab_id) {
+            self.monitor.suppressed_tab = None;
+        }
+        if let Some(key) = key {
+            self.set_session_monitor(&key, enabled);
         }
     }
 
@@ -618,6 +649,9 @@ impl ComtoolApp {
         let idx = self.tabs.len();
         let mut tab = Tab::new(id, &title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK);
         tab.session_id = Some(s.key.clone());
+        // 远程监控开关随会话配置恢复（M4-WP1）。
+        tab.monitor_enabled = s.monitor;
+        tab.ssh_browser_auto_opened = false;
         // SFTP 面板随 tab 建立（M2-WP5）；连接在面板首次显示时发起。
         tab.sftp = Some(crate::sftp_pane::SftpPane::new(s.clone()));
         self.tabs.push(tab);
@@ -1492,6 +1526,7 @@ impl ComtoolApp {
             }
             SftpAct::Props(entry) => self.sftp_windows.open_props(tab_id, entry),
             SftpAct::Perm(entry) => self.sftp_windows.open_perm(tab_id, entry),
+            SftpAct::SetMonitor(enabled) => self.set_monitor_enabled(tab_id, enabled),
         }
     }
 
@@ -1741,6 +1776,8 @@ impl ComtoolApp {
         if dirty {
             ctx.request_repaint();
         }
+        // 远程监控：消费事件、按活动标签启停轮询、同步 SFTP 开关。
+        crate::monitor_ui::reconcile(self);
         // SFTP：SSH 断开后侧栏退回会话页；驱动验收钩子；取回查看器字节。
         let rail = crate::sftp_ui::sftp_rail_visible(self.tabs.get(self.active));
         if rail && (self.sftp_demo_tab || self.sftp_demo.is_some()) {

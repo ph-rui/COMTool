@@ -74,6 +74,10 @@ pub struct Tab {
     pub zmodem_results: Vec<TransferResult>,
     /// SFTP 面板状态（仅 SSH tab；M2-WP5）。drop 即断开 SFTP 连接。
     pub sftp: Option<SftpPane>,
+    /// 该 SSH 会话是否启用远程监控（持久化在 `sshSessions[].monitor`）。
+    pub monitor_enabled: bool,
+    /// SSH 首次连上后已自动切到浏览器页（只做一次）。
+    pub ssh_browser_auto_opened: bool,
 }
 
 impl Tab {
@@ -90,6 +94,8 @@ impl Tab {
             zmodem: TabZmodem::new(),
             zmodem_results: Vec::new(),
             sftp: None,
+            monitor_enabled: false,
+            ssh_browser_auto_opened: false,
         }
     }
 

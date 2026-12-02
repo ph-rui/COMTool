@@ -56,6 +56,8 @@ pub enum SftpAct {
     SendPath(String),
     Props(Entry),
     Perm(Entry),
+    /// SFTP 面板底部通栏开关：切换本会话远程监控。
+    SetMonitor(bool),
 }
 
 /// 轨道页 SshBrowser 可见条件：活动 tab 是 SSH tab 且终端连接已建立（C# 同）。
@@ -325,7 +327,7 @@ fn draw_pane_body(pane: &mut SftpPane, ui: &mut egui::Ui) -> Vec<SftpAct> {
     ui.separator();
 
     // ── 状态行 + 进度 + 取消 / 冲突面板（固定在面板底部；列表占其余高度）──
-    egui::Panel::bottom("sftp_footer").show(ui, |ui| draw_footer(pane, ui));
+    egui::Panel::bottom("sftp_footer").show(ui, |ui| draw_footer(pane, ui, &mut acts));
 
     // ── 列表区（含 .. 行；空白处右键 = 目录级菜单）──
     let prev_selected = pane.selected.clone();
@@ -516,8 +518,8 @@ fn draw_pane_body(pane: &mut SftpPane, ui: &mut egui::Ui) -> Vec<SftpAct> {
     acts
 }
 
-/// 状态行（含进度条 / 取消 / Retry）与冲突应答面板；固定面板底部绘制。
-fn draw_footer(pane: &mut SftpPane, ui: &mut egui::Ui) {
+/// 状态行（含进度条 / 取消 / Retry）、冲突应答面板与底部通栏监控开关。
+fn draw_footer(pane: &mut SftpPane, ui: &mut egui::Ui, acts: &mut Vec<SftpAct>) {
     // ── 状态行 + 进度 + 取消 ──
     ui.horizontal(|ui| {
         ui.add(egui::Label::new(RichText::new(pane.status_text.clone()).small()).truncate());
@@ -584,6 +586,15 @@ fn draw_footer(pane: &mut SftpPane, ui: &mut egui::Ui) {
                         .on_hover_text("本会话后续冲突同样处理");
                 });
             });
+    }
+
+    // ── 底部通栏「远程监控」开关（C# MonitorToggleButton）──
+    ui.separator();
+    let button = egui::Button::new("远程监控")
+        .selected(pane.monitor_enabled)
+        .min_size(egui::vec2(ui.available_width(), 22.0));
+    if ui.add(button).clicked() {
+        acts.push(SftpAct::SetMonitor(!pane.monitor_enabled));
     }
 }
 
