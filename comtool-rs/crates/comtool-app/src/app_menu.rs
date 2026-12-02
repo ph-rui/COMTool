@@ -24,8 +24,14 @@ pub fn menu_body(app: &mut ComtoolApp, ui: &mut egui::Ui) {
         ui.close();
     }
     ui.separator();
-    // Task 4 接入查找状态后改为可点击；当前保留占位以固定菜单顺序。
-    ui.add_enabled(false, egui::Button::new("查找"));
+    // 查找条与 Ctrl+Shift+F 同一入口；无标签时禁用（无处可查）。
+    if ui
+        .add_enabled(!app.tabs.is_empty(), egui::Button::new("查找"))
+        .clicked()
+    {
+        app.find.open();
+        ui.close();
+    }
     ui.separator();
     if ui.button("About COMTool").clicked() {
         app.about_open = true;

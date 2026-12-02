@@ -153,12 +153,20 @@ fn handle_key(ctx: &egui::Context, tab: &mut Tab, key: egui::Key, modifiers: &eg
 }
 
 /// 绘制活动 tab 的终端。input_enabled=false（对话框打开时）不消费输入事件。
+/// 查找命中绘制参数：可见行命中 + 普通/当前底色。
+pub struct Highlights<'a> {
+    pub rows: &'a [(u16, u16, u16, bool)],
+    pub hit: egui::Color32,
+    pub current: egui::Color32,
+}
+
 pub fn draw_term(
     ctx: &egui::Context,
     ui: &mut egui::Ui,
     tab: &mut Tab,
     fonts: &FontSet,
     input_enabled: bool,
+    highlights: &Highlights<'_>,
 ) {
     let m = raster_metrics(fonts);
 
@@ -243,6 +251,29 @@ pub fn draw_term(
             ),
         );
         painter.rect_filled(r, 0.0, u32_to_color32(color));
+    }
+
+    // 4.5) 查找命中底色（全部浅黄、当前橙色）；画在字形之下，不改 ANSI 颜色。
+    for &(row, start, end, is_current) in highlights.rows {
+        if row >= tr || start >= end || start >= tc {
+            continue;
+        }
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(ox + start as f32 * m.char_w, oy + row as f32 * m.char_h),
+            egui::pos2(
+                ox + end.min(tc) as f32 * m.char_w,
+                oy + (row as u32 + 1) as f32 * m.char_h,
+            ),
+        );
+        painter.rect_filled(
+            rect,
+            0.0,
+            if is_current {
+                highlights.current
+            } else {
+                highlights.hit
+            },
+        );
     }
 
     // 5) 字形（字体族名与 CJK 回退由 FontSet 选定；行高=字号，基线对齐自检）

@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod app_menu;
+pub mod find_ui;
 pub mod iperf_binary;
 pub mod monitor_ui;
 pub mod theme;

@@ -293,6 +293,8 @@ pub struct ComtoolApp {
     applied_skin: Option<crate::theme::Skin>,
     /// 关于窗口是否打开（WP2 Task 5 绘制）。
     pub about_open: bool,
+    /// 终端查找条状态（Ctrl+Shift+F）。
+    pub find: crate::find_ui::FindState,
     /// 网络扫描仪窗口是否打开。
     pub net_scan_open: bool,
     /// 端口扫描仪窗口是否打开。
@@ -369,6 +371,7 @@ impl ComtoolApp {
             theme,
             applied_skin: None,
             about_open: false,
+            find: crate::find_ui::FindState::default(),
             net_scan_open: false,
             port_scan_open: false,
             net_scan,
@@ -1796,6 +1799,14 @@ impl ComtoolApp {
             crate::theme::apply(&ctx, &self.theme);
             self.applied_skin = Some(skin);
         }
+        // 查找：Ctrl+Shift+F 打开（有标签时）。
+        if !self.tabs.is_empty()
+            && ui.input(|i| {
+                i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::F)
+            })
+        {
+            self.find.open();
+        }
         // 服务器日志入行与运行时限（窗口关闭时也要计时/停止）。
         self.servers.pump_logs();
         self.servers.tick(std::time::Instant::now());
@@ -2014,9 +2025,23 @@ impl ComtoolApp {
             egui::CentralPanel::default().show(ui, |ui| {
                 draw_tcp_client_bar(self, ui);
                 if let Some(tab) = self.tabs.get_mut(self.active) {
-                    let input_enabled = !self.dialog_open;
-                    crate::term_view::draw_term(&ctx, ui, tab, &self.fonts, input_enabled);
+                    let input_enabled = !self.dialog_open && !self.find.open;
+                    let highlights = self.find.highlight_rows(&tab.term);
+                    let hl = crate::term_view::Highlights {
+                        rows: &highlights,
+                        hit: self.theme.search_hit,
+                        current: self.theme.search_current,
+                    };
+                    crate::term_view::draw_term(
+                        &ctx,
+                        ui,
+                        tab,
+                        &self.fonts,
+                        input_enabled,
+                        &hl,
+                    );
                 }
+                crate::find_ui::draw_find_bar(self, ui);
             });
         } else {
             egui::CentralPanel::default().show(ui, |ui| {
