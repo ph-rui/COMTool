@@ -48,7 +48,6 @@ fn unknown_top_level_fields_preserved() {
         "sshSessionsMigrated",
         "sessionSidebar",
         "macros",
-        "remoteMonitor",
         "window",
         "terminal",
         "items",
@@ -57,7 +56,14 @@ fn unknown_top_level_fields_preserved() {
         assert!(cfg.extra.contains_key(key), "missing unknown field: {key}");
     }
     // M2-WP3 T1：这两个键已显式建模，不再留在 extra。
-    for key in ["telnetSessions", "tcpSessions", "networkScan", "portScan"] {
+    // M4-WP1 T1：remoteMonitor 已建模。
+    for key in [
+        "telnetSessions",
+        "tcpSessions",
+        "networkScan",
+        "portScan",
+        "remoteMonitor",
+    ] {
         assert!(!cfg.extra.contains_key(key), "已显式建模: {key}");
     }
 }
@@ -130,4 +136,30 @@ fn garbage_password_err() {
         CredError::Base64(_)
     ));
     assert!(decrypt_password("QVRFU1RfRFBBUElfQkxPQg==").is_err());
+}
+
+#[test]
+fn remote_monitor_defaults_and_unknown_keys() {
+    let cfg: AppConfig = serde_json::from_str(
+        r#"{"remoteMonitor":{"show_cpu":false,"future":1}}"#,
+    )
+    .unwrap();
+    assert!(!cfg.remote_monitor.show_cpu);
+    assert!(cfg.remote_monitor.show_host);
+    assert!(cfg.remote_monitor.show_net_down);
+    assert_eq!(cfg.remote_monitor.extra["future"], 1);
+
+    let text = serde_json::to_string(&cfg).unwrap();
+    assert!(text.contains(r#""show_host":true"#));
+    assert!(text.contains(r#""future":1"#));
+    let back: AppConfig = serde_json::from_str(&text).unwrap();
+    assert_eq!(cfg, back);
+}
+
+#[test]
+fn missing_remote_monitor_uses_csharp_defaults() {
+    let cfg: AppConfig = serde_json::from_str("{}").unwrap();
+    assert!(cfg.remote_monitor.show_host);
+    assert!(cfg.remote_monitor.show_partitions);
+    assert!(cfg.remote_monitor.extra.is_empty());
 }

@@ -183,6 +183,42 @@ pub struct SerialSession {
     pub extra: HashMap<String, Value>,
 }
 
+/// 远程监控状态栏字段（C# `RemoteMonitorConfig`），七项默认开启。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemoteMonitorConfig {
+    #[serde(rename = "show_host", default = "def_true")]
+    pub show_host: bool,
+    #[serde(rename = "show_cpu", default = "def_true")]
+    pub show_cpu: bool,
+    #[serde(rename = "show_ram", default = "def_true")]
+    pub show_ram: bool,
+    #[serde(rename = "show_net_up", default = "def_true")]
+    pub show_net_up: bool,
+    #[serde(rename = "show_net_down", default = "def_true")]
+    pub show_net_down: bool,
+    #[serde(rename = "show_uptime", default = "def_true")]
+    pub show_uptime: bool,
+    #[serde(rename = "show_partitions", default = "def_true")]
+    pub show_partitions: bool,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+impl Default for RemoteMonitorConfig {
+    fn default() -> Self {
+        Self {
+            show_host: true,
+            show_cpu: true,
+            show_ram: true,
+            show_net_up: true,
+            show_net_down: true,
+            show_uptime: true,
+            show_partitions: true,
+            extra: HashMap::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SshSession {
     #[serde(default)]
@@ -669,6 +705,8 @@ pub struct AppConfig {
     pub tcp_sessions: Vec<TcpSession>,
     #[serde(rename = "networkScan", default)]
     pub network_scan: NetworkScanSettings,
+    #[serde(rename = "remoteMonitor", default)]
+    pub remote_monitor: RemoteMonitorConfig,
     #[serde(rename = "portScan", default)]
     pub port_scan: PortScanSettings,
     #[serde(default)]
@@ -691,6 +729,7 @@ impl Default for AppConfig {
             telnet_sessions: Vec::new(),
             tcp_sessions: Vec::new(),
             network_scan: NetworkScanSettings::default(),
+            remote_monitor: RemoteMonitorConfig::default(),
             port_scan: PortScanSettings::default(),
             servers: ServerSettings::default(),
             extra: HashMap::new(),
