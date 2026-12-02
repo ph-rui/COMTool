@@ -47,7 +47,6 @@ fn unknown_top_level_fields_preserved() {
         "serialSessionsMigrated",
         "sshSessionsMigrated",
         "sessionSidebar",
-        "macros",
         "window",
         "items",
         "recentSessions",
@@ -57,6 +56,7 @@ fn unknown_top_level_fields_preserved() {
     // M2-WP3 T1：这两个键已显式建模，不再留在 extra。
     // M4-WP1 T1：remoteMonitor 已建模。
     // M4-WP3 T1：terminal 已建模。
+    // M4-WP4 T1：macros 已建模。
     for key in [
         "telnetSessions",
         "tcpSessions",
@@ -64,6 +64,7 @@ fn unknown_top_level_fields_preserved() {
         "portScan",
         "remoteMonitor",
         "terminal",
+        "macros",
     ] {
         assert!(!cfg.extra.contains_key(key), "已显式建模: {key}");
     }

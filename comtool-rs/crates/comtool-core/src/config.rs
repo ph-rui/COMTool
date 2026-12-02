@@ -729,6 +729,9 @@ pub struct AppConfig {
     pub remote_monitor: RemoteMonitorConfig,
     #[serde(rename = "terminal", default)]
     pub terminal: TerminalConfig,
+    /// 宏列表（C# `macros`）；旧版 `text` 宏在 load 时内存迁移。
+    #[serde(rename = "macros", default)]
+    pub macros: Vec<crate::macros::MacroConfig>,
     #[serde(rename = "portScan", default)]
     pub port_scan: PortScanSettings,
     #[serde(default)]
@@ -753,6 +756,7 @@ impl Default for AppConfig {
             network_scan: NetworkScanSettings::default(),
             remote_monitor: RemoteMonitorConfig::default(),
             terminal: TerminalConfig::default(),
+            macros: Vec::new(),
             port_scan: PortScanSettings::default(),
             servers: ServerSettings::default(),
             extra: HashMap::new(),
@@ -771,6 +775,8 @@ impl AppConfig {
         // 装载归一（C# 在 *SessionStore.Load 里做）：丢弃无效项、按 key 去重。
         crate::session::normalize_telnet_sessions(&mut cfg);
         crate::session::normalize_tcp_sessions(&mut cfg);
+        // 旧版宏（text + appendEnter）迁移为 steps，仅内存生效。
+        crate::macros::migrate_legacy_macros(&mut cfg);
         Ok(cfg)
     }
 
