@@ -75,27 +75,34 @@ fn format_omits_hidden_and_missing_segments() {
         "box  42%  1.50 GB / 8.00 GB  ↑0.12Mb/s ↓1.50Mb/s  1 day  /: 80%"
     );
 
-    let no_cpu = MonitorOptions { show_cpu: false, ..all };
+    let no_cpu = MonitorOptions {
+        show_cpu: false,
+        ..all
+    };
     assert!(!snap.format(no_cpu).contains("42%"));
 }
 
+use comtool_conn::remote_monitor::{MonitorEngine, MonitorEvent, SampleOutcome, spawn_monitor};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use comtool_conn::remote_monitor::{MonitorEngine, SampleOutcome, spawn_monitor, MonitorEvent};
 
 #[test]
 fn engine_first_sample_has_no_rate_then_uses_deltas() {
     let mut engine = MonitorEngine::new();
     let t0 = Instant::now();
     let first = engine.poll(&|| Ok(SAMPLE.to_string()), t0);
-    let SampleOutcome::Snapshot(first) = first else { panic!("first") };
+    let SampleOutcome::Snapshot(first) = first else {
+        panic!("first")
+    };
     assert!(first.cpu_percent.is_none());
     assert!(first.net_up_mbps.is_none());
     assert!(first.net_down_mbps.is_none());
 
     let second_raw = SAMPLE.replace("cpu  10 0 5 80 5", "cpu  20 0 5 80 5");
     let second = engine.poll(&|| Ok(second_raw.clone()), t0 + Duration::from_secs(2));
-    let SampleOutcome::Snapshot(second) = second else { panic!("second") };
+    let SampleOutcome::Snapshot(second) = second else {
+        panic!("second")
+    };
     assert_eq!(second.cpu_percent, Some(100.0), "dTotal=10、dIdle=0");
     assert_eq!(second.net_up_mbps, Some(0.0));
     assert_eq!(second.net_down_mbps, Some(0.0));
@@ -137,11 +144,10 @@ fn success_resets_failure_counter() {
 #[test]
 fn spawn_monitor_pushes_snapshot_and_stops() {
     let calls = AtomicUsize::new(0);
-    let source: comtool_conn::remote_monitor::ExecSource =
-        std::sync::Arc::new(move |_| {
-            calls.fetch_add(1, Ordering::Relaxed);
-            Ok(SAMPLE.to_string())
-        });
+    let source: comtool_conn::remote_monitor::ExecSource = std::sync::Arc::new(move |_| {
+        calls.fetch_add(1, Ordering::Relaxed);
+        Ok(SAMPLE.to_string())
+    });
     let mut handle = spawn_monitor(source, Duration::from_millis(10));
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut got = false;
@@ -154,4 +160,22 @@ fn spawn_monitor_pushes_snapshot_and_stops() {
     }
     assert!(got, "expected a snapshot event");
     handle.stop();
+}
+
+#[test]
+fn stop_does_not_block_ui_thread_on_slow_source() {
+    // 采集源（SSH exec）最长可等 5 s；stop 在 UI 线程上不得同步 join 它。
+    let source: comtool_conn::remote_monitor::ExecSource = std::sync::Arc::new(|_| {
+        std::thread::sleep(Duration::from_millis(400));
+        Err("slow".into())
+    });
+    let mut handle = spawn_monitor(source, Duration::from_millis(10));
+    std::thread::sleep(Duration::from_millis(20));
+    let started = Instant::now();
+    handle.stop();
+    assert!(
+        started.elapsed() < Duration::from_millis(100),
+        "stop 阻塞了 {:?}",
+        started.elapsed()
+    );
 }

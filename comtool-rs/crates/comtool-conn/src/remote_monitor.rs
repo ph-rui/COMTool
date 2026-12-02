@@ -1,9 +1,9 @@
 //! 远程监控：`MON_*` 采集解析、差分与状态行格式
 //! （C# `RemoteMetricsParser` / `MonitorSnapshot` 对等）。
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -209,7 +209,9 @@ fn parse_mem_info(value: &str) -> Option<(i64, i64)> {
             continue;
         };
         let fields: Vec<&str> = token[colon + 1..].split_whitespace().collect();
-        let Some(first) = fields.first() else { continue };
+        let Some(first) = fields.first() else {
+            continue;
+        };
         let Ok(v) = first.parse::<i64>() else {
             continue;
         };
@@ -275,11 +277,7 @@ pub fn cpu_delta(prev: Option<(i64, i64)>, cur: Option<(i64, i64)>) -> Option<f6
 
 /// 网络速率（Mb/s，十进制 1e6）：`(Δbytes * 8) / Δt`；`dt <= 50 ms` 或计数
 /// 回退按 0 处理。返回 `(上传, 下载)`，`rx` 对应下载、`tx` 对应上传。
-pub fn net_rate(
-    prev: Option<(i64, i64)>,
-    cur: Option<(i64, i64)>,
-    dt_sec: f64,
-) -> (f64, f64) {
+pub fn net_rate(prev: Option<(i64, i64)>, cur: Option<(i64, i64)>, dt_sec: f64) -> (f64, f64) {
     let (Some((p_rx, p_tx)), Some((c_rx, c_tx))) = (prev, cur) else {
         return (0.0, 0.0);
     };
@@ -429,7 +427,12 @@ impl MonitorHandle {
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            // 轮询线程可能正阻塞在 `ExecSource` 的 5 s 等待里；在 UI 线程 join
+            // 会让切 tab/关 tab 卡住整窗。已结束的线程顺手回收，仍在运行的
+            // 丢弃句柄即可：stop 标志与接收端 drop 都会让它尽快退出。
+            if thread.is_finished() {
+                let _ = thread.join();
+            }
         }
     }
 }

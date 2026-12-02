@@ -5,7 +5,7 @@
 
 use std::sync::LazyLock;
 
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 
 /// 尾部暂存上限（字符）。
 pub const HOLD_LIMIT: usize = 24;
@@ -38,7 +38,12 @@ struct Rule {
 }
 
 fn rx(pattern: &str) -> Regex {
-    Regex::new(pattern).expect("内置关键字正则必须可编译")
+    // C# 八个规则全部使用 `RegexOptions.IgnoreCase`（`MobaKeywordHighlighter.cs`），
+    // 大写/混合大小写的 ERROR、Failed、Permission denied 同样要着色。
+    RegexBuilder::new(pattern)
+        .case_insensitive(true)
+        .build()
+        .expect("内置关键字正则必须可编译")
 }
 
 static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
@@ -54,7 +59,9 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             boolean: false,
         },
         Rule {
-            re: rx(r"(?:(?:bad|wrong|incorrect|improper|invalid|unsupported)(?: file| memory)? (?:descriptor|alloc(?:ation)?|addr(?:ess)?|owner(?:ship)?|arg(?:ument)?|param(?:eter)?|setting|length|filename)|not properly|improperly|(?:operation |connection |authentication |access |permission )?(?:denied|disallowed|not allowed|refused|problem|failed|failure|not permitted)|no [A-Za-z]+(?: [A-Za-z]+)? found|invalid|unsupported|not supported|seg(?:mentation )?fault|corruption|corrupted|corrupt|overflow|underrun|not ok|unimplemented|unsuccessfull|not implemented|permerrors?|fehlers?|errore|errors?|erreurs?|fejl|virhe|greška|erro|fel|\(ee\)|\(ni\))"),
+            re: rx(
+                r"(?:(?:bad|wrong|incorrect|improper|invalid|unsupported)(?: file| memory)? (?:descriptor|alloc(?:ation)?|addr(?:ess)?|owner(?:ship)?|arg(?:ument)?|param(?:eter)?|setting|length|filename)|not properly|improperly|(?:operation |connection |authentication |access |permission )?(?:denied|disallowed|not allowed|refused|problem|failed|failure|not permitted)|no [A-Za-z]+(?: [A-Za-z]+)? found|invalid|unsupported|not supported|seg(?:mentation )?fault|corruption|corrupted|corrupt|overflow|underrun|not ok|unimplemented|unsuccessfull|not implemented|permerrors?|fehlers?|errore|errors?|erreurs?|fejl|virhe|greška|erro|fel|\(ee\)|\(ni\))",
+            ),
             color: Color::BrightRed,
             group: 0,
             boundary: Some(Boundary {
@@ -64,7 +71,9 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             boolean: false,
         },
         Rule {
-            re: rx(r"(?:accepted|allowed|enabled|connected|erfolgreich|exitoso|successo|sucedido|framgångsrik|successfully|successful|succeeded|success)"),
+            re: rx(
+                r"(?:accepted|allowed|enabled|connected|erfolgreich|exitoso|successo|sucedido|framgångsrik|successfully|successful|succeeded|success)",
+            ),
             color: Color::BrightGreen,
             group: 0,
             boundary: Some(Boundary {
@@ -74,7 +83,9 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             boolean: false,
         },
         Rule {
-            re: rx(r"(?:\[\-w[A-Za-z-]+\]|caught signal [0-9]+|cannot|(?:connection (?:to (?:remote host|[a-z0-9.]+) )?)?(?:closed|terminated|stopped|not responding)|exited|no more [A-Za-z] available|unexpected|(?:command |binary |file )?not found|ooo?o?o?ps|out of (?:space|memory)|low (?:memory|disk)|unknown|disabled|disconnected|deprecated|refused|disconnect(?:ion)?|advertencia|avvertimento|attention|warnings?|achtung|exclamation|alerts?|warnungs?|advarsel|pedwarn|aviso|varoitus|upozorenje|peringatan|uyari|varning|avertissement|\(ww\)|\(\?\?\)|could not|unable to)"),
+            re: rx(
+                r"(?:\[\-w[A-Za-z-]+\]|caught signal [0-9]+|cannot|(?:connection (?:to (?:remote host|[a-z0-9.]+) )?)?(?:closed|terminated|stopped|not responding)|exited|no more [A-Za-z] available|unexpected|(?:command |binary |file )?not found|ooo?o?o?ps|out of (?:space|memory)|low (?:memory|disk)|unknown|disabled|disconnected|deprecated|refused|disconnect(?:ion)?|advertencia|avvertimento|attention|warnings?|achtung|exclamation|alerts?|warnungs?|advarsel|pedwarn|aviso|varoitus|upozorenje|peringatan|uyari|varning|avertissement|\(ww\)|\(\?\?\)|could not|unable to)",
+            ),
             color: Color::BrightYellow,
             group: 0,
             boundary: Some(Boundary {
@@ -84,7 +95,9 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             boolean: false,
         },
         Rule {
-            re: rx(r"(?:localhost|(?:[1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-4])\.[0-9]+\.[0-9]+\.[0-9]+|null|none)"),
+            re: rx(
+                r"(?:localhost|(?:[1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-4])\.[0-9]+\.[0-9]+\.[0-9]+|null|none)",
+            ),
             color: Color::BrightMagenta,
             group: 0,
             boundary: Some(Boundary {
@@ -94,7 +107,9 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             boolean: false,
         },
         Rule {
-            re: rx(r"(?:last (?:failed )?login:|launching|checking|loading|creating|building|important|booting|starting|notice|informational|informationen|informazioni|informação|oplysninger|informations?|info|información|informasi|note|\(ii\)|\(!!\))"),
+            re: rx(
+                r"(?:last (?:failed )?login:|launching|checking|loading|creating|building|important|booting|starting|notice|informational|informationen|informazioni|informação|oplysninger|informations?|info|información|informasi|note|\(ii\)|\(!!\))",
+            ),
             color: Color::BrightCyan,
             group: 0,
             boundary: Some(Boundary {
@@ -339,9 +354,19 @@ impl KeywordHighlighter {
 
         let mut text = std::mem::take(&mut self.text_carry);
         text.push_str(&decoded);
-        let hold = if allow_hold { find_hold_length(&text) } else { 0 };
+        let hold = if allow_hold {
+            find_hold_length(&text)
+        } else {
+            0
+        };
         if hold > 0 {
-            let cut = text.len() - text.chars().rev().take(hold).map(char::len_utf8).sum::<usize>();
+            let cut = text.len()
+                - text
+                    .chars()
+                    .rev()
+                    .take(hold)
+                    .map(char::len_utf8)
+                    .sum::<usize>();
             self.text_carry = text[cut..].to_string();
             text.truncate(cut);
         }
@@ -466,10 +491,7 @@ fn boundary_ok(text: &str, start: usize, end: usize, b: Boundary) -> bool {
             || (b.left_digits && c.is_ascii_digit())
     };
     let right_bad = |c: char| {
-        c.is_ascii_alphabetic()
-            || c == '_'
-            || c == '-'
-            || (b.right_digits && c.is_ascii_digit())
+        c.is_ascii_alphabetic() || c == '_' || c == '-' || (b.right_digits && c.is_ascii_digit())
     };
     !prev.is_some_and(left_bad) && !next.is_some_and(right_bad)
 }

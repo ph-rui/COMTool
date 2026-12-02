@@ -13,11 +13,11 @@ use comtool_conn::{
     Conn, ConnStatus, TcpClientOptions, TelnetOpenOptions, list_serial_ports, open_local,
     open_serial, open_ssh, open_tcp_client, open_tcp_server, open_telnet,
 };
+use comtool_core::macros::{MacroRecorder, MacroRun, MacroRunState, MacroSink, MacroStep};
 use comtool_core::{
     AppConfig, Macro, SerialSession, SshSession, TcpSession, TcpTarget, TelnetSession,
     resolve_passwd_enc, resolve_session_password, store_passwd_enc, store_session_password,
 };
-use comtool_core::macros::{MacroRecorder, MacroRun, MacroRunState, MacroSink, MacroStep};
 use comtool_sftp::cache::cache_path;
 use comtool_sftp::classifier::{FileKind, classify};
 use comtool_sftp::conflict::ConflictAction;
@@ -452,8 +452,14 @@ impl ComtoolApp {
         let id = self.next_id;
         self.next_id += 1;
         let idx = self.tabs.len();
-        self.tabs
-            .push(Tab::new(id, title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK, self.highlight_scheme));
+        self.tabs.push(Tab::new(
+            id,
+            title,
+            DEFAULT_COLS,
+            DEFAULT_ROWS,
+            SCROLLBACK,
+            self.highlight_scheme,
+        ));
         self.active = idx;
         idx
     }
@@ -535,7 +541,12 @@ impl ComtoolApp {
     }
 
     /// 新增宏：名称 trim 后为空或步骤为空返回 `None`；热键仅在合法且不冲突时写入。
-    pub fn add_macro(&mut self, name: &str, steps: Vec<MacroStep>, hotkey: Option<&str>) -> Option<usize> {
+    pub fn add_macro(
+        &mut self,
+        name: &str,
+        steps: Vec<MacroStep>,
+        hotkey: Option<&str>,
+    ) -> Option<usize> {
         let name = name.trim();
         if name.is_empty() || steps.is_empty() {
             return None;
@@ -611,7 +622,12 @@ impl ComtoolApp {
             Some(h) => {
                 let k = crate::macro_hotkey::Hotkey::parse(h);
                 match k {
-                    Some(k) if !k.is_reserved() && !crate::macro_hotkey::is_taken(&self.macros, h, Some(index)) => Some(k.to_string()),
+                    Some(k)
+                        if !k.is_reserved()
+                            && !crate::macro_hotkey::is_taken(&self.macros, h, Some(index)) =>
+                    {
+                        Some(k.to_string())
+                    }
                     _ => return false,
                 }
             }
@@ -626,23 +642,24 @@ impl ComtoolApp {
 
     /// 打开宏编辑窗口（副本上操作，取消不改原宏）。
     pub fn request_edit(&mut self, index: usize) {
-        if index < self.macros.len() {
-            self.macro_editor = Some(crate::macro_ui::MacroEditor::open(index, &self.macros[index]));
+        if let Some(m) = self.macros.get(index) {
+            self.macro_editor = Some(crate::macro_ui::MacroEditor::open(m));
         }
     }
 
-    /// 编辑窗口「确定」：写回步骤与热键。
+    /// 编辑窗口「确定」：按稳定 id 找回目标宏，写回步骤与热键。
     /// 与 C# 的差异（report 记录）：C# 关窗后先写步骤再校验热键，冲突时改动只留内存；
     /// Rust 先校验热键，冲突时步骤与热键都不提交，保持界面与配置一致。
     pub fn apply_editor(&mut self) {
         let Some(ed) = self.macro_editor.take() else {
             return;
         };
-        let index = ed.index;
+        let Some(index) = self.macros.iter().position(|m| m.id == ed.macro_id) else {
+            // 目标宏在对话框打开期间被删除：丢弃编辑副本，不写到别的宏上。
+            return;
+        };
         let current = self.macros.get(index).and_then(|m| m.hotkey.clone());
-        if ed.hotkey != current
-            && !self.assign_hotkey(index, ed.hotkey.as_deref())
-        {
+        if ed.hotkey != current && !self.assign_hotkey(index, ed.hotkey.as_deref()) {
             self.macro_editor = Some(ed);
             self.macro_info = Some(crate::macro_ui::MacroInfoDialog {
                 title: "宏".into(),
@@ -658,21 +675,21 @@ impl ComtoolApp {
         self.save_macros();
     }
 
-    /// 请求重命名（命名对话框）。
+    /// 请求重命名（命名对话框），记录宏 id。
     pub fn request_rename(&mut self, index: usize) {
         if let Some(m) = self.macros.get(index) {
             self.macro_name_dialog = Some(crate::macro_ui::MacroNameDialog {
                 value: m.name.clone(),
-                purpose: crate::macro_ui::NamePurpose::Rename(index),
+                purpose: crate::macro_ui::NamePurpose::Rename(m.id.clone()),
             });
         }
     }
 
-    /// 请求删除（确认对话框）。
+    /// 请求删除（确认对话框），记录宏 id。
     pub fn request_delete(&mut self, index: usize) {
-        if index < self.macros.len() {
+        if let Some(m) = self.macros.get(index) {
             self.macro_confirm = Some(crate::macro_ui::MacroConfirm {
-                kind: crate::macro_ui::MacroConfirmKind::Delete(index),
+                kind: crate::macro_ui::MacroConfirmKind::Delete(m.id.clone()),
             });
         }
     }
@@ -680,7 +697,8 @@ impl ComtoolApp {
     /// 确认删除。
     pub fn confirm_delete(&mut self) {
         if let Some(c) = self.macro_confirm.take()
-            && let crate::macro_ui::MacroConfirmKind::Delete(index) = c.kind
+            && let crate::macro_ui::MacroConfirmKind::Delete(macro_id) = c.kind
+            && let Some(index) = self.macros.iter().position(|m| m.id == macro_id)
         {
             self.delete_macro(index);
         }
@@ -696,8 +714,10 @@ impl ComtoolApp {
             return;
         };
         match dialog.purpose {
-            crate::macro_ui::NamePurpose::Rename(index) => {
-                self.rename_macro(index, &name);
+            crate::macro_ui::NamePurpose::Rename(macro_id) => {
+                if let Some(index) = self.macros.iter().position(|m| m.id == macro_id) {
+                    self.rename_macro(index, &name);
+                }
             }
             crate::macro_ui::NamePurpose::SaveRecording(steps) => {
                 self.add_macro(&name, steps, None);
@@ -762,7 +782,10 @@ impl ComtoolApp {
     pub fn export_macros_file(&mut self, path: &std::path::Path) {
         self.macro_path_dialog = None;
         let (title, message) = match std::fs::write(path, self.export_macros_text()) {
-            Ok(()) => ("导出宏".to_string(), format!("宏已导出到 \"{}\"", path.display())),
+            Ok(()) => (
+                "导出宏".to_string(),
+                format!("宏已导出到 \"{}\"", path.display()),
+            ),
             Err(e) => ("导出宏".to_string(), format!("导出宏失败：{e}")),
         };
         self.macro_info = Some(crate::macro_ui::MacroInfoDialog {
@@ -875,6 +898,10 @@ impl ComtoolApp {
 
     /// 开始回放（指定逻辑时钟）：目标 tab 固定为开始时的活动 tab（Review Focus 1/6）。
     pub fn start_macro_at(&mut self, index: usize, now_ms: i64) -> bool {
+        // 宏对话框是模态的（C# `ShowDialog`），期间不响应背景侧栏/菜单的执行请求。
+        if self.macro_modal_open() {
+            return false;
+        }
         if self.macro_recording.is_some() || self.macro_execution.is_some() {
             return false;
         }
@@ -928,22 +955,31 @@ impl ComtoolApp {
             || self.macro_path_dialog.is_some()
     }
 
-    /// 任一对话框/浮层占用键盘时，宏热键与 `Ctrl+Space` 不生效。
-    fn macro_keys_blocked(&self) -> bool {
+    /// 是否有 UI 占用键盘。终端输入与宏热键都以此为准：C# 的对话框是独立
+    /// 窗口，键盘事件不会落到终端；egui 同属一个 OS 窗口，必须显式判断。
+    /// 新增对话框时只改这一处，避免各调用点遗漏。
+    pub fn keyboard_captured(&self) -> bool {
         self.dialog_open
+            || self.find.open
+            || self.about_open
             || self.ssh_prompt.is_some()
             || self.remove_confirm.is_some()
-            || self.find.open
+            || self.monitor.save_prompt.is_some()
+            || self.zmodem_dialog.open
             || self.macro_modal_open()
+    }
+
+    /// 任一对话框/浮层占用键盘时，宏热键与 `Ctrl+Space` 不生效。
+    fn macro_keys_blocked(&self) -> bool {
+        self.keyboard_captured()
     }
 
     /// 每帧宏键盘处理：`Ctrl+Space` 弹层 → 弹层导航 → 热键触发 → 推进回放。
     fn handle_macro_keys(&mut self, ctx: &egui::Context) {
         if !self.macro_keys_blocked() {
             // Ctrl+Space：无输入焦点时切换弹层。
-            let ctrl_space = ctx.input_mut(|i| {
-                i.consume_key(egui::Modifiers::CTRL, egui::Key::Space)
-            });
+            let ctrl_space =
+                ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Space));
             if ctrl_space && ctx.memory(|m| m.focused().is_none()) {
                 self.macro_popup_toggle();
             }
@@ -1233,7 +1269,14 @@ impl ComtoolApp {
         let id = self.next_id;
         self.next_id += 1;
         let idx = self.tabs.len();
-        let mut tab = Tab::new(id, &title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK, self.highlight_scheme);
+        let mut tab = Tab::new(
+            id,
+            &title,
+            DEFAULT_COLS,
+            DEFAULT_ROWS,
+            SCROLLBACK,
+            self.highlight_scheme,
+        );
         tab.session_id = Some(comtool_core::normalize_port_name(&port));
         self.tabs.push(tab);
         match open_serial(&s.serial) {
@@ -1273,7 +1316,14 @@ impl ComtoolApp {
         let id = self.next_id;
         self.next_id += 1;
         let idx = self.tabs.len();
-        let mut tab = Tab::new(id, &title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK, self.highlight_scheme);
+        let mut tab = Tab::new(
+            id,
+            &title,
+            DEFAULT_COLS,
+            DEFAULT_ROWS,
+            SCROLLBACK,
+            self.highlight_scheme,
+        );
         tab.session_id = Some(s.key.clone());
         // 远程监控开关随会话配置恢复（M4-WP1）。
         tab.monitor_enabled = s.monitor;
@@ -1302,7 +1352,14 @@ impl ComtoolApp {
         let id = self.next_id;
         self.next_id += 1;
         let idx = self.tabs.len();
-        let mut tab = Tab::new(id, &title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK, self.highlight_scheme);
+        let mut tab = Tab::new(
+            id,
+            &title,
+            DEFAULT_COLS,
+            DEFAULT_ROWS,
+            SCROLLBACK,
+            self.highlight_scheme,
+        );
         tab.session_id = Some(s.key.clone());
         self.tabs.push(tab);
         match open_telnet(&TelnetOpenOptions {
@@ -1348,7 +1405,14 @@ impl ComtoolApp {
         let id = self.next_id;
         self.next_id += 1;
         let idx = self.tabs.len();
-        let mut tab = Tab::new(id, &title, DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK, self.highlight_scheme);
+        let mut tab = Tab::new(
+            id,
+            &title,
+            DEFAULT_COLS,
+            DEFAULT_ROWS,
+            SCROLLBACK,
+            self.highlight_scheme,
+        );
         tab.session_id = Some(s.key.clone());
         self.tabs.push(tab);
 
@@ -1395,7 +1459,14 @@ impl ComtoolApp {
         let id = self.next_id;
         self.next_id += 1;
         let idx = self.tabs.len();
-        let tab = Tab::new(id, "terminal", DEFAULT_COLS, DEFAULT_ROWS, SCROLLBACK, self.highlight_scheme);
+        let tab = Tab::new(
+            id,
+            "terminal",
+            DEFAULT_COLS,
+            DEFAULT_ROWS,
+            SCROLLBACK,
+            self.highlight_scheme,
+        );
         self.tabs.push(tab);
         match open_local(DEFAULT_COLS, DEFAULT_ROWS) {
             Ok(conn) => {
@@ -1415,6 +1486,18 @@ impl ComtoolApp {
             return;
         }
         let tab_id = self.tabs[idx].id;
+        // 录制目标 tab 关闭：与 C# 一致，停止录制并进入命名保存流程。
+        if self
+            .macro_recording
+            .as_ref()
+            .is_some_and(|r| r.target_tab_id == tab_id)
+            && let Some(steps) = self.stop_recording()
+        {
+            self.macro_name_dialog = Some(crate::macro_ui::MacroNameDialog {
+                value: crate::macro_ui::default_recorded_name(&steps),
+                purpose: crate::macro_ui::NamePurpose::SaveRecording(steps),
+            });
+        }
         // 回放目标 tab 关闭即取消（Review Focus 6）。
         if self
             .macro_execution
@@ -2411,9 +2494,7 @@ impl ComtoolApp {
         }
         // 查找：Ctrl+Shift+F 打开（有标签时）。
         if !self.tabs.is_empty()
-            && ui.input(|i| {
-                i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::F)
-            })
+            && ui.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::F))
         {
             self.find.open();
         }
@@ -2427,9 +2508,7 @@ impl ComtoolApp {
         }
         // 关键字前缀暂存：15 ms 后补发，避免等下一次输入或低频重绘。
         if self.tabs.iter().any(|tab| tab.zmodem.has_pending_keyword()) {
-            ctx.request_repaint_after(std::time::Duration::from_millis(
-                comtool_zmodem::FLUSH_MS,
-            ));
+            ctx.request_repaint_after(std::time::Duration::from_millis(comtool_zmodem::FLUSH_MS));
         }
         // 远程监控：消费事件、按活动标签启停轮询、同步 SFTP 开关。
         crate::monitor_ui::reconcile(self);
@@ -2563,76 +2642,77 @@ impl ComtoolApp {
         // ── 顶部 tab 条 ──
         let mut close_idx: Option<usize> = None;
         let mut zmodem_cancel = false;
-        egui::Panel::top("comtool_tabs").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                crate::app_menu::menu_button(self, ui);
-                for (i, tab) in self.tabs.iter().enumerate() {
-                    let selected = i == self.active;
-                    let label = egui::RichText::new(&tab.title).small().color(if selected {
-                        self.theme.tab_sel_fg
-                    } else {
-                        self.theme.window_text
-                    });
-                    if ui
-                        .add(
-                            egui::Button::new(label)
-                                .fill(if selected {
-                                    self.theme.tab_sel_bg
-                                } else {
-                                    self.theme.tab_unsel_bg
-                                })
-                                .stroke(egui::Stroke::new(1.0, self.theme.border)),
-                        )
-                        .on_hover_text(format!("{} ({:?})", tab.title, tab.status))
-                        .clicked()
-                    {
-                        self.active = i;
-                    }
-                    let close_id = format!("close_{}", tab.id);
-                    ui.push_id(close_id, |ui| {
-                        if ui
-                            .add_sized(
-                                [16.0, 16.0],
-                                egui::Button::new(egui::RichText::new("×").size(11.0)),
-                            )
-                            .clicked()
-                        {
-                            close_idx = Some(i);
-                        }
-                    });
-                }
-                // M2-WP1：新建入口移至侧栏头部「＋」（C# 对齐），tab 条只留 tab + Zmodem 进度。
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(tab) = self.tabs.get(self.active)
-                        && let Some(progress) = tab.zmodem.progress()
-                    {
-                        let cancelling = tab.zmodem.is_cancelling();
-                        let label = if cancelling {
-                            "Cancelling..."
+        egui::Panel::top("comtool_tabs")
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    crate::app_menu::menu_button(self, ui);
+                    for (i, tab) in self.tabs.iter().enumerate() {
+                        let selected = i == self.active;
+                        let label = egui::RichText::new(&tab.title).small().color(if selected {
+                            self.theme.tab_sel_fg
                         } else {
-                            "Cancel"
-                        };
+                            self.theme.window_text
+                        });
                         if ui
-                            .add_enabled(!cancelling, egui::Button::new(label))
+                            .add(
+                                egui::Button::new(label)
+                                    .fill(if selected {
+                                        self.theme.tab_sel_bg
+                                    } else {
+                                        self.theme.tab_unsel_bg
+                                    })
+                                    .stroke(egui::Stroke::new(1.0, self.theme.border)),
+                            )
+                            .on_hover_text(format!("{} ({:?})", tab.title, tab.status))
                             .clicked()
                         {
-                            zmodem_cancel = true;
+                            self.active = i;
                         }
-                        ui.add(
-                            egui::ProgressBar::new(progress.fraction.unwrap_or(0.0))
-                                .desired_width(150.0)
-                                .animate(progress.fraction.is_none())
-                                .text(progress.label.clone()),
-                        );
-                        if !progress.detail.is_empty() {
-                            ui.label(egui::RichText::new(&progress.detail).small());
-                        }
+                        let close_id = format!("close_{}", tab.id);
+                        ui.push_id(close_id, |ui| {
+                            if ui
+                                .add_sized(
+                                    [16.0, 16.0],
+                                    egui::Button::new(egui::RichText::new("×").size(11.0)),
+                                )
+                                .clicked()
+                            {
+                                close_idx = Some(i);
+                            }
+                        });
                     }
+                    // M2-WP1：新建入口移至侧栏头部「＋」（C# 对齐），tab 条只留 tab + Zmodem 进度。
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let Some(tab) = self.tabs.get(self.active)
+                            && let Some(progress) = tab.zmodem.progress()
+                        {
+                            let cancelling = tab.zmodem.is_cancelling();
+                            let label = if cancelling {
+                                "Cancelling..."
+                            } else {
+                                "Cancel"
+                            };
+                            if ui
+                                .add_enabled(!cancelling, egui::Button::new(label))
+                                .clicked()
+                            {
+                                zmodem_cancel = true;
+                            }
+                            ui.add(
+                                egui::ProgressBar::new(progress.fraction.unwrap_or(0.0))
+                                    .desired_width(150.0)
+                                    .animate(progress.fraction.is_none())
+                                    .text(progress.label.clone()),
+                            );
+                            if !progress.detail.is_empty() {
+                                ui.label(egui::RichText::new(&progress.detail).small());
+                            }
+                        }
+                    });
                 });
-            });
-        })
-        .response
-        .context_menu(|ui| crate::app_menu::menu_body(self, ui));
+            })
+            .response
+            .context_menu(|ui| crate::app_menu::menu_body(self, ui));
         if let Some(i) = close_idx {
             self.close_tab(i);
         }
@@ -2644,7 +2724,6 @@ impl ComtoolApp {
         egui::Panel::bottom("comtool_status_bar").show(ui, |ui| {
             crate::monitor_ui::draw_status_bar(self, ui);
         });
-        crate::monitor_ui::draw_save_prompt(self, &ctx);
 
         // ── 左侧会话栏 ──
         crate::sidebar::draw_sidebar(self, ui);
@@ -2655,9 +2734,14 @@ impl ComtoolApp {
             egui::CentralPanel::default().show(ui, |ui| {
                 draw_tcp_client_bar(self, ui);
                 crate::macro_ui::draw_recording_banner(self, ui);
-                let input_enabled =
-                    !self.dialog_open && !self.find.open && !self.macro_modal_open();
+                let input_enabled = !self.keyboard_captured();
                 if let Some(tab) = self.tabs.get_mut(self.active) {
+                    if self.find.tab_id != Some(tab.id) {
+                        self.find.tab_id = Some(tab.id);
+                        if self.find.open {
+                            self.find.refresh(&mut tab.term);
+                        }
+                    }
                     let highlights = self.find.highlight_rows(&tab.term);
                     let hl = crate::term_view::Highlights {
                         rows: &highlights,
@@ -2665,10 +2749,10 @@ impl ComtoolApp {
                         current: self.theme.search_current,
                     };
                     // 录制旁路：只有目标 tab 仍是活动 tab 时才采集输入。
-                    let recording =
-                        self.macro_recording
-                            .as_ref()
-                            .is_some_and(|r| r.target_tab_id == tab.id);
+                    let recording = self
+                        .macro_recording
+                        .as_ref()
+                        .is_some_and(|r| r.target_tab_id == tab.id);
                     let record = if recording {
                         self.macro_recording.as_mut().map(|r| &mut r.recorder)
                     } else {
@@ -2708,6 +2792,11 @@ impl ComtoolApp {
         crate::sftp_windows::draw_sftp_windows(self, &ctx);
 
         // ── 关于对话框 ──
+        // 关于、宏对话框与非 Windows 保存路径框都按模态处理：先铺一层透明
+        // 输入屏蔽，再画提升到 Foreground 的窗口（保持原外观）。
+        if self.about_open || self.macro_modal_open() || self.monitor.save_prompt.is_some() {
+            crate::macro_ui::block_background(&ctx, "comtool_modal_backdrop");
+        }
         crate::about::draw_about(self, &ctx);
 
         // ── 宏：编辑窗口、步骤对话框、Ctrl+Space 弹层、命名/删除/提示、路径输入 ──
@@ -2716,6 +2805,9 @@ impl ComtoolApp {
         crate::macro_ui::draw_macro_popup(self, &ctx);
         crate::macro_ui::draw_macro_dialogs(self, &ctx);
         crate::macro_ui::draw_macro_path_dialog(self, &ctx);
+
+        // ── 非 Windows 的远程监控保存路径框 ──
+        crate::monitor_ui::draw_save_prompt(self, &ctx);
 
         // ── 非 Windows 的 Zmodem 发送文件选择窗 ──
         #[cfg(not(windows))]

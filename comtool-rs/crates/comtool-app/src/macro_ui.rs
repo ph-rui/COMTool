@@ -8,13 +8,25 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use comtool_core::macros::{MacroRecorder, MacroRun, MacroStep};
 
 /// 录制横幅固定文案（照 C#）。
-pub const RECORDING_BANNER_TEXT: &str =
-    "● 正在录制新宏: 您在当前终端中键入的所有内容都将被保存。";
+pub const RECORDING_BANNER_TEXT: &str = "● 正在录制新宏: 您在当前终端中键入的所有内容都将被保存。";
 /// 横幅右侧停止按钮。
 pub const RECORDING_STOP_LABEL: &str = "停止";
 
 /// 导出前的明文警告（照 C#）。
-pub const EXPORT_WARNING: &str = "警告：宏将在不加密的情况下导出。如果宏包含机密信息，这可能是危险的。您确定要继续吗？";
+pub const EXPORT_WARNING: &str =
+    "警告：宏将在不加密的情况下导出。如果宏包含机密信息，这可能是危险的。您确定要继续吗？";
+
+/// 透明输入屏蔽层：让普通 `egui::Window` 具备 C# `ShowDialog` 的模态性。
+///
+/// `egui::Window` 不阻止背景控件接收点击；`Modal` 会把全屏背景层设为模态层，
+/// 下层的侧栏、菜单与终端都不再响应指针。背景色设为透明，窗口本身提升到
+/// `Order::Foreground` 后保持原有外观。同一时刻只需调用一次。
+pub fn block_background(ctx: &egui::Context, id: &str) {
+    egui::Modal::new(egui::Id::unique(id))
+        .backdrop_color(egui::Color32::TRANSPARENT)
+        .frame(egui::Frame::NONE)
+        .show(ctx, |_| {});
+}
 
 /// Unix 纪元毫秒；宏回放/录制的逻辑时钟。
 pub fn now_ms() -> i64 {
@@ -77,8 +89,7 @@ pub fn record_key_name(key: egui::Key) -> Option<&'static str> {
 /// 过滤一致（保留可打印字符与 `\t`、`\r`，丢弃其余控制字符如 `\n`）。
 /// 粘贴多行文本时 `\r` 保留、`\n` 丢弃，与 C# `FeedText` 相同。
 pub fn text_is_recordable(s: &str) -> bool {
-    s.chars()
-        .any(|c| !c.is_control() || c == '\t' || c == '\r')
+    s.chars().any(|c| !c.is_control() || c == '\t' || c == '\r')
 }
 
 /// 一次录制：目标是开始时的活动 tab，中途切 tab 不改变目标（Review Focus 1）。
@@ -147,10 +158,7 @@ impl StepEditor {
         if let Some(s) = step {
             e.editing = Some(at);
             match s {
-                MacroStep::Text {
-                    text,
-                    key_delay_ms,
-                } => {
+                MacroStep::Text { text, key_delay_ms } => {
                     e.kind = StepKind::Text;
                     e.text = text.clone();
                     e.key_delay_ms = *key_delay_ms;
@@ -196,7 +204,9 @@ impl StepEditor {
 
 /// 宏编辑窗口（在副本上操作，取消不改原宏；Review Focus 4）。
 pub struct MacroEditor {
-    pub index: usize,
+    /// 目标宏的稳定 id。用 id 而非列表下标，避免对话框打开期间列表
+    /// 增删（复制/删除/导入）后写回错误的宏。
+    pub macro_id: String,
     pub name: String,
     pub steps: Vec<MacroStep>,
     pub hotkey: Option<String>,
@@ -206,9 +216,9 @@ pub struct MacroEditor {
 
 impl MacroEditor {
     /// 打开编辑副本（C# `LoadFrom`）：有步骤时选中第 0 行。
-    pub fn open(index: usize, m: &comtool_core::macros::Macro) -> Self {
+    pub fn open(m: &comtool_core::macros::Macro) -> Self {
         MacroEditor {
-            index,
+            macro_id: m.id.clone(),
             name: m.name.clone(),
             steps: m.steps.clone(),
             hotkey: m.hotkey.clone(),
@@ -239,6 +249,15 @@ impl MacroEditor {
         }
     }
 
+    /// 步骤对话框「确定」：按对话框记录的 `editing` 行写回，行号越界时按插入处理。
+    pub fn apply_step_editor(&mut self, se: StepEditor) {
+        let step = se.to_step();
+        match se.editing {
+            Some(i) if i < self.steps.len() => self.steps[i] = step,
+            Some(_) | None => self.insert_step(se.insert_at, step),
+        }
+    }
+
     /// 在 `at` 处插入（上方/下方插入按钮），选中新行（C# `OnInsertAbove/Below`）。
     pub fn insert_step(&mut self, at: usize, step: MacroStep) {
         let at = at.min(self.steps.len());
@@ -250,7 +269,8 @@ impl MacroEditor {
 /// 命名对话框的两种用途。
 #[derive(Debug, Clone)]
 pub enum NamePurpose {
-    Rename(usize),
+    /// 重命名，按宏的稳定 id 定位。
+    Rename(String),
     SaveRecording(Vec<MacroStep>),
 }
 
@@ -269,7 +289,8 @@ impl MacroNameDialog {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MacroConfirmKind {
-    Delete(usize),
+    /// 删除，按宏的稳定 id 定位。
+    Delete(String),
     Export,
 }
 
@@ -432,6 +453,7 @@ pub fn draw_macro_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) 
     let mut discard = false;
     let mut apply = false;
     egui::Window::new(title)
+        .order(egui::Order::Foreground)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .open(&mut open)
         .resizable(false)
@@ -467,14 +489,12 @@ pub fn draw_macro_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) 
                         if ui
                             .add_enabled(
                                 has_sel,
-                                egui::Button::new("编辑选定的行")
-                                    .min_size(egui::vec2(132.0, 26.0)),
+                                egui::Button::new("编辑选定的行").min_size(egui::vec2(132.0, 26.0)),
                             )
                             .clicked()
                             && let Some(i) = ed.selected
                         {
-                            ed.step_editor =
-                                Some(StepEditor::new(ed.steps.get(i), i));
+                            ed.step_editor = Some(StepEditor::new(ed.steps.get(i), i));
                         }
                         if ui
                             .add(
@@ -569,6 +589,7 @@ pub fn draw_step_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
     let mut confirm = false;
     let mut cancel = false;
     egui::Window::new("宏编辑")
+        .order(egui::Order::Foreground)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .open(&mut open)
         .resizable(false)
@@ -591,9 +612,7 @@ pub fn draw_step_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
                         );
                         ui.horizontal(|ui| {
                             ui.label("按键之间的延迟:");
-                            ui.add(
-                                egui::DragValue::new(&mut se.key_delay_ms).range(0..=5000),
-                            );
+                            ui.add(egui::DragValue::new(&mut se.key_delay_ms).range(0..=5000));
                             ui.label("ms");
                         });
                     });
@@ -615,9 +634,7 @@ pub fn draw_step_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
                 if se.kind == StepKind::Sleep {
                     ui.indent("macro_step_sleep", |ui| {
                         ui.horizontal(|ui| {
-                            ui.add(
-                                egui::DragValue::new(&mut se.sleep_ms).range(0..=600_000),
-                            );
+                            ui.add(egui::DragValue::new(&mut se.sleep_ms).range(0..=600_000));
                             ui.label("ms");
                         });
                     });
@@ -652,11 +669,7 @@ pub fn draw_step_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
         if let Some(ed) = app.macro_editor.as_mut()
             && let Some(se) = ed.step_editor.take()
         {
-            let step = se.to_step();
-            match se.editing {
-                Some(_) => ed.replace_selected(step),
-                None => ed.insert_step(se.insert_at, step),
-            }
+            ed.apply_step_editor(se);
         }
     } else if (cancel || !open)
         && let Some(ed) = app.macro_editor.as_mut()
@@ -681,6 +694,7 @@ fn draw_name_dialog(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
     let mut apply = false;
     egui::Window::new("COMTool")
         .id(egui::Id::unique("macro_name_dialog"))
+        .order(egui::Order::Foreground)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .open(&mut open)
         .resizable(false)
@@ -691,13 +705,21 @@ fn draw_name_dialog(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
             if let Some(d) = app.macro_name_dialog.as_mut() {
                 ui.label("请为此宏输入一个名称");
                 ui.add_space(4.0);
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut d.value)
-                        .desired_width(f32::INFINITY),
-                );
+                let resp =
+                    ui.add(egui::TextEdit::singleline(&mut d.value).desired_width(f32::INFINITY));
                 let no_focus = ctx.memory(|m| m.focused().is_none());
                 if no_focus {
                     resp.request_focus();
+                    // C# 命名框默认全选（`box.SelectAll()`），输入即替换默认名。
+                    if let Some(mut state) = egui::TextEdit::load_state(ctx, resp.id) {
+                        state
+                            .cursor
+                            .set_char_range(Some(egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(0),
+                                egui::text::CCursor::new(d.value.chars().count()),
+                            )));
+                        state.store(ctx, resp.id);
+                    }
                 }
                 ui.add_space(8.0);
                 let valid = d.take_trimmed().is_some();
@@ -709,7 +731,10 @@ fn draw_name_dialog(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
                         cancel = true;
                     }
                     if ui
-                        .add_enabled(valid, egui::Button::new("确定").min_size(egui::vec2(80.0, 26.0)))
+                        .add_enabled(
+                            valid,
+                            egui::Button::new("确定").min_size(egui::vec2(80.0, 26.0)),
+                        )
                         .clicked()
                     {
                         apply = true;
@@ -728,13 +753,14 @@ fn draw_delete_dialog(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
     let Some(confirm) = app.macro_confirm.as_ref() else {
         return;
     };
-    let crate::macro_ui::MacroConfirmKind::Delete(index) = confirm.kind else {
+    let crate::macro_ui::MacroConfirmKind::Delete(macro_id) = &confirm.kind else {
         app.macro_confirm = None;
         return;
     };
     let name = app
         .macros
-        .get(index)
+        .iter()
+        .find(|m| &m.id == macro_id)
         .map(|m| m.name.clone())
         .unwrap_or_default();
     let mut open = true;
@@ -742,6 +768,7 @@ fn draw_delete_dialog(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
     let mut yes = false;
     egui::Window::new("COMTool")
         .id(egui::Id::unique("macro_delete_dialog"))
+        .order(egui::Order::Foreground)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .open(&mut open)
         .resizable(false)
@@ -785,6 +812,7 @@ fn draw_info_dialog(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
     let mut no = false;
     egui::Window::new(title)
         .id(egui::Id::unique("macro_info_dialog"))
+        .order(egui::Order::Foreground)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .open(&mut open)
         .resizable(false)
@@ -837,6 +865,7 @@ pub fn draw_macro_path_dialog(app: &mut crate::app::ComtoolApp, ctx: &egui::Cont
     let mut action: Option<(PathPurpose, String)> = None;
     egui::Window::new(title)
         .id(egui::Id::unique("macro_path_dialog"))
+        .order(egui::Order::Foreground)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .open(&mut open)
         .resizable(false)

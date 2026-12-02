@@ -74,3 +74,20 @@ fn long_plain_text_is_not_held() {
     let out = h.transform(text);
     assert_eq!(out, text);
 }
+
+#[test]
+fn keywords_match_mixed_case_like_csharp_ignore_case() {
+    let mut h = KeywordHighlighter::new();
+    let out = s(&h.transform(b"ERROR: Failed\nPermission denied\nConnected\n"));
+    assert!(out.contains("\x1b[38;2;255;107;107mERROR"));
+    assert!(out.contains("\x1b[38;2;255;107;107mFailed"));
+    assert!(out.contains("\x1b[38;2;255;107;107mPermission denied"));
+    assert!(out.contains("\x1b[38;2;126;231;135mConnected"));
+}
+
+#[test]
+fn url_prefix_is_case_insensitive() {
+    let mut h = KeywordHighlighter::new();
+    let out = s(&h.transform(b"HTTPS://example.com/x\n"));
+    assert!(out.contains("\x1b[4mHTTPS://example.com/x\x1b[24m"));
+}

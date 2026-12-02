@@ -14,7 +14,10 @@ fn app(tag: &str, body: &str) -> (comtool_app::app::ComtoolApp, std::path::PathB
     std::fs::write(&path, body).unwrap();
     let cfg = AppConfig::load(&path).unwrap();
     let fonts = comtool_term::FontSet::load_system().unwrap();
-    (comtool_app::app::ComtoolApp::new(cfg, fonts, path.clone()), path)
+    (
+        comtool_app::app::ComtoolApp::new(cfg, fonts, path.clone()),
+        path,
+    )
 }
 
 #[test]
@@ -133,7 +136,10 @@ fn only_printable_text_is_recorded() {
     assert!(text_is_recordable("a\tb"), "含可打印字符即记录");
     assert!(text_is_recordable("\r"), "C# FeedText 保留 \\r");
     assert!(text_is_recordable("\t"), "C# FeedText 保留 \\t");
-    assert!(text_is_recordable("\r\n"), "粘贴换行：\\r 保留、\\n 丢弃，整体仍记录");
+    assert!(
+        text_is_recordable("\r\n"),
+        "粘贴换行：\\r 保留、\\n 丢弃，整体仍记录"
+    );
     assert!(!text_is_recordable("\n"), "仅 \\n 会被 recorder 丢弃");
     assert!(!text_is_recordable(""));
 }
@@ -168,8 +174,13 @@ fn start_stop_recording_returns_steps_and_clears() {
     assert_eq!(
         steps,
         vec![
-            MacroStep::Text { text: "ls".into(), key_delay_ms: 0 },
-            MacroStep::Key { key: "RETURN".into() },
+            MacroStep::Text {
+                text: "ls".into(),
+                key_delay_ms: 0
+            },
+            MacroStep::Key {
+                key: "RETURN".into()
+            },
         ]
     );
     assert!(!app.is_recording());
@@ -185,8 +196,7 @@ fn empty_recording_is_discarded() {
 }
 
 use comtool_app::macro_ui::{
-    MacroEditor, StepEditor, StepKind, RECORDING_BANNER_TEXT, record_key_name,
-    text_is_recordable,
+    MacroEditor, RECORDING_BANNER_TEXT, StepEditor, StepKind, record_key_name, text_is_recordable,
 };
 
 use comtool_app::macro_ui::MacroPopup;
@@ -198,7 +208,10 @@ fn macro_execution_sends_to_captured_tab() {
     let idx = app
         .add_macro(
             "m",
-            vec![MacroStep::Text { text: "hello".into(), key_delay_ms: 0 }],
+            vec![MacroStep::Text {
+                text: "hello".into(),
+                key_delay_ms: 0,
+            }],
             None,
         )
         .unwrap();
@@ -208,8 +221,20 @@ fn macro_execution_sends_to_captured_tab() {
 
     let second = app.new_tab_plain("b");
     app.tick_macro_at(0);
-    assert!(app.tabs[first].term.visible_text().join("").contains("hello"));
-    assert!(!app.tabs[second].term.visible_text().join("").contains("hello"));
+    assert!(
+        app.tabs[first]
+            .term
+            .visible_text()
+            .join("")
+            .contains("hello")
+    );
+    assert!(
+        !app.tabs[second]
+            .term
+            .visible_text()
+            .join("")
+            .contains("hello")
+    );
     assert!(app.macro_execution.is_none());
 }
 
@@ -257,8 +282,13 @@ fn export_roundtrips_through_import() {
     app.add_macro(
         "deploy",
         vec![
-            MacroStep::Text { text: "make: all".into(), key_delay_ms: 12 },
-            MacroStep::Key { key: "RETURN".into() },
+            MacroStep::Text {
+                text: "make: all".into(),
+                key_delay_ms: 12,
+            },
+            MacroStep::Key {
+                key: "RETURN".into(),
+            },
             MacroStep::Sleep { ms: 1200 },
         ],
         Some("F5"),
@@ -275,16 +305,17 @@ fn export_roundtrips_through_import() {
 fn name_dialog_trims_and_delete_confirms() {
     let dialog = MacroNameDialog {
         value: "  new name  ".into(),
-        purpose: NamePurpose::Rename(2),
+        purpose: NamePurpose::Rename("macro-id".into()),
     };
     assert_eq!(dialog.take_trimmed().as_deref(), Some("new name"));
 
     let (mut app, _) = app("delete", "{}");
     app.add_macro("one", vec![MacroStep::Sleep { ms: 1 }], None);
+    let id = app.macros[0].id.clone();
     app.request_delete(0);
     assert!(matches!(
         app.macro_confirm.as_ref(),
-        Some(MacroConfirm { kind: MacroConfirmKind::Delete(0) })
+        Some(MacroConfirm { kind: MacroConfirmKind::Delete(got) }) if got == &id
     ));
     app.confirm_delete();
     assert!(app.macros.is_empty());
@@ -303,17 +334,27 @@ fn sample_macro(steps: Vec<MacroStep>) -> Macro {
 #[test]
 fn editor_works_on_copy_and_cancel_keeps_original() {
     let original = sample_macro(vec![
-        MacroStep::Text { text: "ls".into(), key_delay_ms: 0 },
-        MacroStep::Key { key: "RETURN".into() },
+        MacroStep::Text {
+            text: "ls".into(),
+            key_delay_ms: 0,
+        },
+        MacroStep::Key {
+            key: "RETURN".into(),
+        },
     ]);
-    let mut editor = MacroEditor::open(3, &original);
+    let mut editor = MacroEditor::open(&original);
     assert_eq!(editor.name, "m");
     assert_eq!(editor.hotkey.as_deref(), Some("F5"));
     assert_eq!(editor.selected, Some(0));
 
     editor.delete_selected();
     assert_eq!(editor.steps.len(), 1);
-    assert_eq!(editor.steps[0], MacroStep::Key { key: "RETURN".into() });
+    assert_eq!(
+        editor.steps[0],
+        MacroStep::Key {
+            key: "RETURN".into()
+        }
+    );
     assert_eq!(editor.selected, Some(0));
 
     editor.insert_step(1, MacroStep::Sleep { ms: 5 });
@@ -330,13 +371,13 @@ fn step_editor_defaults_and_maps_each_kind() {
     assert_eq!(fresh.kind, StepKind::Text);
     assert_eq!(
         fresh.to_step(),
-        MacroStep::Text { text: String::new(), key_delay_ms: 0 }
+        MacroStep::Text {
+            text: String::new(),
+            key_delay_ms: 0
+        }
     );
 
-    let key = StepEditor::new(
-        Some(&MacroStep::Key { key: "F12".into() }),
-        0,
-    );
+    let key = StepEditor::new(Some(&MacroStep::Key { key: "F12".into() }), 0);
     assert_eq!(key.kind, StepKind::Key);
     assert_eq!(key.key, "F12");
 
@@ -344,14 +385,20 @@ fn step_editor_defaults_and_maps_each_kind() {
     assert_eq!(sleep.to_step(), MacroStep::Sleep { ms: 600_000 });
 
     let wait = StepEditor::new(
-        Some(&MacroStep::Wait { pattern: "done*".into(), timeout_ms: 500 }),
+        Some(&MacroStep::Wait {
+            pattern: "done*".into(),
+            timeout_ms: 500,
+        }),
         0,
     );
     assert_eq!(wait.kind, StepKind::Wait);
     assert_eq!(wait.pattern, "done*");
     assert_eq!(
         wait.to_step(),
-        MacroStep::Wait { pattern: "done*".into(), timeout_ms: 30_000 },
+        MacroStep::Wait {
+            pattern: "done*".into(),
+            timeout_ms: 30_000
+        },
         "步骤对话框不提供超时输入，确定时回默认 30 s"
     );
 }
@@ -362,7 +409,10 @@ fn step_editor_clamps_ranges_like_cs() {
     t.key_delay_ms = 999_999;
     assert_eq!(
         t.to_step(),
-        MacroStep::Text { text: String::new(), key_delay_ms: 5000 }
+        MacroStep::Text {
+            text: String::new(),
+            key_delay_ms: 5000
+        }
     );
     let mut s = StepEditor::new(None, 0);
     s.kind = StepKind::Sleep;
@@ -409,4 +459,88 @@ fn macro_dialogs_disable_terminal_input() {
     assert!(app.macro_modal_open());
     app.macro_info = None;
     assert!(!app.macro_modal_open());
+}
+
+#[test]
+fn keyboard_captured_covers_about_save_prompt_and_find() {
+    let (mut app, _) = app("keyboard-captured", "{}");
+    assert!(!app.keyboard_captured());
+    app.about_open = true;
+    assert!(app.keyboard_captured(), "About 打开时不得把按键送进终端");
+    app.about_open = false;
+    app.monitor.save_prompt = Some("x".into());
+    assert!(
+        app.keyboard_captured(),
+        "保存路径框打开时不得把按键送进终端"
+    );
+    app.monitor.save_prompt = None;
+    app.find.open = true;
+    assert!(app.keyboard_captured());
+    app.find.open = false;
+    assert!(!app.keyboard_captured());
+}
+
+#[test]
+fn editor_writes_back_by_id_after_list_changes() {
+    let (mut app, _) = app("editor-id", "{}");
+    let idx = app
+        .add_macro("target", vec![MacroStep::Sleep { ms: 1 }], None)
+        .unwrap();
+    let target_id = app.macros[idx].id.clone();
+    app.request_edit(idx);
+    // 对话框打开期间列表插入别的宏，下标随之变化。
+    app.macros.insert(
+        0,
+        Macro {
+            id: "other".into(),
+            name: "other".into(),
+            steps: vec![MacroStep::Sleep { ms: 2 }],
+            ..Default::default()
+        },
+    );
+    app.macro_editor.as_mut().unwrap().steps = vec![MacroStep::Key {
+        key: "RETURN".into(),
+    }];
+    app.apply_editor();
+
+    let target = app.macros.iter().find(|m| m.id == target_id).unwrap();
+    assert_eq!(
+        target.steps,
+        vec![MacroStep::Key {
+            key: "RETURN".into()
+        }]
+    );
+    let other = app.macros.iter().find(|m| m.id == "other").unwrap();
+    assert_eq!(other.steps, vec![MacroStep::Sleep { ms: 2 }]);
+}
+
+#[test]
+fn step_editor_writes_to_its_own_row_not_current_selection() {
+    let original = sample_macro(vec![MacroStep::Sleep { ms: 1 }, MacroStep::Sleep { ms: 2 }]);
+    let mut editor = MacroEditor::open(&original);
+    // 列表选中第 1 行，但步骤对话框正在编辑第 0 行。
+    editor.selected = Some(1);
+    let mut se = StepEditor::new(original.steps.first(), 0);
+    se.kind = StepKind::Key;
+    se.key = "TAB".into();
+    editor.apply_step_editor(se);
+
+    assert_eq!(editor.steps[0], MacroStep::Key { key: "TAB".into() });
+    assert_eq!(editor.steps[1], MacroStep::Sleep { ms: 2 });
+}
+
+#[test]
+fn closing_recorded_tab_stops_and_offers_save() {
+    let (mut app, _) = app("close-recorded", "{}");
+    let idx = app.new_tab_plain("t");
+    app.active = idx;
+    assert!(app.start_recording());
+    app.macro_recording
+        .as_mut()
+        .unwrap()
+        .recorder
+        .feed_text("ls", 0);
+    app.close_tab(idx);
+    assert!(!app.is_recording(), "关闭录制目标 tab 必须停止录制");
+    assert!(app.macro_name_dialog.is_some(), "停止后应进入命名保存");
 }

@@ -17,6 +17,9 @@ pub struct FindState {
     pub hits: Vec<comtool_term::SearchMatch>,
     pub current: Option<usize>,
     pub truncated: bool,
+    /// 命中结果对应的 tab id；切换 tab 后重新查找，避免把上一个
+    /// 终端的行号画到新终端上。
+    pub tab_id: Option<u64>,
     focus_next: bool,
 }
 
@@ -28,6 +31,7 @@ impl FindState {
         self.hits.clear();
         self.current = None;
         self.truncated = false;
+        self.tab_id = None;
         self.focus_next = true;
     }
 
@@ -36,6 +40,7 @@ impl FindState {
         self.hits.clear();
         self.current = None;
         self.truncated = false;
+        self.tab_id = None;
     }
 
     /// 重新查找；空查询清空全部状态，否则选中首个命中并滚动到该行。
@@ -174,10 +179,18 @@ pub fn draw_find_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                                     .color(egui::Color32::from_rgb(0xe6, 0x51, 0x00)),
                             );
                         }
-                        if find.open && ui.add_sized([60.0, 26.0], egui::Button::new("上一个")).clicked() {
+                        if find.open
+                            && ui
+                                .add_sized([60.0, 26.0], egui::Button::new("上一个"))
+                                .clicked()
+                        {
                             find.previous(term);
                         }
-                        if find.open && ui.add_sized([60.0, 26.0], egui::Button::new("下一个")).clicked() {
+                        if find.open
+                            && ui
+                                .add_sized([60.0, 26.0], egui::Button::new("下一个"))
+                                .clicked()
+                        {
                             find.next(term);
                         }
                         if find.open

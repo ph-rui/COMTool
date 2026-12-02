@@ -147,7 +147,11 @@ pub fn reconcile(app: &mut ComtoolApp) {
 
 fn consume_events(app: &mut ComtoolApp) {
     loop {
-        let event = app.monitor.handle.as_ref().and_then(|handle| handle.try_recv());
+        let event = app
+            .monitor
+            .handle
+            .as_ref()
+            .and_then(|handle| handle.try_recv());
         let Some(event) = event else { break };
         match event {
             MonitorEvent::Snapshot(snapshot) => {
@@ -212,10 +216,8 @@ pub fn draw_status_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
         .map(|snap| snap.format(options))
         .unwrap_or_default();
 
-    let bar_rect = egui::Rect::from_min_size(
-        ui.min_rect().min,
-        egui::vec2(ui.available_width(), 20.0),
-    );
+    let bar_rect =
+        egui::Rect::from_min_size(ui.min_rect().min, egui::vec2(ui.available_width(), 20.0));
 
     ui.horizontal_wrapped(|ui| match &snapshot {
         Some(snap) => draw_segments(ui, snap, &history, options, &app.theme),
@@ -251,15 +253,11 @@ pub fn draw_status_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
         ui.separator();
         let mut changed = false;
         let cfg = &mut app.cfg.remote_monitor;
-        changed |= ui
-            .checkbox(&mut cfg.show_host, "显示主机信息(Q)")
-            .changed();
+        changed |= ui.checkbox(&mut cfg.show_host, "显示主机信息(Q)").changed();
         changed |= ui.checkbox(&mut cfg.show_cpu, "CPU(C)").changed();
         changed |= ui.checkbox(&mut cfg.show_ram, "RAM(R)").changed();
         changed |= ui.checkbox(&mut cfg.show_net_up, "网络上传(S)").changed();
-        changed |= ui
-            .checkbox(&mut cfg.show_net_down, "网络下载(T)")
-            .changed();
+        changed |= ui.checkbox(&mut cfg.show_net_down, "网络下载(T)").changed();
         changed |= ui
             .checkbox(&mut cfg.show_uptime, "正常运行时间(X)")
             .changed();
@@ -303,6 +301,8 @@ pub fn draw_save_prompt(app: &mut ComtoolApp, ctx: &egui::Context) {
     };
     let mut open = true;
     egui::Window::new("Save remote monitor status")
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
         .open(&mut open)
