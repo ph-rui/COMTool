@@ -979,12 +979,16 @@ dependencies = [
  "flate2",
  "fontdb",
  "image",
+ "regex",
  "ttf-parser",
 ]
 
 [[package]]
 name = "comtool-zmodem"
 version = "0.1.0"
+dependencies = [
+ "regex",
+]
 
 [[package]]
 name = "concurrent-queue"
