@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use crate::{LogQueue, ServerError, ServerHost};
 
@@ -64,8 +64,8 @@ impl CronNow {
 
         #[cfg(not(windows))]
         {
-            let secs = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(0);
             let days = secs.div_euclid(86_400);

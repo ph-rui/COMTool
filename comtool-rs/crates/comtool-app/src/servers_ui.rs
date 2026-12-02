@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 use comtool_core::config::AppConfig;
 pub use comtool_servers::ssh::current_username;
@@ -490,7 +490,7 @@ fn local_hms(_now: SystemTime) -> (u16, u16, u16) {
 #[cfg(not(windows))]
 fn local_hms(now: SystemTime) -> (u16, u16, u16) {
     let seconds = now
-        .duration_since(UNIX_EPOCH)
+        .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() % 86_400)
         .unwrap_or(0);
     (
