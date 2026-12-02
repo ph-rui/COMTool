@@ -128,6 +128,7 @@ impl NetworkScanState {
         settings.octet3 = self.o3.clone();
         settings.from = self.from.clone();
         settings.to = self.to.clone();
+        self.saved = settings.clone();
         Some(settings)
     }
 
@@ -312,11 +313,12 @@ impl PortScanState {
         self.status = format!("正在扫描 {ip}：0/{total}");
 
         let mut settings = self.saved.clone();
-        settings.ip = self.ip.trim().to_string();
-        if let Ok((from, to)) = parse_port_range(&self.from, &self.to) {
-            settings.from = from.to_string();
-            settings.to = to.to_string();
+        settings.ip = self.ip.clone();
+        if parse_port_range(&self.from, &self.to).is_ok() {
+            settings.from = self.from.clone();
+            settings.to = self.to.clone();
         }
+        self.saved = settings.clone();
         Some(settings)
     }
 
@@ -379,10 +381,10 @@ impl PortScanState {
         }
         parse_ipv4(&self.ip).ok()?;
         let mut candidate = self.saved.clone();
-        candidate.ip = self.ip.trim().to_string();
-        if let Ok((from, to)) = parse_port_range(&self.from, &self.to) {
-            candidate.from = from.to_string();
-            candidate.to = to.to_string();
+        candidate.ip = self.ip.clone();
+        if parse_port_range(&self.from, &self.to).is_ok() {
+            candidate.from = self.from.clone();
+            candidate.to = self.to.clone();
         }
         if candidate == self.saved {
             None
@@ -391,6 +393,98 @@ impl PortScanState {
             Some(candidate)
         }
     }
+}
+
+/// 验收钩子：把环境变量里的扫描目标填进窗口并立即开始（截图用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetDemo {
+    pub kind: NetDemoKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetDemoKind {
+    /// `a.b.c.from-to`。
+    Network {
+        octets: [String; 3],
+        from: String,
+        to: String,
+    },
+    /// `ip` 或 `ip:from-to`；省略范围即「仅扫描已知端口」。
+    Port {
+        ip: String,
+        range: Option<(String, String)>,
+    },
+}
+
+/// 解析 `COMTOOL_RS_DEMO_NETSCAN` / `COMTOOL_RS_DEMO_PORTSCAN` 的值。
+/// 允许带 `netscan=` / `portscan=` 前缀；无前缀时按是否含 `:` 判断。
+pub fn parse_net_demo(raw: &str) -> Option<NetDemo> {
+    let raw = raw.trim();
+    let (raw, forced_port) = if let Some(rest) = raw.strip_prefix("netscan=") {
+        (rest.trim(), Some(false))
+    } else if let Some(rest) = raw.strip_prefix("portscan=") {
+        (rest.trim(), Some(true))
+    } else {
+        (raw, None)
+    };
+    if raw.is_empty() {
+        return None;
+    }
+    let looks_like_port = raw.contains(':');
+    if forced_port.unwrap_or(looks_like_port) {
+        let (ip, rest) = raw.split_once(':')?;
+        let ip = ip.trim();
+        if ip.is_empty() {
+            return None;
+        }
+        let range = if rest.trim().is_empty() {
+            None
+        } else {
+            let (from, to) = rest.split_once('-')?;
+            let (from, to) = (from.trim(), to.trim());
+            if from.is_empty() || to.is_empty() {
+                return None;
+            }
+            Some((from.to_string(), to.to_string()))
+        };
+        return Some(NetDemo {
+            kind: NetDemoKind::Port {
+                ip: ip.to_string(),
+                range,
+            },
+        });
+    }
+
+    let Some((head, to)) = raw.split_once('-') else {
+        // 无范围：`portscan=a.b.c.d` 或裸 IPv4，按「仅扫描已知端口」处理。
+        let parts: Vec<&str> = raw.split('.').collect();
+        if parts.len() == 4 && parts.iter().all(|part| !part.trim().is_empty()) {
+            return Some(NetDemo {
+                kind: NetDemoKind::Port {
+                    ip: raw.to_string(),
+                    range: None,
+                },
+            });
+        }
+        return None;
+    };
+    let parts: Vec<&str> = head.trim().split('.').collect();
+    if parts.len() != 4 {
+        return None;
+    }
+    let octets = [
+        parts[0].trim().to_string(),
+        parts[1].trim().to_string(),
+        parts[2].trim().to_string(),
+    ];
+    let from = parts[3].trim().to_string();
+    let to = to.trim().to_string();
+    if octets.iter().any(|part| part.is_empty()) || from.is_empty() || to.is_empty() {
+        return None;
+    }
+    Some(NetDemo {
+        kind: NetDemoKind::Network { octets, from, to },
+    })
 }
 
 #[cfg(test)]
@@ -534,5 +628,52 @@ mod tests {
         assert!(state.close_and_save().is_none());
         state.ip = "bad".into();
         assert!(state.close_and_save().is_none());
+    }
+    #[test]
+    fn demo_parser_accepts_network_and_port_forms() {
+        let demo = parse_net_demo("netscan=172.16.66.1-254").unwrap();
+        assert_eq!(
+            demo.kind,
+            NetDemoKind::Network {
+                octets: ["172".into(), "16".into(), "66".into()],
+                from: "1".into(),
+                to: "254".into()
+            }
+        );
+        let demo = parse_net_demo("172.16.66.1-254").unwrap();
+        assert!(matches!(demo.kind, NetDemoKind::Network { .. }));
+
+        let demo = parse_net_demo("portscan=172.16.66.48:1-1000").unwrap();
+        assert_eq!(
+            demo.kind,
+            NetDemoKind::Port {
+                ip: "172.16.66.48".into(),
+                range: Some(("1".into(), "1000".into()))
+            }
+        );
+        let demo = parse_net_demo("172.16.66.48:1-1000").unwrap();
+        assert!(matches!(demo.kind, NetDemoKind::Port { .. }));
+
+        assert_eq!(
+            parse_net_demo("10.0.0.5"),
+            Some(NetDemo {
+                kind: NetDemoKind::Port {
+                    ip: "10.0.0.5".into(),
+                    range: None
+                }
+            })
+        );
+        assert!(parse_net_demo("172.16.66").is_none());
+        assert!(parse_net_demo("").is_none());
+    }
+
+    #[test]
+    fn start_marks_settings_as_saved() {
+        let mut state = quiet();
+        state.o1 = "10".into();
+        let settings = state.start().unwrap();
+        assert_eq!(state.close_and_save(), None, "已保存过则关窗不再写");
+        assert_eq!(settings.octet1, "10");
+        state.stop();
     }
 }

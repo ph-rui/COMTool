@@ -23,6 +23,7 @@ use comtool_sftp::conflict::ConflictAction;
 use comtool_sftp::{Direction, Entry, Permission};
 use comtool_term::FontSet;
 
+use crate::net_ui::{NetDemo, NetworkScanState, PortScanState, parse_net_demo};
 use crate::servers_ui::{ServerKind, ServerManager};
 use crate::sftp_pane::{CompletedRead, Prompt, PromptMode, ReadTarget, SftpPane};
 use crate::sftp_ui::{OpenMode, SftpAct};
@@ -286,6 +287,16 @@ pub struct ComtoolApp {
     pub servers: ServerManager,
     /// 调试钩子：窗口打开后待启动的服务器（COMTOOL_RS_DEMO_SERVERS_START）。
     pub servers_demo_start: Vec<ServerKind>,
+    /// 网络扫描仪窗口是否打开。
+    pub net_scan_open: bool,
+    /// 端口扫描仪窗口是否打开。
+    pub port_scan_open: bool,
+    /// 网络扫描仪状态机。
+    pub net_scan: NetworkScanState,
+    /// 端口扫描仪状态机。
+    pub port_scan: PortScanState,
+    /// 扫描窗口验收钩子（COMTOOL_RS_DEMO_NETSCAN / COMTOOL_RS_DEMO_PORTSCAN）。
+    pub net_demo: Vec<NetDemo>,
     /// FTP 面板已用系统用户名填充过一次（C# 构造 VM 时同语义）。
     pub(crate) ftp_username_prefilled: bool,
     /// 侧栏轨道页：会话 / 工具（M2-WP2）。
@@ -327,6 +338,8 @@ enum SftpDemoAction {
 
 impl ComtoolApp {
     pub fn new(cfg: AppConfig, fonts: FontSet, cfg_path: std::path::PathBuf) -> Self {
+        let net_scan = NetworkScanState::new(cfg.network_scan.clone());
+        let port_scan = PortScanState::new(cfg.port_scan.clone());
         ComtoolApp {
             cfg,
             fonts,
@@ -344,6 +357,11 @@ impl ComtoolApp {
             servers_selected: None,
             servers: ServerManager::new(),
             servers_demo_start: Vec::new(),
+            net_scan_open: false,
+            port_scan_open: false,
+            net_scan,
+            port_scan,
+            net_demo: Vec::new(),
             ftp_username_prefilled: false,
             sidebar_tab: SidebarTab::default(),
             tcp_client_error: None,
@@ -405,6 +423,16 @@ impl ComtoolApp {
         if let Err(e) = self.cfg.save(&self.cfg_path) {
             eprintln!("config save failed: {e}");
         }
+    }
+
+    /// 打开网络扫描仪窗口（工具页入口）。
+    pub fn open_network_scan_window(&mut self) {
+        self.net_scan_open = true;
+    }
+
+    /// 打开端口扫描仪窗口（工具页入口）。
+    pub fn open_port_scan_window(&mut self) {
+        self.port_scan_open = true;
     }
 
     /// 服务器设置写盘；失败写一行日志，不 panic。
@@ -1774,6 +1802,15 @@ impl ComtoolApp {
                     self.servers_selected = Some(kind);
                 }
             }
+            // COMTOOL_RS_DEMO_NETSCAN=172.16.66.1-254 / COMTOOL_RS_DEMO_PORTSCAN=IP:1-1000：
+            // 首帧打开扫描窗口并立即开始（截图验收用）。
+            for key in ["COMTOOL_RS_DEMO_NETSCAN", "COMTOOL_RS_DEMO_PORTSCAN"] {
+                if let Ok(value) = std::env::var(key)
+                    && let Some(demo) = parse_net_demo(&value)
+                {
+                    self.net_demo.push(demo);
+                }
+            }
             // COMTOOL_RS_DEMO_SERVERS_START=tftp,http：窗口打开后启动这些服务器。
             if let Ok(value) = std::env::var("COMTOOL_RS_DEMO_SERVERS_START") {
                 self.servers_demo_start = value
@@ -1922,6 +1959,9 @@ impl ComtoolApp {
 
         // ── 服务器管理窗口（独立顶层 viewport；关闭不停止服务）──
         crate::servers_view::draw_servers_window(self, &ctx);
+
+        // ── 网络/端口扫描窗口（独立顶层 viewport；关窗取消扫描并保存输入）──
+        crate::net_view::draw_net_windows(self, &ctx);
 
         // ── SFTP 附属窗口（查看器/属性/权限，独立 viewport）──
         crate::sftp_windows::draw_sftp_windows(self, &ctx);
@@ -2446,6 +2486,16 @@ mod tests {
         let cfg = AppConfig::load(&path).unwrap();
         let fonts = comtool_term::FontSet::load_system().expect("字体加载失败");
         (ComtoolApp::new(cfg, fonts, path.clone()), path)
+    }
+
+    #[test]
+    fn scan_window_open_flags() {
+        let (mut app, _path) = test_app();
+        assert!(!app.net_scan_open && !app.port_scan_open);
+        app.open_network_scan_window();
+        assert!(app.net_scan_open);
+        app.open_port_scan_window();
+        assert!(app.port_scan_open);
     }
 
     #[test]

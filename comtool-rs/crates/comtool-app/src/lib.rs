@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod net_ui;
+pub mod net_view;
 pub mod selftest_raw4;
 pub mod servers_ui;
 pub mod servers_view;

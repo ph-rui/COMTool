@@ -350,6 +350,18 @@ fn draw_tools(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     {
         app.servers_open = true;
     }
+    if ui
+        .add_sized([140.0, 26.0], egui::Button::new("网络扫描仪"))
+        .clicked()
+    {
+        app.open_network_scan_window();
+    }
+    if ui
+        .add_sized([140.0, 26.0], egui::Button::new("端口扫描仪"))
+        .clicked()
+    {
+        app.open_port_scan_window();
+    }
 }
 
 #[cfg(test)]
