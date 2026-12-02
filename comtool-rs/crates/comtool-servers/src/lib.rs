@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 pub mod cron;
 pub mod ftp;
 pub mod http;
+pub mod iperf;
 pub mod pathguard;
 mod process;
 mod sftp_fs;
@@ -21,6 +22,7 @@ pub mod tftp;
 
 pub use ftp::{FtpConfig, FtpServer};
 pub use http::{HttpConfig, HttpFileServer};
+pub use iperf::{IperfConfig, IperfServer};
 pub use pathguard::{JoinMode, has_parent_segment, join_under_root};
 pub use ssh::{SshConfig, SshServer};
 pub use telnet::{TelnetConfig, TelnetServer};

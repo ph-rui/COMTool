@@ -2,6 +2,7 @@
 //! 可执行入口见 main.rs（bin 目标复用本库）。
 
 pub mod app;
+pub mod iperf_binary;
 pub mod net_ui;
 pub mod net_view;
 pub mod selftest_raw4;
