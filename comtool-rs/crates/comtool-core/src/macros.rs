@@ -331,6 +331,232 @@ impl Macro {
     }
 }
 
+// ---------------------------------------------------------------------------
+// .mxtmacros 导入导出（C# `MacroFile`）
+// ---------------------------------------------------------------------------
+
+pub const DEFAULT_MACRO_FILE_NAME: &str = "MobaXterm Macros.mxtmacros";
+
+/// 步骤类型 id（`.mxtmacros` 首段）：`0:0:0:SLEEPEQUAL<ms>`、`12:<delay>:0:<text>`、
+/// `258:<vk>:0:<KEY>`、`4:0:<timeout>:WAIT:<pattern>`（wait 编码为 COMTool 自有扩展）。
+pub const TYPE_SLEEP: i32 = 0;
+pub const TYPE_WAIT: i32 = 4;
+pub const TYPE_TEXT: i32 = 12;
+pub const TYPE_KEY: i32 = 258;
+
+/// 解析结果：成功导入的宏 + 逐条警告（未知步骤、重复名等，英文原文照 C#）。
+pub struct MacroFileResult {
+    pub macros: Vec<Macro>,
+    pub warnings: Vec<String>,
+}
+
+/// 导出 `.mxtmacros` 文本。名称中的换行替换为空格；热键段一律 `名称=0`
+/// （MobaXterm 热键编码未公开，导出侧不写非 0 值）。
+pub fn export_macros(macros: &[Macro]) -> String {
+    let mut out = String::from("[Macros]\n");
+    for m in macros {
+        out.push_str(&escape_name(&m.name));
+        out.push('=');
+        for step in &m.steps {
+            out.push_str(&encode_step(step));
+            out.push('|');
+        }
+        out.push('\n');
+    }
+    out.push('\n');
+    out.push_str("[MacrosHotkeys]\n");
+    for m in macros {
+        out.push_str(&escape_name(&m.name));
+        out.push_str("=0\n");
+    }
+    out
+}
+
+fn encode_step(step: &MacroStep) -> String {
+    match step {
+        MacroStep::Text { text, key_delay_ms } => {
+            format!("{TYPE_TEXT}:{key_delay_ms}:0:{text}")
+        }
+        MacroStep::Key { key } => match MacroKeys::vk_code(key) {
+            Some(vk) => format!("{TYPE_KEY}:{vk}:0:{key}"),
+            None => format!("{TYPE_KEY}:0:0:{key}"),
+        },
+        MacroStep::Sleep { ms } => format!("{TYPE_SLEEP}:0:0:SLEEPEQUAL{ms}"),
+        MacroStep::Wait { pattern, timeout_ms } => format!("{TYPE_WAIT}:0:{timeout_ms}:WAIT:{pattern}"),
+    }
+}
+
+fn escape_name(name: &str) -> String {
+    name.replace('\n', " ").replace('\r', " ")
+}
+
+/// 超过 40 字符的警告引用截断为前 40 字符 + `…`（C# `Truncate`）。
+fn truncate_for_warning(value: &str) -> String {
+    if value.chars().count() <= 40 {
+        value.to_string()
+    } else {
+        let cut: String = value.chars().take(40).collect();
+        format!("{cut}…")
+    }
+}
+
+/// 解析 `.mxtmacros` 文本；未知步骤类型跳过并警告，不中断整个文件。
+pub fn parse_macros(content: &str) -> MacroFileResult {
+    let mut macros: Vec<Macro> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+
+    let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
+    let mut entries: Vec<(String, String)> = Vec::new();
+    let mut hotkeys: HashMap<String, i64> = HashMap::new();
+    let mut section = "";
+
+    for line in normalized.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line == "[Macros]" {
+            section = "macros";
+            continue;
+        }
+        if line == "[MacrosHotkeys]" {
+            section = "hotkeys";
+            continue;
+        }
+        if line.starts_with('[') {
+            section = "";
+            continue;
+        }
+        let Some(eq) = line.find('=') else {
+            continue;
+        };
+        if eq == 0 {
+            continue;
+        }
+        let key = line[..eq].trim();
+        let value = line[eq + 1..].trim();
+        match section {
+            "macros" => {
+                if entries.iter().any(|(k, _)| k == key) {
+                    warnings.push(format!(
+                        "Duplicate macro \"{key}\" in file; keeping the first one."
+                    ));
+                    continue;
+                }
+                entries.push((key.to_string(), value.to_string()));
+            }
+            "hotkeys" => {
+                if let Ok(code) = value.parse::<i64>() {
+                    hotkeys.insert(key.to_string(), code);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for (name, raw_steps) in entries {
+        let mut steps: Vec<MacroStep> = Vec::new();
+        for raw in raw_steps.split('|') {
+            let raw = raw.trim();
+            if raw.is_empty() {
+                continue;
+            }
+            match decode_step(raw, &name, &mut warnings) {
+                Some(step) => steps.push(step),
+                None => {}
+            }
+        }
+        if steps.is_empty() {
+            warnings.push(format!("Macro \"{name}\": no recognizable steps, skipped."));
+            continue;
+        }
+        let mut m = Macro::default();
+        m.name = name;
+        m.steps = steps;
+        // 热键编码未公开：值非 0 只警告，宏仍导入、热键丢弃。
+        if let Some(&code) = hotkeys.get(&m.name)
+            && code != 0
+        {
+            warnings.push(format!(
+                "Macro \"{}\": unknown hotkey code {code}, ignored.",
+                m.name
+            ));
+        }
+        macros.push(m);
+    }
+
+    MacroFileResult { macros, warnings }
+}
+
+/// 前两个冒号的位置（C# `idx1`/`idx2` 语义）。
+fn first_two_colons(raw: &str) -> Option<(usize, usize)> {
+    let idx1 = raw.find(':')?;
+    let idx2 = raw[idx1 + 1..].find(':')? + idx1 + 1;
+    Some((idx1, idx2))
+}
+
+/// 解码单个步骤；按前三个 `:` 切四段，payload 本身可含 `:`。
+fn decode_step(raw: &str, name: &str, warnings: &mut Vec<String>) -> Option<MacroStep> {
+    // 按前两个 `:` 定位字段；少于两个冒号视为畸形步骤（C# 同判据）。
+    let Some((idx1, idx2)) = first_two_colons(raw) else {
+        warnings.push(format!(
+            "Macro \"{name}\": skipping malformed step \"{}\".",
+            truncate_for_warning(raw)
+        ));
+        return None;
+    };
+    let type_part = &raw[..idx1];
+    let f1 = &raw[idx1 + 1..idx2];
+    let after2 = &raw[idx2 + 1..];
+    let (f2, payload) = match after2.find(':') {
+        Some(idx3) => (&after2[..idx3], &after2[idx3 + 1..]),
+        None => (after2, ""),
+    };
+
+    let type_id: i32 = match type_part.parse::<i32>() {
+        Ok(v) => v,
+        Err(_) => {
+            warnings.push(format!(
+                "Macro \"{name}\": skipping malformed step \"{}\".",
+                truncate_for_warning(raw)
+            ));
+            return None;
+        }
+    };
+
+    match type_id {
+        TYPE_TEXT => {
+            let delay = f1.parse::<i64>().unwrap_or(0).max(0) as u32;
+            Some(MacroStep::Text { text: payload.to_string(), key_delay_ms: delay })
+        }
+        TYPE_KEY => {
+            let key = if payload.is_empty() { "RETURN".to_string() } else { payload.to_string() };
+            Some(MacroStep::Key { key })
+        }
+        TYPE_SLEEP => {
+            let mut body = payload;
+            body = body.strip_prefix("SLEEPEQUAL").unwrap_or(body);
+            body = body.strip_prefix("SLEEP").unwrap_or(body);
+            match body.trim().parse::<i64>() {
+                Ok(ms) => Some(MacroStep::Sleep { ms: ms.max(0) as u32 }),
+                Err(_) => {
+                    warnings.push(format!("Macro \"{name}\": skipping malformed sleep step \"{}\".", truncate_for_warning(raw)));
+                    None
+                }
+            }
+        }
+        TYPE_WAIT => {
+            let pattern = payload.strip_prefix("WAIT:").unwrap_or(payload).to_string();
+            let timeout = f2.parse::<i64>().unwrap_or(0);
+            Some(MacroStep::Wait { pattern, timeout_ms: if timeout > 0 { timeout as u32 } else { 30_000 } })
+        }
+        other => {
+            warnings.push(format!("Macro \"{name}\": skipping unknown step type {other} (\"{}\").", truncate_for_warning(raw)));
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
