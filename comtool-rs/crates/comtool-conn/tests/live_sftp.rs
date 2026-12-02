@@ -193,6 +193,50 @@ fn live_sftp_end_to_end() {
     let got2 = std::fs::read(dl.join("bin.dat")).expect("下载文件不存在");
     assert_eq!(got2, data, "下载内容不一致");
 
+    // 2 MiB 覆盖上传（验收场景：远端已存在同名文件 → 自动覆盖 → 流式传输）
+    let big = up.join("big.bin");
+    let mut big_seed: u32 = 0x9e37_79b9;
+    let mut big_data = vec![0u8; 2 * 1024 * 1024];
+    for b in big_data.iter_mut() {
+        big_seed = big_seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        *b = (big_seed >> 16) as u8;
+    }
+    std::fs::write(&big, &big_data).unwrap();
+    for round in 1..=2 {
+        let (worker3, ui3) = conflict_pair();
+        let answerer = std::thread::spawn(move || {
+            // 远端已存在同名文件 → 一律覆盖，避免 resolve 一直等 UI。
+            for _ctx in ui3.requests.iter() {
+                ui3.answer(comtool_sftp::ConflictDecision::new(
+                    comtool_sftp::ConflictAction::Overwrite,
+                ));
+            }
+        });
+        let cancel3 = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (ptx3, _prx3) = mpsc::channel::<comtool_sftp::TransferProgress>();
+        let out3 = handle.transfer(
+            comtool_sftp::TransferRequest::new(
+                comtool_sftp::Direction::Upload,
+                [big.to_string_lossy().as_ref()],
+                test_dir.as_str(),
+            ),
+            comtool_sftp::TransferOptions::default(),
+            ptx3,
+            worker3,
+            cancel3,
+        );
+        let outcome3 = wait(out3, &format!("2 MiB 上传（第 {round} 轮）"));
+        assert_eq!(outcome3.succeeded, 1, "2 MiB 上传失败: {outcome3:?}");
+        assert_eq!(outcome3.failed, 0, "2 MiB 上传失败明细: {:?}", outcome3.failures);
+        assert_eq!(outcome3.bytes_transferred, big_data.len() as u64);
+        drop(answerer);
+        let listed = wait(handle.list(&test_dir), "2 MiB 上传后列表");
+        let big_e = listed.iter().find(|e| e.name == "big.bin").expect("big.bin 缺失");
+        assert_eq!(big_e.size, big_data.len() as u64, "第 {round} 轮后大小不对");
+    }
+    let got3 = wait(handle.read_file(&format!("{test_dir}/big.bin"), 4 << 20), "读回 2 MiB");
+    assert_eq!(got3, big_data, "2 MiB 内容不一致");
+
     // 清理
     let entries4 = wait(handle.list(&test_dir), "清理前列表");
     for e in &entries4 {

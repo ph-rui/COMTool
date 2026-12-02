@@ -256,33 +256,40 @@ impl SftpPane {
             dirty = true;
         }
 
-        // 新建文件存在性预检
-        if let Some(rx) = self.exists_rx.take()
-            && let Some(name) = self.exists_for.take()
-            && let Ok(r) = rx.try_recv()
-        {
+        // 新建文件存在性预检（结果未到就保留接收端，下一帧再试）
+        let exists = match self.exists_rx.as_ref() {
+            Some(rx) => rx.try_recv().ok(),
+            None => None,
+        };
+        if let Some(r) = exists {
+            self.exists_rx = None;
+            if let Some(name) = self.exists_for.take() {
                 match r {
-                Ok(true) => {
-                    self.status_text = "The name already exists".to_string();
-                }
-                Ok(false) => {
-                    if let Some(h) = self.handle.as_ref() {
-                        let target = combine(&self.path_input, &name);
-                        self.op_what = OpKind::NewFile(name);
-                        self.op_rx = Some(h.create_file(&target));
+                    Ok(true) => {
+                        self.status_text = "The name already exists".to_string();
                     }
-                }
-                Err(e) => {
-                    self.status_text = format!("Create file failed: {e}");
+                    Ok(false) => {
+                        if let Some(h) = self.handle.as_ref() {
+                            let target = combine(&self.path_input, &name);
+                            self.op_what = OpKind::NewFile(name);
+                            self.op_rx = Some(h.create_file(&target));
+                        }
+                    }
+                    Err(e) => {
+                        self.status_text = format!("Create file failed: {e}");
+                    }
                 }
             }
             dirty = true;
         }
 
-        // 操作回复（新建/重命名/删除/chmod）
-        if let Some(rx) = self.op_rx.take()
-            && let Ok(r) = rx.try_recv()
-        {
+        // 操作回复（新建/重命名/删除/chmod；结果未到就保留接收端）
+        let op = match self.op_rx.as_ref() {
+            Some(rx) => rx.try_recv().ok(),
+            None => None,
+        };
+        if let Some(r) = op {
+            self.op_rx = None;
             let what = std::mem::replace(&mut self.op_what, OpKind::None);
             let ok = r.is_ok();
             match r {
@@ -332,10 +339,14 @@ impl SftpPane {
             }
         }
 
-        // 传输结果
-        if let Some(rx) = self.transfer_rx.take()
-            && let Ok(r) = rx.try_recv()
-        {
+        // 传输结果（结果未到就保留接收端：大文件下一帧未必已结束，
+        // 提前 take 会让完成事件永久丢失，界面停在「传输中」）
+        let outcome = match self.transfer_rx.as_ref() {
+            Some(rx) => rx.try_recv().ok(),
+            None => None,
+        };
+        if let Some(r) = outcome {
+            self.transfer_rx = None;
             self.transferring = false;
             self.transfer_decision = None;
             self.conflict_ctx = None;
@@ -380,10 +391,13 @@ impl SftpPane {
             dirty = true;
         }
 
-        // 查看器读取结果
-        if let Some(rx) = self.read_rx.take()
-            && let Ok(r) = rx.try_recv()
-        {
+        // 查看器读取结果（结果未到就保留接收端，读取大图可能要跨帧）
+        let read = match self.read_rx.as_ref() {
+            Some(rx) => rx.try_recv().ok(),
+            None => None,
+        };
+        if let Some(r) = read {
+            self.read_rx = None;
             let (name, path, target, _cache) = self.read_meta.take().unwrap_or_default();
             match r {
                 Ok(bytes) => {
@@ -790,6 +804,37 @@ mod tests {
             permission: Permission::from_octal(perm),
             owner: "u".into(),
         }
+    }
+
+    #[test]
+    fn transfer_outcome_survives_frames_before_it_arrives() {
+        // 大文件传输要跨多帧：结果未到的帧不能丢接收端，否则界面永久停在传输中。
+        let mut pane = SftpPane::new(sess());
+        let (tx, rx) = mpsc::channel();
+        pane.transfer_rx = Some(rx);
+        pane.transferring = true;
+        pane.transfer_dir = Some(Direction::Upload);
+        pane.poll();
+        assert!(pane.transferring, "结果未到时应保持传输中");
+        tx.send(Ok(outcome(1, 0, 0, false))).unwrap();
+        pane.poll();
+        assert!(!pane.transferring, "结果到达后应结束");
+        assert_eq!(pane.status_text, summary(Direction::Upload, &outcome(1, 0, 0, false)));
+    }
+
+    #[test]
+    fn read_result_survives_frames_before_it_arrives() {
+        let mut pane = SftpPane::new(sess());
+        let (tx, rx) = mpsc::channel();
+        pane.read_rx = Some(rx);
+        pane.read_meta = Some(("a.png".into(), "/a.png".into(), ReadTarget::Viewer, None));
+        pane.poll();
+        assert!(pane.completed_reads.is_empty(), "结果未到不应产生完成项");
+        tx.send(Ok(vec![1, 2, 3])).unwrap();
+        pane.poll();
+        assert_eq!(pane.completed_reads.len(), 1, "结果到达后应入队");
+        assert_eq!(pane.completed_reads[0].path, "/a.png");
+        assert_eq!(pane.completed_reads[0].bytes, vec![1, 2, 3]);
     }
 
     fn outcome(succeeded: usize, failed: usize, skipped: usize, cancelled: bool) -> TransferOutcome {
