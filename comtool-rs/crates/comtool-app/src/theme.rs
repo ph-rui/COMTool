@@ -30,7 +30,9 @@ pub struct Theme {
     pub section_text: Color32,
     pub tab_bar_bg: Color32,
     pub tab_unsel_bg: Color32,
+    pub tab_unsel_border: Color32,
     pub tab_sel_bg: Color32,
+    pub tab_sel_border: Color32,
     pub tab_sel_fg: Color32,
     pub status_bg: Color32,
     pub mon_seg_bg: Color32,
@@ -68,9 +70,15 @@ impl Theme {
                 panel_bg: rgb(0xffffff),
                 section_text: rgb(0x3c4043),
                 tab_bar_bg: rgb(0xffffff),
-                tab_unsel_bg: rgb(0xe6e6e6),
-                tab_sel_bg: rgb(0xffffff),
-                tab_sel_fg: rgb(0x1c1c1c),
+                // C# `TabUnselectedBackgroundBrush` / `TabUnselectedBorderBrush`。
+                tab_unsel_bg: rgb(0xffffff),
+                tab_unsel_border: rgb(0xb4b4b4),
+                // C# `TabSelectedBrush` 为 #4d4d4d→#1f1f1f 竖向渐变；
+                // egui `Button` 只支持纯色填充，取渐变中点 #363636 近似。
+                tab_sel_bg: rgb(0x363636),
+                tab_sel_border: rgb(0x1f1f1f),
+                // C# `Border.TabItemBorder.selected TextBlock.TabTitle` 为 White。
+                tab_sel_fg: rgb(0xffffff),
                 status_bg: rgb(0xf0f0f0),
                 mon_seg_bg: rgb(0xffffff),
                 mon_seg_border: rgb(0xd0d0d0),
@@ -98,9 +106,11 @@ impl Theme {
                 rail_active: rgb(0x3a3a3a),
                 panel_bg: rgb(0x212121),
                 section_text: rgb(0xd0d0d0),
-                tab_bar_bg: rgb(0x212121),
-                tab_unsel_bg: rgb(0x2d2d2d),
+                tab_bar_bg: rgb(0x2b2b2b),
+                tab_unsel_bg: rgb(0x2b2b2b),
+                tab_unsel_border: rgb(0x404040),
                 tab_sel_bg: rgb(0x0f88eb),
+                tab_sel_border: rgb(0x0f88eb),
                 tab_sel_fg: rgb(0xffffff),
                 status_bg: rgb(0x212121),
                 mon_seg_bg: rgb(0x2b2b2b),
@@ -177,16 +187,40 @@ mod tests {
         assert_eq!(light.status_bg, egui::Color32::from_rgb(0xf0, 0xf0, 0xf0));
         assert_eq!(light.rail_bg, egui::Color32::from_rgb(0xe6, 0xe6, 0xe6));
 
+        assert_eq!(light.tab_bar_bg, egui::Color32::from_rgb(0xff, 0xff, 0xff));
+        assert_eq!(
+            light.tab_unsel_bg,
+            egui::Color32::from_rgb(0xff, 0xff, 0xff)
+        );
+        assert_eq!(
+            light.tab_unsel_border,
+            egui::Color32::from_rgb(0xb4, 0xb4, 0xb4)
+        );
+        assert_eq!(light.tab_sel_bg, egui::Color32::from_rgb(0x36, 0x36, 0x36));
+        assert_eq!(
+            light.tab_sel_border,
+            egui::Color32::from_rgb(0x1f, 0x1f, 0x1f)
+        );
+        assert_eq!(light.tab_sel_fg, egui::Color32::from_rgb(0xff, 0xff, 0xff));
+
         let dark = Theme::for_skin(Skin::Dark);
         assert_eq!(dark.window_bg, egui::Color32::from_rgb(0x21, 0x21, 0x21));
         assert_eq!(dark.window_text, egui::Color32::from_rgb(0xbc, 0xbc, 0xbd));
         assert_eq!(dark.border, egui::Color32::from_rgb(0x3a, 0x3a, 0x3a));
         assert_eq!(dark.status_bg, egui::Color32::from_rgb(0x21, 0x21, 0x21));
         assert_eq!(dark.rail_bg, egui::Color32::from_rgb(0x26, 0x26, 0x26));
+        assert_eq!(dark.tab_bar_bg, egui::Color32::from_rgb(0x2b, 0x2b, 0x2b));
+        assert_eq!(dark.tab_unsel_bg, egui::Color32::from_rgb(0x2b, 0x2b, 0x2b));
         assert_eq!(
-            dark.tab_sel_bg,
+            dark.tab_unsel_border,
+            egui::Color32::from_rgb(0x40, 0x40, 0x40)
+        );
+        assert_eq!(dark.tab_sel_bg, egui::Color32::from_rgb(0x0f, 0x88, 0xeb));
+        assert_eq!(
+            dark.tab_sel_border,
             egui::Color32::from_rgb(0x0f, 0x88, 0xeb)
         );
+        assert_eq!(dark.tab_sel_fg, egui::Color32::from_rgb(0xff, 0xff, 0xff));
     }
 
     #[test]

@@ -253,7 +253,7 @@ if (-not $p) { W "WP2-FAIL restart window"; W "WP2-DONE"; exit 0 }
 Start-Sleep -Seconds 5
 [WinCap]::Click(20, 46)
 Start-Sleep -Milliseconds 700
-[WinCap]::Click(60, 153)
+[WinCap]::Click(60, 194)
 Start-Sleep -Milliseconds 900
 CompositeShot "m4-wp2-about" $p
 if (Test-Path $appdir\app-stderr.log) {

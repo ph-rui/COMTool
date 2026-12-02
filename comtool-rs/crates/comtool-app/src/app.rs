@@ -2642,7 +2642,10 @@ impl ComtoolApp {
         // ── 顶部 tab 条 ──
         let mut close_idx: Option<usize> = None;
         let mut zmodem_cancel = false;
+        // C# `TabBarBackgroundBrush`：深色标签条比窗口底色浅一档（#2b2b2b）。
+        let tab_frame = egui::Frame::side_top_panel(ui.style()).fill(self.theme.tab_bar_bg);
         egui::Panel::top("comtool_tabs")
+            .frame(tab_frame)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     crate::app_menu::menu_button(self, ui);
@@ -2653,15 +2656,16 @@ impl ComtoolApp {
                         } else {
                             self.theme.window_text
                         });
+                        let (tab_bg, tab_border) = if selected {
+                            (self.theme.tab_sel_bg, self.theme.tab_sel_border)
+                        } else {
+                            (self.theme.tab_unsel_bg, self.theme.tab_unsel_border)
+                        };
                         if ui
                             .add(
                                 egui::Button::new(label)
-                                    .fill(if selected {
-                                        self.theme.tab_sel_bg
-                                    } else {
-                                        self.theme.tab_unsel_bg
-                                    })
-                                    .stroke(egui::Stroke::new(1.0, self.theme.border)),
+                                    .fill(tab_bg)
+                                    .stroke(egui::Stroke::new(1.0, tab_border)),
                             )
                             .on_hover_text(format!("{} ({:?})", tab.title, tab.status))
                             .clicked()
