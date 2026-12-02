@@ -13,6 +13,7 @@ pub mod cron;
 pub mod ftp;
 pub mod http;
 pub mod pathguard;
+mod process;
 mod sftp_fs;
 pub mod ssh;
 pub mod telnet;

@@ -4,7 +4,14 @@
 //! `N/N`（= N..max）与逗号列表；周 0 = 周日。日与周同时受限时取 AND，
 //! 与 C# 一致（非 POSIX 的 OR）。
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::{LogQueue, ServerError, ServerHost};
 
 /// 一次匹配所需的时间字段（本地时间）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,9 +214,272 @@ fn parse_field(text: &str, min: i32, max: i32) -> Result<Vec<bool>, String> {
     Ok(mask)
 }
 
+/// Cron 服务器配置（C# `CronServerSettings` 中被引擎使用的两项）。
+#[derive(Debug, Clone, Default)]
+pub struct CronConfig {
+    pub expression: String,
+    pub command: String,
+}
+
+/// 轮询状态：命中后异步执行命令，同一分钟只触发一次。
+struct CronTicker {
+    pattern: CronPattern,
+    command: String,
+    logs: LogQueue,
+    last_minute: Option<(i32, u8, u8, u8, u8)>,
+    busy: Arc<AtomicBool>,
+    pid: Arc<Mutex<Option<u32>>>,
+}
+
+impl CronTicker {
+    fn new(pattern: CronPattern, command: String, logs: LogQueue) -> Self {
+        Self {
+            pattern,
+            command,
+            logs,
+            last_minute: None,
+            busy: Arc::new(AtomicBool::new(false)),
+            pid: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// C# 只在每分钟第 0 秒命中；同一分钟最多执行一次（C# 同秒多次轮询
+    /// 会重复触发，这里按分钟去重）。
+    fn tick(&mut self, now: &CronNow) {
+        if now.second != 0 {
+            return;
+        }
+        let key = (now.year, now.month, now.day, now.hour, now.minute);
+        if self.last_minute == Some(key) {
+            return;
+        }
+        if !self.pattern.matches(now) {
+            return;
+        }
+        if self.busy.load(Ordering::SeqCst) {
+            return;
+        }
+
+        self.last_minute = Some(key);
+        if self.command.trim().is_empty() {
+            return;
+        }
+
+        self.busy.store(true, Ordering::SeqCst);
+        let command = self.command.clone();
+        let logs = self.logs.clone();
+        let pid = self.pid.clone();
+        let busy = self.busy.clone();
+        std::thread::spawn(move || run_command(command, logs, pid, busy));
+    }
+
+    fn kill_current(&self) {
+        let pid = self.pid.lock().ok().and_then(|mut slot| slot.take());
+        if let Some(pid) = pid {
+            crate::process::kill_tree(pid);
+        }
+    }
+}
+
+fn build_shell(command: &str) -> Command {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("cmd.exe");
+        cmd.arg("/c").arg(command);
+        cmd
+    }
+    #[cfg(not(windows))]
+    {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c").arg(command);
+        cmd
+    }
+}
+
+fn read_all(mut stream: impl Read) -> String {
+    let mut text = String::new();
+    let _ = stream.read_to_string(&mut text);
+    text
+}
+
+fn run_command(
+    command: String,
+    logs: LogQueue,
+    pid: Arc<Mutex<Option<u32>>>,
+    busy: Arc<AtomicBool>,
+) {
+    logs.push(format!("[cron] 执行: {command}"));
+    let mut cmd = build_shell(&command);
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    crate::process::configure_child(&mut cmd);
+
+    match cmd.spawn() {
+        Ok(mut child) => {
+            if let Ok(mut slot) = pid.lock() {
+                *slot = Some(child.id());
+            }
+
+            let stdout = child.stdout.take().map(|s| std::thread::spawn(move || read_all(s)));
+            let stderr = child.stderr.take().map(|s| std::thread::spawn(move || read_all(s)));
+            let status = child.wait();
+
+            let out = stdout
+                .and_then(|handle| handle.join().ok())
+                .unwrap_or_default();
+            let err = stderr
+                .and_then(|handle| handle.join().ok())
+                .unwrap_or_default();
+            let out = out.trim();
+            let err = err.trim();
+            if !out.is_empty() {
+                logs.push(format!("[cron] {out}"));
+            }
+            if !err.is_empty() {
+                logs.push(format!("[cron][err] {err}"));
+            }
+            let code = status
+                .ok()
+                .and_then(|status| status.code())
+                .unwrap_or(-1);
+            logs.push(format!("[cron] 结束 (exit {code})"));
+        }
+        Err(err) => logs.push(format!("[cron] 执行失败: {err}")),
+    }
+
+    if let Ok(mut slot) = pid.lock() {
+        *slot = None;
+    }
+    busy.store(false, Ordering::SeqCst);
+}
+
+/// 每 250 ms 轮询本地时间，命中表达式时执行命令（C# `CronServer`）。
+pub struct CronServer {
+    expression: String,
+    command: String,
+    parse_error: Option<String>,
+    logs: LogQueue,
+    ticker: Option<Arc<Mutex<CronTicker>>>,
+    thread: Option<JoinHandle<()>>,
+    stop: Arc<AtomicBool>,
+    running: bool,
+}
+
+impl CronServer {
+    pub fn new(cfg: CronConfig, logs: LogQueue) -> Self {
+        let (ticker, parse_error) = match CronPattern::parse(&cfg.expression) {
+            Ok(pattern) => (
+                Some(Arc::new(Mutex::new(CronTicker::new(
+                    pattern,
+                    cfg.command.clone(),
+                    logs.clone(),
+                )))),
+                None,
+            ),
+            Err(error) => (None, Some(error)),
+        };
+
+        Self {
+            expression: cfg.expression,
+            command: cfg.command,
+            parse_error,
+            logs,
+            ticker,
+            thread: None,
+            stop: Arc::new(AtomicBool::new(false)),
+            running: false,
+        }
+    }
+
+    /// 测试钩子：按给定时间触发一次（不依赖真实时钟）。
+    #[cfg(test)]
+    fn force_tick(&self, now: &CronNow) {
+        if let Some(ticker) = &self.ticker
+            && let Ok(mut ticker) = ticker.lock()
+        {
+            ticker.tick(now);
+        }
+    }
+}
+
+impl ServerHost for CronServer {
+    fn name(&self) -> &'static str {
+        "Cron server"
+    }
+
+    fn port(&self) -> u16 {
+        0
+    }
+
+    fn is_running(&self) -> bool {
+        self.running
+    }
+
+    fn start(&mut self) -> Result<(), ServerError> {
+        if self.running {
+            return Ok(());
+        }
+
+        if let Some(error) = &self.parse_error {
+            self.logs.push(format!("Cron 表达式无效：{error}"));
+            return Ok(());
+        }
+
+        if self.command.trim().is_empty() {
+            self.logs
+                .push("执行命令为空，Cron 服务器已就绪但不会执行任务");
+        }
+
+        let ticker = self
+            .ticker
+            .clone()
+            .expect("表达式有效时构造了 ticker");
+        let stop = self.stop.clone();
+        self.thread = Some(std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                let now = CronNow::local();
+                if let Ok(mut ticker) = ticker.lock() {
+                    ticker.tick(&now);
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }));
+
+        self.running = true;
+        self.logs
+            .push(format!("Cron server started ({})", self.expression));
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        if !self.running && self.thread.is_none() {
+            return;
+        }
+
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(ticker) = &self.ticker
+            && let Ok(ticker) = ticker.lock()
+        {
+            ticker.kill_current();
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        self.running = false;
+        self.logs.push("Cron server stopped");
+    }
+}
+
+impl Drop for CronServer {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CronNow, CronPattern};
+    use super::{CronConfig, CronNow, CronPattern, CronTicker, CronServer};
+    use crate::{LogQueue, ServerHost};
+    use std::time::{Duration, Instant};
 
     fn now(minute: u8, hour: u8, day: u8, month: u8, weekday: u8) -> CronNow {
         CronNow {
@@ -289,5 +559,131 @@ mod tests {
         assert!((1..=31).contains(&now.day), "{now:?}");
         assert!(now.weekday <= 6, "{now:?}");
         assert!(now.hour <= 23 && now.minute <= 59 && now.second <= 59);
+    }
+
+    /// 轮询等待日志出现指定子串（最多 5 s）。
+    fn wait_log(logs: &LogQueue, needle: &str) -> Vec<String> {
+        let started = Instant::now();
+        let mut lines = Vec::new();
+        while started.elapsed() < Duration::from_secs(5) {
+            lines.extend(logs.drain());
+            if lines.iter().any(|line| line.contains(needle)) {
+                return lines;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("日志未出现 {needle:?}: {lines:?}");
+    }
+
+    #[test]
+    fn invalid_expression_leaves_server_stopped() {
+        let logs = LogQueue::new();
+        let mut server = CronServer::new(
+            CronConfig {
+                expression: "* * * *".into(),
+                command: "echo x".into(),
+            },
+            logs.clone(),
+        );
+        server.start().unwrap();
+        assert!(!server.is_running());
+        let lines = logs.drain();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("Cron 表达式无效：cron 表达式必须是 5 段")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn empty_command_starts_and_stops() {
+        let logs = LogQueue::new();
+        let mut server = CronServer::new(
+            CronConfig {
+                expression: "* * * * *".into(),
+                command: "  ".into(),
+            },
+            logs.clone(),
+        );
+        server.start().unwrap();
+        assert!(server.is_running());
+        let lines = logs.drain();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("执行命令为空，Cron 服务器已就绪但不会执行任务")),
+            "{lines:?}"
+        );
+
+        server.stop();
+        assert!(!server.is_running());
+        assert!(logs.drain().iter().any(|line| line == "Cron server stopped"));
+    }
+
+    #[test]
+    fn runs_at_most_once_per_minute() {
+        let logs = LogQueue::new();
+        let mut ticker = CronTicker::new(
+            CronPattern::parse("* * * * *").unwrap(),
+            "echo wp8-cron-test".into(),
+            logs.clone(),
+        );
+        let now = now(30, 12, 2, 12, 3);
+        ticker.tick(&now);
+        ticker.tick(&now);
+
+        let lines = wait_log(&logs, "[cron] 结束 (exit 0)");
+        let runs = lines
+            .iter()
+            .filter(|line| line.starts_with("[cron] 执行:"))
+            .count();
+        assert_eq!(runs, 1, "{lines:?}");
+        assert!(
+            lines.iter().any(|line| line == "[cron] wp8-cron-test"),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn skips_when_second_is_not_zero() {
+        let logs = LogQueue::new();
+        let mut ticker = CronTicker::new(
+            CronPattern::parse("* * * * *").unwrap(),
+            "echo should-not-run".into(),
+            logs.clone(),
+        );
+        let mut now = now(30, 12, 2, 12, 3);
+        now.second = 1;
+        ticker.tick(&now);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(logs.drain().is_empty());
+    }
+
+    #[test]
+    fn stop_kills_running_command() {
+        let logs = LogQueue::new();
+        let command = if cfg!(windows) {
+            "ping -n 30 127.0.0.1 >nul"
+        } else {
+            "sleep 30"
+        };
+        let mut server = CronServer::new(
+            CronConfig {
+                // 只在 1 月 1 日 00:00 命中，避免后台轮询线程干扰本次强制触发。
+                expression: "0 0 1 1 *".into(),
+                command: command.into(),
+            },
+            logs.clone(),
+        );
+        server.start().unwrap();
+        server.force_tick(&now(0, 0, 1, 1, 4));
+        wait_log(&logs, "[cron] 执行:");
+
+        let started = Instant::now();
+        server.stop();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(!server.is_running());
+        assert!(logs.drain().iter().any(|line| line == "Cron server stopped"));
     }
 }
