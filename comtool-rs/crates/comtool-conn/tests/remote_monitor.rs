@@ -78,3 +78,80 @@ fn format_omits_hidden_and_missing_segments() {
     let no_cpu = MonitorOptions { show_cpu: false, ..all };
     assert!(!snap.format(no_cpu).contains("42%"));
 }
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+use comtool_conn::remote_monitor::{MonitorEngine, SampleOutcome, spawn_monitor, MonitorEvent};
+
+#[test]
+fn engine_first_sample_has_no_rate_then_uses_deltas() {
+    let mut engine = MonitorEngine::new();
+    let t0 = Instant::now();
+    let first = engine.poll(&|| Ok(SAMPLE.to_string()), t0);
+    let SampleOutcome::Snapshot(first) = first else { panic!("first") };
+    assert!(first.cpu_percent.is_none());
+    assert!(first.net_up_mbps.is_none());
+    assert!(first.net_down_mbps.is_none());
+
+    let second_raw = SAMPLE.replace("cpu  10 0 5 80 5", "cpu  20 0 5 80 5");
+    let second = engine.poll(&|| Ok(second_raw.clone()), t0 + Duration::from_secs(2));
+    let SampleOutcome::Snapshot(second) = second else { panic!("second") };
+    assert_eq!(second.cpu_percent, Some(100.0), "dTotal=10、dIdle=0");
+    assert_eq!(second.net_up_mbps, Some(0.0));
+    assert_eq!(second.net_down_mbps, Some(0.0));
+}
+
+#[test]
+fn two_consecutive_failures_stop_one_is_tolerated() {
+    let mut engine = MonitorEngine::new();
+    let t0 = Instant::now();
+    assert_eq!(engine.poll(&|| Err("boom".into()), t0), SampleOutcome::Skip);
+    assert_eq!(
+        engine.poll(&|| Err("boom".into()), t0 + Duration::from_secs(2)),
+        SampleOutcome::Failed("transport")
+    );
+
+    let mut engine = MonitorEngine::new();
+    assert_eq!(engine.poll(&|| Ok(String::new()), t0), SampleOutcome::Skip);
+    assert_eq!(
+        engine.poll(&|| Ok("not linux".into()), t0 + Duration::from_secs(2)),
+        SampleOutcome::Failed("unsupported")
+    );
+}
+
+#[test]
+fn success_resets_failure_counter() {
+    let mut engine = MonitorEngine::new();
+    let t0 = Instant::now();
+    assert_eq!(engine.poll(&|| Err("x".into()), t0), SampleOutcome::Skip);
+    assert!(matches!(
+        engine.poll(&|| Ok(SAMPLE.to_string()), t0 + Duration::from_secs(1)),
+        SampleOutcome::Snapshot(_)
+    ));
+    assert_eq!(
+        engine.poll(&|| Err("x".into()), t0 + Duration::from_secs(2)),
+        SampleOutcome::Skip
+    );
+}
+
+#[test]
+fn spawn_monitor_pushes_snapshot_and_stops() {
+    let calls = AtomicUsize::new(0);
+    let source: comtool_conn::remote_monitor::ExecSource =
+        std::sync::Arc::new(move |_| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok(SAMPLE.to_string())
+        });
+    let mut handle = spawn_monitor(source, Duration::from_millis(10));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut got = false;
+    while Instant::now() < deadline {
+        if let Some(MonitorEvent::Snapshot(_)) = handle.try_recv() {
+            got = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(got, "expected a snapshot event");
+    handle.stop();
+}

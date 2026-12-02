@@ -1,7 +1,11 @@
 //! 远程监控：`MON_*` 采集解析、差分与状态行格式
 //! （C# `RemoteMetricsParser` / `MonitorSnapshot` 对等）。
 
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use comtool_core::RemoteMonitorConfig;
 
@@ -304,4 +308,177 @@ pub fn format_uptime(seconds: f64) -> String {
         return format!("{} min", (seconds / 60.0) as i64);
     }
     format!("{} s", seconds as i64)
+}
+
+// ---- 轮询引擎与后台句柄 ----
+
+/// 一次轮询的判定结果。
+#[derive(Debug, Clone, PartialEq)]
+pub enum SampleOutcome {
+    Snapshot(MonitorSnapshot),
+    /// 本轮失败但未达停止阈值（或本轮为首次基线）。
+    Skip,
+    /// 连续失败达到阈值，调用方应停止轮询。
+    Failed(&'static str),
+}
+
+/// 由连接层提供的单次 exec 实现。
+pub type ExecSource = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+
+/// 轮询引擎：维护相邻采样基线并应用连续失败策略（C# `RemoteMonitor`）。
+#[derive(Debug, Default)]
+pub struct MonitorEngine {
+    prev_cpu: Option<(i64, i64)>,
+    prev_net: Option<(i64, i64)>,
+    prev_sample: Option<Instant>,
+    failures: u32,
+}
+
+impl MonitorEngine {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 清空差分基线与失败计数（对应 C# `Start` 的重置）。
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// 拉取并解析一轮采样；`now` 仅用于网络速率的时间差。
+    pub fn poll(
+        &mut self,
+        source: &dyn Fn() -> Result<String, String>,
+        now: Instant,
+    ) -> SampleOutcome {
+        let raw = match source() {
+            Ok(raw) => raw,
+            Err(_) => return self.fail("transport"),
+        };
+        let data = parse_dump(&raw);
+        if !data.has_any_section() {
+            return self.fail("unsupported");
+        }
+
+        self.failures = 0;
+
+        let cpu_percent = cpu_delta(self.prev_cpu, data.cpu);
+        if data.cpu.is_some() {
+            self.prev_cpu = data.cpu;
+        }
+
+        let (net_up_mbps, net_down_mbps) = if data.net.is_some() {
+            // 首次只有基线，速率为 null（spec §3.1）。
+            let rates = if self.prev_net.is_some() {
+                let dt = self
+                    .prev_sample
+                    .map_or(0.0, |prev| (now - prev).as_secs_f64());
+                let (up, down) = net_rate(self.prev_net, data.net, dt);
+                (Some(up), Some(down))
+            } else {
+                (None, None)
+            };
+            self.prev_net = data.net;
+            self.prev_sample = Some(now);
+            rates
+        } else {
+            (None, None)
+        };
+
+        SampleOutcome::Snapshot(MonitorSnapshot {
+            host: data.host,
+            cpu_percent,
+            ram: data
+                .mem
+                .map(|(total, used)| (used as f64 / 1_048_576.0, total as f64 / 1_048_576.0)),
+            net_up_mbps,
+            net_down_mbps,
+            uptime: data.uptime_seconds,
+            partitions: data.partitions,
+        })
+    }
+
+    fn fail(&mut self, reason: &'static str) -> SampleOutcome {
+        self.failures += 1;
+        if self.failures >= MAX_CONSECUTIVE_FAILURES {
+            SampleOutcome::Failed(reason)
+        } else {
+            SampleOutcome::Skip
+        }
+    }
+}
+
+/// 后台线程推给 UI 的事件。
+#[derive(Debug, Clone, PartialEq)]
+pub enum MonitorEvent {
+    Snapshot(MonitorSnapshot),
+    Failed(&'static str),
+}
+
+/// 后台轮询句柄；`Drop` 或 `stop` 停止线程。
+pub struct MonitorHandle {
+    rx: Receiver<MonitorEvent>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl MonitorHandle {
+    pub fn try_recv(&self) -> Option<MonitorEvent> {
+        self.rx.try_recv().ok()
+    }
+
+    pub fn stop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for MonitorHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// 启动后台轮询线程：立即采样一次，之后按 `interval` 重复。
+pub fn spawn_monitor(source: ExecSource, interval: Duration) -> MonitorHandle {
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop);
+    let (tx, rx) = mpsc::channel();
+    let thread = std::thread::Builder::new()
+        .name("remote-monitor".into())
+        .spawn(move || {
+            let mut engine = MonitorEngine::new();
+            loop {
+                if thread_stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                match engine.poll(&|| source(DUMP_SCRIPT), Instant::now()) {
+                    SampleOutcome::Snapshot(snapshot) => {
+                        if tx.send(MonitorEvent::Snapshot(snapshot)).is_err() {
+                            return;
+                        }
+                    }
+                    SampleOutcome::Failed(reason) => {
+                        let _ = tx.send(MonitorEvent::Failed(reason));
+                        return;
+                    }
+                    SampleOutcome::Skip => {}
+                }
+                let deadline = Instant::now() + interval;
+                while Instant::now() < deadline {
+                    if thread_stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let remain = deadline.saturating_duration_since(Instant::now());
+                    std::thread::sleep(remain.min(Duration::from_millis(25)));
+                }
+            }
+        })
+        .expect("spawn remote-monitor thread");
+    MonitorHandle {
+        rx,
+        stop,
+        thread: Some(thread),
+    }
 }
