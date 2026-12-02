@@ -51,7 +51,7 @@
   - `ServerSettings { http, tftp, ftp, ssh, telnet, nfs, vnc, cron, iperf, extra }`
 - Defaults 对齐 C#：NFS 2049；VNC 5900 / `httpPort` 5800；Cron `*/5 * * * *` / 空命令 / `startWithApp=false`；Iperf 5201；四段运行时限均开、3600 s。
 
-- [ ] **Step 1: 更新失败测试**
+- [x] **Step 1: 更新失败测试**
 
 在 `defaults_match_csharp` 追加四段断言：
 
@@ -120,16 +120,16 @@ fn nfs_vnc_cron_iperf_typed_and_unknown_section_kept() {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `export PATH="$HOME/.cargo/bin:$PATH"; cargo test -p comtool-core --test server_settings`
 Expected: 编译失败（新类型不存在）。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 仿照 `SshServerSettings` 写四个结构体与 `Default`；`ServerSettings` 增加 `#[serde(default)] pub nfs/vnc/cron/iperf`。字段顺序照 C#（VNC 为 port、password、http_port）。新增 `def_nfs_port`、`def_vnc_port`、`def_vnc_http_port`、`def_iperf_port`、`def_cron_expression`。
 
-- [ ] **Step 4: 通过并提交**
+- [x] **Step 4: 通过并提交**
 
 Run: `cargo test -p comtool-core`
 Expected: 全部通过。
@@ -154,7 +154,7 @@ git commit -m "feat(rust): 显式建模 NFS/VNC/Cron/Iperf 服务器配置（M3-
   - `CronNow { year: i32, month: u8, day: u8, weekday: u8, hour: u8, minute: u8, second: u8 }`
   - `CronNow::local() -> CronNow`（Windows `GetLocalTime`；其他平台 UTC，与 `servers_ui::format_log_line` 口径一致）
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `cron.rs` 尾部测试：
 
@@ -209,12 +209,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p comtool-servers cron`
 Expected: 编译失败（模块不存在）。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `lib.rs` 增加 `pub mod cron;`。实现要点：
 
@@ -226,7 +226,7 @@ Expected: 编译失败（模块不存在）。
 - `matches`：minute/hour 直接用；day 用 `day-1`、month 用 `month-1`、weekday 直接。
 - `CronNow::local()`：Windows 用 `GetLocalTime`（结构同 `servers_ui` 的 `SYSTEMTIME`，字段 `wYear/wMonth/wDayOfWeek/wDay/wHour/wMinute/wSecond`）；其他平台用 `SystemTime::duration_since(UNIX_EPOCH)` 换算 UTC 年月日：`days = secs / 86400`，`weekday = (days + 4) % 7`（1970-01-01 为周四），再用 Howard Hinnant `civil_from_days` 算法得 year/month/day。
 
-- [ ] **Step 4: 通过并提交**
+- [x] **Step 4: 通过并提交**
 
 Run: `cargo test -p comtool-servers cron`
 Expected: 4 个测试通过。
@@ -247,7 +247,7 @@ git commit -m "feat(rust): Cron 表达式解析与匹配（M3-WP8 T2）"
 **Interfaces:**
 - Produces: `CronConfig { expression: String, command: String }`；`CronServer::new(cfg, logs) -> Self`；`CronServer` 实现 `ServerHost`（`port()` 恒 0）。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在同文件测试模块追加：
 
@@ -336,12 +336,12 @@ fn stop_kills_running_command() {
 
 （`from_parts` 仅 `pub(crate)`，供测试把已触发的 ticker 交给停止逻辑。）
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p comtool-servers cron`
 Expected: 编译失败（`CronTicker`/`CronServer` 未完成）。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - `CronTicker` 字段：`pattern`、`command`、`logs`、`last_minute: Option<(i32, u8, u8, u8, u8)>`、`busy: Arc<AtomicBool>`、`pid: Arc<Mutex<Option<u32>>>`、`stopping: Arc<AtomicBool>`。
 - `tick(&mut self, now: &CronNow)`：`now.second == 0`、键不等于 `last_minute`、`pattern.matches(now)`、`!busy` 四条同时成立时更新键；命令非空则以 `busy.swap(true)` 抢占并 `thread::spawn(run_command)`。
@@ -352,7 +352,7 @@ Expected: 编译失败（`CronTicker`/`CronServer` 未完成）。
 - `stop`：置 stop 与 stopping，kill_current，join 线程，写 `Cron server stopped`。
 - `Drop` 调 `stop`。
 
-- [ ] **Step 4: 通过并提交**
+- [x] **Step 4: 通过并提交**
 
 Run: `cargo test -p comtool-servers cron`
 Expected: 8 个 cron 测试通过（4 解析 + 4 调度）。
@@ -383,7 +383,7 @@ git commit -m "feat(rust): Cron 调度与命令执行（M3-WP8 T3）"
   - `IperfServer::new(cfg, logs) -> Self`，实现 `ServerHost`
   - `find_binary(explicit: Option<&Path>) -> Option<PathBuf>`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `iperf_binary.rs`：
 
@@ -473,12 +473,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p comtool-app iperf_binary; cargo test -p comtool-servers iperf`
 Expected: 编译失败。
 
-- [ ] **Step 3: 复制资产并实现**
+- [x] **Step 3: 复制资产并实现**
 
 ```bash
 mkdir -p comtool-rs/crates/comtool-app/assets/iperf3
@@ -498,7 +498,7 @@ cp avalonia/third_party/iperf3/LICENSE comtool-rs/crates/comtool-app/assets/iper
   - `stop`：置 stopping，kill pid（Windows `taskkill /PID {pid} /T /F`，Unix `kill -9`），running=false，写 `iperf 已停止`；未启动时直接返回。
   - `Drop` 调 `stop`。
 
-- [ ] **Step 4: 通过并提交**
+- [x] **Step 4: 通过并提交**
 
 Run: `cargo test -p comtool-app iperf_binary && cargo test -p comtool-servers iperf`
 Expected: 4 个测试通过。
@@ -521,7 +521,7 @@ git commit -m "feat(rust): 捆绑 iperf3 与子进程服务器引擎（M3-WP8 T4
 - Consumes: `CronConfig`、`CronServer`、`IperfConfig`、`IperfServer`、`iperf_binary::locate`、四个新设置结构。
 - Produces: `local_ip() -> String`；`ServerKind::is_implemented` 覆盖除 NFS/VNC 外的 7 行；九个面板。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `servers_ui.rs` 测试模块：
 
@@ -588,12 +588,12 @@ fn cron_autostart_with_app() {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p comtool-app cron_placeholder_and_start_behaviour`
 Expected: 失败（Cron 仍写「暂未实现（M3）」）。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `servers_ui.rs`：
 
@@ -627,7 +627,7 @@ Expected: 失败（Cron 仍写「暂未实现（M3）」）。
   - `draw_iperf_settings`：三行说明 + 运行时限。
 - 文案照 C#：Cron 说明 `这是一个用于 COMTool 的简单 Cron 服务器。` / `- COMTool 停止时，该服务器无法运行` / `- 定时表达式与执行命令在下方编辑`；Iperf 说明 `这是一个用于 COMTool 的简单 Iperf 服务器。` / `您可通过运行以下命令来测试另一台电脑和此电脑之间的带宽:` / `iperf -c <MyComputerIpAddress>`。
 
-- [ ] **Step 4: 通过并提交**
+- [x] **Step 4: 通过并提交**
 
 Run: `cargo test -p comtool-app && cargo clippy -p comtool-app --all-targets -- -D warnings`
 Expected: 全部通过，无告警。
@@ -662,19 +662,19 @@ git commit -m "feat(rust): Cron/Iperf 接入管理窗口与四个面板（M3-WP8
 8. `tools/vm-rust-deploy.py`：`PS1S` 增加 `capture-wp8.ps1`；新增 `step_wp8()`：
    - 先执行 `netsh advfirewall firewall add rule name=COMToolWp8Iperf dir=in action=allow protocol=TCP localport=5201`（已存在则忽略），结束后删除规则。
    - `schtasks /create ... /ru zhangrui /it /f` + `/run`，轮询 `vm-wp8-log` 到 `WP8-IPERF-READY`。
-   - 本机运行 `iperf3 -c 172.16.66.163 -p 5201 -t 5`，捕获输出；要求出现 `receiver` 行，记录 sender/receiver 速率。
+   - 本机运行 `iperf3 -c 172.16.66.163 -p 5201 -t 2`，捕获输出；要求出现 `receiver` 行，记录 sender/receiver 速率。
    - 写 `D:\Users\zhangrui\wp8-hold-done`；继续轮询到 `WP8-DONE`；删除任务。
    - 校验远端 `wp8-cron-ok.txt` 内容为 `wp8-cron-ok`。
    - 拉取四张 PNG 到 `/tmp/opencode/vm-rust-artifacts/`。
    - 任一 `WP8-FAIL`/`WP8-ERROR`、缺 receiver 行、缺 cron 文件均失败退出。
 
 **验收判据：**
-- `wp8-cron.png`：Cron 面板可见表达式 `* * * * *`、命令、自启勾选与 3600 秒；日志含 `Cron server started`、`[cron] 执行:`、`[cron] wp8-cron-ok`、`[cron] 结束 (exit 0)`。
+- `wp8-cron.png`：Cron 面板可见表达式 `* * * * *`、命令、自启勾选与 3600 秒；日志含 `Cron server started`、`[cron] 执行:`、`[cron] 结束 (exit 0)`；命令写入的 `wp8-cron-ok.txt` 内容为 `wp8-cron-ok`（命令把标准输出重定向到文件，故日志不出现该串）。
 - `wp8-nfs.png` / `wp8-vnc.png`：面板文案齐全，日志含对应「暂未实现」行，左侧行仍为未运行。
 - `wp8-iperf.png`：面板说明与运行时限；日志含 `iperf 已启动: iperf3.exe -s -p 5201` 与本机客户端的连接/吞吐行。
 - Linux `iperf3` 输出含 `sender` 与 `receiver` 汇总。
 
-- [ ] **Step 1: 实现脚本与步骤，提交**
+- [x] **Step 1: 实现脚本与步骤，提交**
 
 ```bash
 git add comtool-rs/deploy/capture-wp8.ps1 tools/vm-rust-deploy.py
@@ -689,27 +689,27 @@ git commit -m "test(rust): WP8 四面板截图与 Iperf 实测脚本（M3-WP8 T6
 - Modify: `docs/superpowers/plans/2026-12-02-comtool-rust-m3-wp8.md`（本文件）
 - Modify: `docs/superpowers/specs/2026-11-30-comtool-rust-parity-roadmap.md`
 
-- [ ] **Step 1: 本机验证**
+- [x] **Step 1: 本机验证**
 
 Run: `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`
 Expected: 全部通过；记录测试目标数与通过数。
 
 本机 Cron 冒烟：配置 `cronExpression="* * * * *"`、`command="echo local-cron-ok"`，启动 `target/debug/comtool-app`（Xvfb `:99`），等待日志出现 `[cron] local-cron-ok` 后停止。
 
-- [ ] **Step 2: VM 验证**
+- [x] **Step 2: VM 验证**
 
 Run: `python3 tools/vm-rust-deploy.py source`、`build`、`selftest`、`wp8`
 Expected: release 构建成功、自检通过、四张截图与 iperf `receiver` 行齐全。
 
-- [ ] **Step 3: 回填**
+- [x] **Step 3: 回填**
 
 记录：提交表、本机/VM 测试数、exe 字节数、四张截图大小与 SHA-256、`iperf3` 输出摘要、Cron 文件内容、与 C# 的差异（分钟键去重、iperf3 分发）。
 
-- [ ] **Step 4: 更新路线图**
+- [x] **Step 4: 更新路线图**
 
 M3 验收线的 Iperf、Cron、NFS/VNC 三条加完成备注（日期、命令、截图）。
 
-- [ ] **Step 5: 提交并推送**
+- [x] **Step 5: 提交并推送**
 
 ```bash
 git add docs/superpowers/plans/2026-12-02-comtool-rust-m3-wp8.md docs/superpowers/specs/2026-11-30-comtool-rust-parity-roadmap.md
@@ -719,6 +719,54 @@ git push origin feature/rust-port
 
 ---
 
-## 实施回填（待完成）
+## 实施回填（2026-12-02）
 
-（执行完毕后填写提交表、测试数、截图、iperf 实测与偏差。）
+| 任务 | 提交 | 内容 |
+|---|---|---|
+| 计划 + T1 | `7c29982` | `servers.nfs/vnc/cron/iperf` 显式建模与默认值（`server_settings` 6 项通过；计划随本提交入库） |
+| T2 | `532d17c` | Cron 表达式解析与匹配（5 段、错误文案逐字、AND 语义、制表符不分隔；5 项单元测试） |
+| T3 | `def3086` | Cron 调度与命令执行（250 ms 轮询、分钟键去重、整树停止；cron 共 10 项测试） |
+| T4 | `a830964` | Iperf 查找与子进程引擎、随包 `iperf3`/`cygwin1.dll`、进程组停止（4 项 iperf + 1 项释放测试） |
+| T5 | `f831c83` | Cron/Iperf 接入管理窗口、四面板、Cron 自启（3 项窗口/自启测试） |
+| T6 | `6913a7c` | 四面板截图与 Iperf 实测脚本（`capture-wp8.ps1`、`vm-rust-deploy.py wp8`） |
+| 稳定测试 | `5227660` | 消除 Iperf 测试对子进程退出时序的假设（连续 20 次与 3 轮全量均通过） |
+| Windows 构建 | `5339b02` | 清理新增代码在 Windows 下的未用导入（`cron.rs`、`servers_ui.rs`） |
+
+### 本机验证
+
+- `cargo test --workspace`：42 个测试目标，408 项通过，0 失败。
+- `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
+- 本机 Cron 冒烟：Xvfb `:99` 启动 `target/debug/comtool-app`，配置 `cronExpression="* * * * *"`、`command="echo local-cron-ok > /tmp/opencode/wp8-cron-local.txt"`、`startWithApp=true`；58 s 后文件内容为 `local-cron-ok`。
+- 本机 Iperf：随包查找逻辑、逐行转发、意外退出与整树停止由单元测试覆盖（测试替身脚本模拟 `iperf3`）。
+
+### VM 验证（172.16.66.163，Server 2019）
+
+- release 构建成功，`comtool-app.exe` 32,130,560 字节，部署至 `C:\Users\zhangrui\COMTool-Rust\`。
+- 自检：`--selftest-smoke` 与 `--selftest-replay-raw4` 均通过。
+- `python3 tools/vm-rust-deploy.py wp8` 在会话 1 执行，防火墙临时放行 TCP 5201，结束后删除规则与计划任务：
+  - Cron：`startWithApp=true` 自启；日志含 `Cron server started (* * * * *)`、`[cron] 执行: echo wp8-cron-ok> D:\Users\zhangrui\wp8-cron-ok.txt`、`[cron] 结束 (exit 0)`；`wp8-cron-ok.txt` 内容为 `wp8-cron-ok`。
+  - NFS/VNC：点击启动后各写一行「暂未实现」，左侧行保持未运行。
+  - Iperf：随包 `iperf3.exe` 监听 5201；Linux 主机 `172.16.66.48` 以 `iperf3 -c 172.16.66.163 -p 5201 -t 2` 实测，sender 17.1 MBytes / 71.7 Mbits/sec，receiver 15.5 MBytes / 64.9 Mbits/sec；服务端日志含 `iperf 已启动: iperf3.exe -s -p 5201`、`Server listening on 5201 (test #1)`、`Accepted connection from 172.16.66.48` 与 receiver 汇总。
+
+### 截图
+
+均为 1920×1080 合成图（主窗 + Servers management 窗口 `PrintWindow`），位于 `/tmp/opencode/vm-rust-artifacts/`。
+
+| 文件 | 内容 | 大小 | SHA-256 |
+|---|---|---|---|
+| `wp8-cron.png` | Cron 面板：`* * * * *`、命令、自启勾选、运行时限 3600 秒；日志含启动、执行与 `结束 (exit 0)` | 99,483 B | `867049110a235aa156665869a395366e660025faa56d5aafa902681ffb8b327c` |
+| `wp8-nfs.png` | NFS 面板（标题带「实验性」）：五行说明、运行时限；日志含「NFS 服务器暂未实现」 | 93,272 B | `3f7047602df2b6316e0d09d35099861cc362927410d419d5071b8a7f48dd4239` |
+| `wp8-vnc.png` | VNC 面板：密码、端口 5900、HTTP 端口 5800、`http://172.16.66.163:5800` 超链接；日志含「VNC 服务器暂未实现」 | 91,592 B | `e26238674e8534ab18a51ae7fd551cc276dba82ed105b5275aef3a65e1475997` |
+| `wp8-iperf.png` | Iperf 面板：说明、运行时限；日志含启动行、`test #1`、客户端连接与 receiver 64.9 Mbits/sec | 113,463 B | `92e9cd8208d2980af8f0dc34d01795cc8d5b988d27835caddb94778529b5df71` |
+
+### 行为说明与偏离
+
+- Cron 命中条件保留 C# 的 `second == 0`，另以 `(年, 月, 日, 时, 分)` 去重。C# 在秒为 0 的窗口内每次轮询都会再次执行同一分钟的任务；Rust 每分钟只执行一次。此为有意偏离，避免同一任务在一秒内重复派生子进程。
+- Cron 命令经 `cmd.exe /c`（Windows）或 `/bin/sh -c`（Unix）执行；stdout/stderr 各整段 trim 后写 `[cron]` / `[cron][err]` 日志，结束追加 `[cron] 结束 (exit N)`。停止时结束整棵进程树，等待线程退出。
+- Iperf 二进制查找：显式路径（随包释放结果或测试替身）只校验文件存在，不回落到 PATH；未指定时依次搜索 exe 目录与 PATH 中的 `iperf3.exe`/`iperf.exe`（Unix 去掉 `.exe`）。C# `IperfBinary` 固定从 exe 目录释放并调用，二者在随包路径上一致。
+- 随包 iperf3 取自 C# 资产，Windows 释放到 `<exe目录>/iperf3/`，与 C# 同路径；`LICENSE` 随仓库保存（BSD-3-Clause）。释放失败不 panic，退回 PATH 查找。
+- 子进程停止用进程组：Unix `process_group(0)` 后 `kill -9 -- -pid`，Windows `taskkill /PID <pid> /T /F`；C# 为 `Process.Kill(entireProcessTree: true)`。产品行为一致，机制按平台实现。
+- 截图脚本的就绪探测用系统监听表（`Get-NetTCPConnection -State Listen`）而非 TCP 连接。iperf3 把任何 TCP 连接都计为一次 test，裸连接探测会写入 `unable to receive cookie` 并消耗 `test #1`；探测方式属验收脚本差异，不影响产品行为。脚本每阶段结束额外结束残留 `iperf3.exe`，避免下一阶段端口被占。
+- Iperf 客户端为 172.16.66.48 的 Linux 主机，验收线原写「板端 `iperf3 -c <VM-IP>`」；板端客户端在硬件到位后补测，本次以同网段主机替代并记录速率。
+- C# 同参对比按预登记偏离 2 执行：不操作 10.0.9.2，改以独立客户端（Linux `iperf3`、系统日志与文件校验）和 C# 源码逐条核对。
+- VM release 构建仍输出 8 条既有告警（`comtool-conn/src/sftp.rs`、`comtool-app/src/smoke.rs`、`comtool-app/src/app.rs`），均非本 WP 新增代码；本 WP 引入的未用导入已在 `5339b02` 清理，本机 `clippy -D warnings` 通过。
