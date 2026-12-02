@@ -205,13 +205,36 @@ function SendLine([string]$text) {
     [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
     Start-Sleep -Milliseconds 700
 }
-function PickScheme([int]$y) {
-    [WinCap]::Click(20, 46)
-    Start-Sleep -Milliseconds 700
-    [WinCap]::Click(70, 139)
-    Start-Sleep -Milliseconds 700
-    [WinCap]::Click(200, $y)
-    Start-Sleep -Milliseconds 1200
+function CurrentScheme {
+    $raw = [System.IO.File]::ReadAllText("$cfgdir\config.json")
+    return ($raw | ConvertFrom-Json).terminal.syntaxHighlight
+}
+# 菜单行位置随布局在三种取值间漂移（实测），按候选集逐个尝试，以 config.json 为准。
+function PickScheme([string]$expect) {
+    $rows = @()
+    switch ($expect) {
+        "default"       { $rows = @(@(139,139),@(147,147),@(139,170),@(147,170)) }
+        "error_warning" { $rows = @(@(139,158),@(147,170),@(147,194),@(139,170)) }
+        "unix_shell"    { $rows = @(@(139,177),@(147,193),@(147,216),@(139,196)) }
+        "cisco"         { $rows = @(@(139,196),@(147,216),@(147,239),@(139,215)) }
+        "sql"           { $rows = @(@(139,215),@(147,239),@(147,262),@(139,234)) }
+        "standard"      { $rows = @(@(139,234),@(147,262),@(147,286),@(139,215)) }
+    }
+    for ($i = 0; $i -lt $rows.Count; $i++) {
+        # 先点终端空白处收起可能已开的菜单
+        [WinCap]::Click(1500, 850)
+        Start-Sleep -Milliseconds 400
+        [WinCap]::Click(20, 46)
+        Start-Sleep -Milliseconds 700
+        [WinCap]::Click(70, $rows[$i][0])
+        Start-Sleep -Milliseconds 700
+        [WinCap]::Click(200, $rows[$i][1])
+        Start-Sleep -Milliseconds 1200
+        $got = CurrentScheme
+        W ("pick $expect try$i main=$($rows[$i][0]) sub=$($rows[$i][1]) -> $got")
+        if ($got -eq $expect) { return }
+    }
+    W ("WP3-FAIL scheme switch: want " + $expect + " got " + (CurrentScheme))
 }
 
 taskkill /f /im comtool-app.exe 2>$null | Out-Null
@@ -234,7 +257,7 @@ Start-Sleep -Milliseconds 900
 CompositeShot "m4-wp3-keyword" $p
 
 W "phase: unix_shell"
-PickScheme 177
+PickScheme "unix_shell"
 [WinCap]::Click(1000, 500)
 Start-Sleep -Milliseconds 500
 SendLine "clear"
@@ -253,7 +276,7 @@ if ($j.terminal.future -ne $true) { W "WP3-FAIL terminal.future lost" }
 if ($j.unknownKey -ne 1) { W "WP3-FAIL unknownKey lost" }
 
 W "phase: standard"
-PickScheme 234
+PickScheme "standard"
 [WinCap]::Click(1000, 500)
 Start-Sleep -Milliseconds 500
 SendLine "clear"
@@ -265,7 +288,7 @@ Start-Sleep -Milliseconds 900
 CompositeShot "m4-wp3-standard" $p
 
 W "phase: cisco"
-PickScheme 196
+PickScheme "cisco"
 [WinCap]::Click(1000, 500)
 Start-Sleep -Milliseconds 500
 SendLine "clear"
@@ -277,7 +300,7 @@ Start-Sleep -Milliseconds 900
 CompositeShot "m4-wp3-cisco" $p
 
 W "phase: sql"
-PickScheme 215
+PickScheme "sql"
 [WinCap]::Click(1000, 500)
 Start-Sleep -Milliseconds 500
 SendLine "clear"
@@ -287,7 +310,7 @@ Start-Sleep -Milliseconds 900
 CompositeShot "m4-wp3-sql" $p
 
 W "phase: restart persistence"
-PickScheme 177
+PickScheme "unix_shell"
 [WinCap]::Click(1000, 500)
 Start-Sleep -Milliseconds 500
 StopApp $p
