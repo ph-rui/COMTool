@@ -13,3 +13,6 @@ fontdb = { workspace = true }
 image = { workspace = true }
 regex = { workspace = true }
 ttf-parser = { workspace = true }
+
+[dev-dependencies]
+comtool-zmodem = { workspace = true }
