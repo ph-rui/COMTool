@@ -6,10 +6,12 @@
 //! - `fontmap`：字体加载与按字符选字（主字体 + CJK 回退链）
 //! - `cjk`：CJK 宽字符 ink 居中算法（与 C# WideGlyphVerticalOffset 同式）
 //! - `draw`：FrameDraw 帧模型 + CPU 光栅化（像素自检基准）
+//! - `highlight`：六套语法高亮方案与规则引擎
 
 pub mod cjk;
 pub mod draw;
 pub mod fontmap;
+pub mod highlight;
 pub mod keys;
 pub mod selftest;
 pub mod term;
@@ -17,6 +19,7 @@ pub mod term;
 pub use cjk::{CjkOffset, ink_center_em};
 pub use draw::{FrameDraw, GlyphDraw, RasterMetrics, build_frame, rasterize};
 pub use fontmap::{DEFAULT_SIZE_PX, FontKey, FontMetrics, FontSet};
+pub use highlight::{HighlightScheme, HighlightSpan, PALETTE, find_spans};
 pub use keys::{Key, Modifiers, key_to_bytes};
 pub use selftest::{
     CjkState, EXPECTED_LEN, RowMetric, SPLIT_AT, measure_rows, raw4_bytes, replay_raw4,
