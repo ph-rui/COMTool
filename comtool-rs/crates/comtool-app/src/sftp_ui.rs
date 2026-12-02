@@ -304,6 +304,9 @@ fn draw_pane_body(pane: &mut SftpPane, ui: &mut egui::Ui) -> Vec<SftpAct> {
     }
     ui.separator();
 
+    // ── 状态行 + 进度 + 取消 / 冲突面板（固定在面板底部；列表占其余高度）──
+    egui::Panel::bottom("sftp_footer").show(ui, |ui| draw_footer(pane, ui));
+
     // ── 列表区（含 .. 行；空白处右键 = 目录级菜单）──
     let prev_selected = pane.selected.clone();
     let list_scope = ui.scope(|ui| {
@@ -487,6 +490,11 @@ fn draw_pane_body(pane: &mut SftpPane, ui: &mut egui::Ui) -> Vec<SftpAct> {
         pane.delete_armed = false;
     }
 
+    acts
+}
+
+/// 状态行（含进度条 / 取消 / Retry）与冲突应答面板；固定面板底部绘制。
+fn draw_footer(pane: &mut SftpPane, ui: &mut egui::Ui) {
     // ── 状态行 + 进度 + 取消 ──
     ui.horizontal(|ui| {
         ui.add(egui::Label::new(RichText::new(pane.status_text.clone()).small()).truncate());
@@ -551,8 +559,6 @@ fn draw_pane_body(pane: &mut SftpPane, ui: &mut egui::Ui) -> Vec<SftpAct> {
                 });
             });
     }
-
-    acts
 }
 
 /// 行内输入「确定」→ 动作（面板内动作直接执行，app 级动作入队）。
