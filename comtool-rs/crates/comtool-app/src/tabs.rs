@@ -358,13 +358,15 @@ mod tests {
     #[test]
     fn zmodem_plain_bytes_reach_terminal() {
         let (mut tab, tx, _sent) = tab_with_loop();
-        tx.send(b"hello world".to_vec()).unwrap();
+        // 尾字符不能是关键字前缀（"world" 的 "d" 是 disconnected 等的前缀，
+        // 会被着色器暂存 15 ms 后补发）；这里只验证收发 wiring。
+        tx.send(b"hello world!".to_vec()).unwrap();
         tab.pump_rx();
         assert!(
             tab.term
                 .visible_text()
                 .iter()
-                .any(|l| l.contains("hello world"))
+                .any(|l| l.contains("hello world!"))
         );
         assert!(!tab.zmodem.is_active());
     }
@@ -435,5 +437,35 @@ mod tests {
         tab.send_text("中");
         tab.send_key(Key::Enter, Default::default());
         assert!(tab.term.visible_text().iter().any(|l| l.contains("中")));
+    }
+
+    #[test]
+    fn pump_rx_highlights_keywords_and_flushes_pending() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut tab = Tab::new(1, "t", 40, 6, 100, comtool_term::HighlightScheme::Default);
+        tab.conn = Some(Box::new(LoopConn {
+            rx,
+            sent: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        }));
+
+        tx.send(b"err".to_vec()).unwrap();
+        tab.pump_rx();
+        assert!(
+            tab.zmodem.has_pending_keyword(),
+            "err 是 error 的前缀，应仍在暂存"
+        );
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let flushed = tab.zmodem.poll();
+        tab.term.write(&flushed);
+        // 着色器本身已在 keyword 单测覆盖；此处验证不丢字节、能补发。
+        assert!(tab.term.visible_text().join("").contains("err"));
+    }
+
+    #[test]
+    fn binary_chunk_is_not_mutated() {
+        let mut z = TabZmodem::new();
+        let out = z.feed(b"\x00\x01error");
+        assert_eq!(out, b"\x00\x01error".to_vec());
     }
 }

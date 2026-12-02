@@ -8,7 +8,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
 use comtool_zmodem::{
-    Detector, Direction, Session, SessionEvent, TransferResult, ZDLE, ZHeader, temp_output_dir,
+    Detector, Direction, FLUSH_MS, KeywordHighlighter, Session, SessionEvent, TransferResult, ZDLE,
+    ZHeader, temp_output_dir,
 };
 
 /// 检测到 `ZRINIT` 后等待用户选文件。
@@ -42,6 +43,10 @@ pub struct TabZmodem {
     started: Option<Instant>,
     /// 接收会话的临时目录；完成时交给保存流程，失败/取消时删除。
     receive_dir: Option<PathBuf>,
+    /// PTY 明文关键字着色器（与 Zmodem 会话互斥）。
+    keyword: KeywordHighlighter,
+    /// 最后一次普通入站字节的时刻；用于 15 ms 补发暂存前缀。
+    last_inbound: Option<Instant>,
 }
 
 struct Timing {
@@ -70,6 +75,8 @@ impl TabZmodem {
             cancelling: false,
             started: None,
             receive_dir: None,
+            keyword: KeywordHighlighter::new(),
+            last_inbound: None,
         }
     }
 
@@ -104,7 +111,12 @@ impl TabZmodem {
                 }
             }
         }
-        result.terminal
+        let terminal = result.terminal;
+        if terminal.is_empty() {
+            return terminal;
+        }
+        self.last_inbound = Some(Instant::now());
+        self.keyword.transform(&terminal)
     }
 
     fn start_receive(&mut self, remainder: Vec<u8>) {
@@ -164,49 +176,60 @@ impl TabZmodem {
         }
     }
 
-    /// 处理会话事件；返回需要写回终端的残留字节（最多 4096 字节）。
+    /// 处理会话事件并补发关键字暂存；返回需要写回终端的残留字节。
     pub fn poll(&mut self) -> Vec<u8> {
-        let Some(session) = &mut self.session else {
-            return Vec::new();
-        };
-        let events = session.take_events();
         let mut trailing = Vec::new();
-        let mut finished = false;
-        for event in events {
-            match event {
-                SessionEvent::Progress {
-                    name,
-                    sent,
-                    total,
-                    is_send,
-                } => self.update_progress(&name, sent, total, is_send),
-                SessionEvent::Completed(result) => {
-                    trailing = result.trailing.clone();
-                    self.results.push(result);
-                    // 临时目录由保存流程处理（成功移动后删除）。
-                    self.receive_dir = None;
-                    finished = true;
-                }
-                SessionEvent::Failed(message) => {
-                    self.status = Some(format!("ZMODEM error: {message}"));
-                    self.discard_receive_dir();
-                    finished = true;
-                }
-                SessionEvent::Cancelled => {
-                    self.status = Some("File transfer cancelled".into());
-                    self.discard_receive_dir();
-                    finished = true;
+        if let Some(session) = &mut self.session {
+            let events = session.take_events();
+            let mut finished = false;
+            for event in events {
+                match event {
+                    SessionEvent::Progress {
+                        name,
+                        sent,
+                        total,
+                        is_send,
+                    } => self.update_progress(&name, sent, total, is_send),
+                    SessionEvent::Completed(result) => {
+                        trailing = result.trailing.clone();
+                        self.results.push(result);
+                        // 临时目录由保存流程处理（成功移动后删除）。
+                        self.receive_dir = None;
+                        finished = true;
+                    }
+                    SessionEvent::Failed(message) => {
+                        self.status = Some(format!("ZMODEM error: {message}"));
+                        self.discard_receive_dir();
+                        finished = true;
+                    }
+                    SessionEvent::Cancelled => {
+                        self.status = Some("File transfer cancelled".into());
+                        self.discard_receive_dir();
+                        finished = true;
+                    }
                 }
             }
+            if finished {
+                self.session = None;
+                self.progress = None;
+                self.timing = None;
+                self.cancelling = false;
+                self.started = None;
+            }
         }
-        if finished {
-            self.session = None;
-            self.progress = None;
-            self.timing = None;
-            self.cancelling = false;
-            self.started = None;
+        // 交互回显按字符到达；无后续输入时补发可能是关键字前缀的尾部。
+        if let Some(last) = self.last_inbound
+            && last.elapsed() >= Duration::from_millis(FLUSH_MS)
+        {
+            trailing.extend(self.keyword.flush_pending());
+            self.last_inbound = None;
         }
         trailing
+    }
+
+    /// 是否有暂存的关键字前缀（UI 用于安排 15 ms 后重绘）。
+    pub fn has_pending_keyword(&self) -> bool {
+        self.keyword.has_pending()
     }
 
     fn update_progress(&mut self, name: &str, sent: u64, total: Option<u64>, is_send: bool) {
@@ -387,7 +410,8 @@ mod tests {
     #[test]
     fn plain_text_passes_through() {
         let mut zmodem = TabZmodem::new();
-        assert_eq!(zmodem.feed(b"hello"), b"hello");
+        // 词尾不是任何关键字前缀（"hello" 的 "lo" 是 loading 前缀，会被暂存）。
+        assert_eq!(zmodem.feed(b"hello!"), b"hello!");
         assert!(!zmodem.is_active());
         assert!(zmodem.progress().is_none());
     }

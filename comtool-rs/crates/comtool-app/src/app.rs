@@ -1828,6 +1828,12 @@ impl ComtoolApp {
         if dirty {
             ctx.request_repaint();
         }
+        // 关键字前缀暂存：15 ms 后补发，避免等下一次输入或低频重绘。
+        if self.tabs.iter().any(|tab| tab.zmodem.has_pending_keyword()) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(
+                comtool_zmodem::FLUSH_MS,
+            ));
+        }
         // 远程监控：消费事件、按活动标签启停轮询、同步 SFTP 开关。
         crate::monitor_ui::reconcile(self);
         // SFTP：SSH 断开后侧栏退回会话页；驱动验收钩子；取回查看器字节。
