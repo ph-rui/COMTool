@@ -224,6 +224,7 @@ impl SftpPane {
                     self.home = home.clone();
                     self.connecting = false;
                     self.has_error = false;
+                    self.status_text.clear();
                     self.path_input = home.clone();
                     self.request_list(&home);
                 }
