@@ -4,7 +4,7 @@
 
 **Goal:** Rust 版补齐 C# v0.01 的 SFTP 文件浏览器：SSH 会话侧栏可浏览远端目录、排序/过滤、上传/下载（含目录递归）、冲突处理、权限/属性、内建图片与文本查看器，行为与 C# `COMTool.Sftp` + `SftpPane` 对齐。
 
-**Architecture:** 新建 `comtool-sftp` crate，放纯领域逻辑与传输引擎（路径、权限、冲突命名、分类、缓存路径、passwd 映射、`FileSystem` trait、本地实现、扫描/复制引擎），引擎用 `async-trait` 泛化，测试用内存文件系统。`comtool-conn::sftp` 负责协议：独立 SSH 连接 → `russh-sftp 4.0` 子系统 → 常驻 `sftp-io` 工作线程（tokio current-thread），UI 用标准 `mpsc` 收发命令/结果，传输也在该线程内跑引擎。`comtool-app` 新增侧栏轨道页 `SshBrowser` 与 `SftpPane` 状态机/渲染，查看器、属性、权限用应用内 egui 窗口。
+**Architecture:** 新建 `comtool-sftp` crate，放纯领域逻辑与传输引擎（路径、权限、冲突命名、分类、缓存路径、passwd 映射、`FileSystem` trait、本地实现、扫描/复制引擎），引擎用 `async-trait` 泛化，测试用内存文件系统。`comtool-conn::sftp` 负责协议：独立 SSH 连接 → `russh-sftp 4.0` 子系统 → 常驻 `sftp-io` 工作线程（tokio current-thread），UI 用标准 `mpsc` 收发命令/结果，传输也在该线程内跑引擎。`comtool-app` 新增侧栏轨道页 `SshBrowser` 与 `SftpPane` 状态机/渲染，查看器、属性、权限用 egui 独立 viewport（系统级子窗口）。
 
 **Tech Stack:** Rust 2024 / `russh 0.65` / `russh-sftp 4.0`（Apache-2.0）/ `async-trait 0.1`（MIT OR Apache-2.0）/ `tokio`（`fs`、`io-util` 特性）/ `image 0.25`（增开 jpeg/gif/bmp/tiff/webp）/ egui 0.37 / `rfd 0.18`（Windows 文件对话框）。时间显示用平台调用（Unix `localtime_r`、Windows `FileTimeToLocalFileTime`），不引入日期库。
 
@@ -23,7 +23,7 @@
 - UI 文案照 C#：状态/按钮英文（`Retry`、`Cancel`、`Overwrite`、`Skip`、`Rename`、`Apply to all`、`Never ask again`），工具提示、右键菜单、权限窗口中文。状态句逐字对齐 C#（见各任务）。
 - `远程监控` 底栏属 M4 状态栏监控，本 WP 不实现（登记偏离）。
 - 不碰 10.0.9.2；VM 上绝不终止 `COMTool.App.exe`；VM 操作只动 `comtool-app.exe`、`peer.exe`（如用）与测试脚本。
-- `deploy/*.ps1` 纯 ASCII + CRLF；VM 构建前设 `$env:AWS_LC_SYS_PREBUILT_NASM = '1'`；截图需 session 1 + 活跃 RDP。
+- `deploy/*.ps1` 纯 ASCII + CRLF；VM 构建前设 `$env:AWS_LC_SYS_PREBUILT_NASM = '1'`；截图需在 session 1 运行；会话锁屏时用 `PrintWindow` 逐窗口合成。
 - 中文文档与提交信息：严谨、去 AI 腔、数字有出处。
 
 ## Review Focus
@@ -805,15 +805,15 @@ git commit -m "feat(rust): SFTP 上传/下载对话框、验收钩子与传输�
 **场景与截图（1920×1080，落 `/tmp/opencode/vm-rust-artifacts/`）：**
 
 1. `win-wp5-browser.png`：SSH 连 172.16.66.48，SFTP 面板列 `/home/zlgmcu/comtool-sftp-test`，五列 + 排序箭头 + 选中一行。
-2. `win-wp5-upload.png`：上传 2 MiB 文件（节流 512 KB/s，2 s 后截图），进度条与 `Transferring …`。
+2. `win-wp5-upload.png`：上传 2 MiB 文件（节流 96 KB/s，约 6 s 后截图），进度条与 `Transferring …`。
 3. `win-wp5-uploaded.png`：上传完成，状态 `1 uploaded`，远端文件列表可见。
 4. `win-wp5-conflict.png`：再次上传同名文件，冲突面板显示 `… already exists as …` 与四按钮。
-5. `win-wp5-download.png`：下载远端 2 MiB 文件，进度条。
+5. `win-wp5-download.png`：下载远端 2 MiB 文件（同样节流 96 KB/s），进度条。
 6. `win-wp5-image.png`：打开远端 `photo.png` 的图片查看器。
 7. `win-wp5-text.png`：打开远端 `hello.txt` 的文本查看器。
 8. `win-wp5-permissions.png`：权限窗口（勾选态 + rwx + 八进制）。
 9. `win-wp5-properties.png`：属性窗口。
-10. `win-wp5-cancel.png`：传输中取消后状态 `Transfer cancelled`（或 `…, cancelled`）。
+10. `win-wp5-cancel.png`：传输中取消后状态 `0 uploaded, cancelled`，半成品已删。
 
 **准备（Linux 172.16.66.48，验收前建、验收后删）：**
 ```
@@ -830,26 +830,26 @@ git commit -m "feat(rust): SFTP 上传/下载对话框、验收钩子与传输�
 **验证脚本要点（照 WP4）：**
 - 配置：`D:\Users\zhangrui\wp5cfg\config.json` 复制真实 config，保留 `sshSessions[0]` 并设 `ssh_key = C:\Users\zhangrui\.ssh\id_rsa`；`COMTOOL_AVALONIA_CONFIG_DIR=wp5cfg`。
 - `verify-wp5-tests.ps1`：设置 `COMTOOL_SFTP_TEST_HOST=172.16.66.48`、`PORT=22`、`USER=zlgmcu`、`KEY=C:\Users\zhangrui\.ssh\id_rsa`，`cargo test --workspace`，40 分钟硬超时，输出 `TESTS-DONE`。
-- `capture-wp5.ps1`：逐场景启动 app（`COMTOOL_RS_DEMO_OPEN=ssh:zlgmcu@172.16.66.48:22`、`COMTOOL_RS_DEMO_SFTP=1` 等），用 SW5 找 `COMTool (Rust)` 窗口、最大化、全屏截图；每场景结束 `taskkill /f /im comtool-app.exe`。
+- `capture-wp5.ps1`：逐场景启动 app（`COMTOOL_RS_DEMO_OPEN=ssh:zlgmcu@172.16.66.48:22`、`COMTOOL_RS_DEMO_SFTP=1` 等），用 SW5 找 `COMTool (Rust)` 窗口、最大化；截图用逐顶层窗口 `PrintWindow` 合成到 1920×1080 画布（会话锁屏时 `CopyFromScreen` 只能拍到锁屏）；每场景结束 `taskkill /f /im comtool-app.exe`。
 - `run-wp5-verify.py`：仿 `run-wp3/4-verify.py`，sftp 上传脚本、schtasks 运行、等 `WP5-DONE`、拉回截图与日志、SHA-256 校验、真实配置哈希前后不变。
 - 验收断言：上传后远端文件 SHA-256 与源一致（经 SSH 在 Linux 侧 `sha256sum`）；下载后本地文件哈希与远端一致；冲突面板出现且取消后目标未被改写；查看器窗口标题/状态正确。
 
-- [ ] **Step 1: 本地全量测试通过**
+- [x] **Step 1: 本地全量测试通过**
 
 Run: `cargo test --workspace`（如配置了 `COMTOOL_SFTP_TEST_*` 则连真实主机）
 Expected: 全部 ok。
 
-- [ ] **Step 2: VM 构建与测试**
+- [x] **Step 2: VM 构建与测试**
 
 Run: `python3 tools/vm-rust-deploy.py source && python3 tools/vm-rust-deploy.py build`
 Expected: `BUILD-DONE`；`verify-wp5-tests.ps1` 输出 `TESTS-DONE`，0 failed。
 
-- [ ] **Step 3: VM 截图与端到端**
+- [x] **Step 3: VM 截图与端到端**
 
 Run: `python3 /tmp/opencode/run-wp5-verify.py`
 Expected: `WP5-VERIFY-DONE`，10 张截图齐全，哈希一致。
 
-- [ ] **Step 4: 回填文档**
+- [x] **Step 4: 回填文档**
 
 - 提交表、测试数（workspace suite 数与项数）、构建时间与 exe 大小；
 - 端到端四类结论（浏览、上传、下载、查看器/权限/属性）；
@@ -858,7 +858,7 @@ Expected: `WP5-VERIFY-DONE`，10 张截图齐全，哈希一致。
 - 更新 WP3 计划中「SFTP 待办」若有；
 - 路线图 M2 验收备注更新。
 
-- [ ] **Step 5: 提交与推送**
+- [x] **Step 5: 提交与推送**
 
 ```bash
 git add docs/superpowers/plans/2026-12-01-comtool-rust-m2-wp5.md docs/superpowers/specs/2026-11-30-comtool-rust-parity-roadmap.md
@@ -898,11 +898,87 @@ git push origin feature/rust-port
 
 ## 实施回填
 
-### T1–T8（已完成，本回填前）
+执行日期 2026-12-02。T1–T10 全部完成。
 
-- T1 领域层：提交 `924de09`，`comtool-sftp` 24 测试。
-- T2 文件系统抽象与传输引擎：含在 `1f40c95`，47 测试（engine 12+）。
-- T3/T4 连接与远端适配 + live 测试：提交 `1f40c95`，`live_sftp` 本机 127.0.0.1 实测全绿；LICENSES.md 补 russh-sftp 4.0.0、async-trait 0.1.92。
-- T5 面板状态机：提交 `f853ab7`，app 61 测试。
-- T6–T8 面板渲染 + 查看器/属性/权限窗口 + app 接线：本提交（egui 0.37 API 适配见各任务实施注记），workspace 测试全绿、新代码 clippy 零告警。
-- T10 的 VM 构建、截图与端到端回填待执行后追加。
+### 提交表
+
+| 任务 | 提交 |
+|---|---|
+| T1 领域层（路径、权限、条目、冲突命名、分类、缓存） | `924de09` |
+| T2 文件系统抽象 + 传输引擎；T3/T4 SFTP 连接与远端适配 | `1f40c95` |
+| T5 面板状态机 | `f853ab7` |
+| T6–T8 侧栏渲染、查看器、属性/权限窗口与应用接线 | `c49f03a` |
+| T9 上传/下载对话框、验收钩子、节流 | `c161b35` |
+| 钩子消费后摘除、侧栏宽度 | `c20fd0f` |
+| 就绪标记后补切浏览器页 | `6664a85` |
+| 下载截图等文件落定再结束场景 | `01c8459` |
+| 列表固定列对齐、选中行背景、权限列加宽；截图改 `PrintWindow` 合成 | `af1cd7e` |
+| GUI 窗口子系统；验收页常驻；就绪标记；下载目标改目录 | `7fa2720` |
+| 状态行、进度条、冲突面板固定到面板底部 | `ad53fb2` |
+| 传输/读取结果接收端提前 `take` 导致完成事件丢失 | `ddd76e0` |
+| 连接成功后清空 `SFTP connecting…` | `9eaea0b` |
+| 查看器状态栏固定底部；冲突时状态行不重复消息 | `afe4fb6` |
+
+### 测试与构建
+
+VM（Windows Server 2019）`cargo test --workspace`，`live_sftp` 指向 `172.16.66.48:22`：
+
+- 37 个测试目标（30 个测试二进制 + 7 个 doc-test），319 项通过，0 失败，0 挂起，无超时。
+- 分项：`comtool-app` 76、`comtool-conn` 35（含 `live_sftp` 1）、`comtool-sftp` 46、`comtool-core` 37、`comtool-servers` 32、`comtool-term` 23、`comtool-zmodem` 70。Windows 下 `comtool-sftp` 为 46、`comtool-core` lib 为 11：`local.rs` 的 Unix 权限用例与 `cred.rs` 的非 Windows 凭据用例按 `cfg` 不编译（Linux 对应 47、12）。
+- `live_sftp_end_to_end` 覆盖：连接与 home、0 B/中英混排/64 KiB 三文件上传、列表名称/大小/权限/属主核对、读回比对、rename、chmod 0600、下载比对、2 MiB 覆盖上传两轮后读回。全程 1.88 s。
+- 本机 Linux：`comtool-app` lib 69 项、`comtool-sftp` 47 项通过；`cargo clippy -p comtool-app --all-targets` 无新增告警。
+
+构建：release 增量重编 `comtool-app` 18–58 s（最后一次 58 s，含源码同步与日志回收）；`comtool-app.exe` 26,560,512 字节（25.3 MiB），部署到 `C:\Users\zhangrui\COMTool-Rust\`。GUI 以窗口子系统链接。
+
+### 端到端（`run-wp5-verify.py`，11 项断言全 True）
+
+| 场景 | 结果 |
+|---|---|
+| 浏览 | 连 `172.16.66.48:22`，列 `/home/zlgmcu/comtool-sftp-test`；六个条目与上级行、五列对齐、选中行高亮、排序可用 |
+| 上传 2 MiB | 限速 96 KB/s，6 s 时进度 31%、状态 `Transferring big.bin`；18 s 后 `1 uploaded`，列表刷新为 2048 KB 与新修改时间 |
+| 冲突 | 黄底面板显示 `D:\Users\zhangrui\wp5-in\conflict.txt already exists as /home/zlgmcu/comtool-sftp-test/conflict.txt`，四按钮、新名称预填 `conflict (1).txt`、两个勾选；不应答时远端目标未改 |
+| 下载 2 MiB | 限速 96 KB/s，进度可见；本地文件 SHA-256 `319FA146…DAB05C`，与上传源一致 |
+| 图片查看 | `photo.png`（640×480）打开为「图像查看」，状态 `photo.png   4093 B` |
+| 文本查看 | `hello.txt` 打开为「文本查看」，状态 `hello.txt   1122 B`，不折行、可滚动 |
+| 权限 | `Permissions for "hello.txt"` 预置 600，勾选与八进制联动；应用后远端为 0600，其他文件未受影响 |
+| 属性 | `文件属性: photo.png`，名称/路径/类型/大小/修改时间/权限/属主齐全 |
+| 取消 | 2 s 后自动取消，状态 `0 uploaded, cancelled`，半成品已删（`cancel_removed_partial`） |
+| 配置 | 真实 `config.json` 与 `wp5cfg\config.json` 前后 SHA-256 不变（`520c04d8…`、`cf64b6e6…`） |
+
+### 截图
+
+位于 `/tmp/opencode/vm-rust-artifacts/`，1920×1080，单张 95–140 KB。
+
+| 文件 | 内容 | SHA-256 |
+|---|---|---|
+| `win-wp5-browser.png` | 浏览器列表与选中行 | `e63f7604e6a7d29298e6c2c8da08e416c36083077acc34a206a9b5ef6fec1f88` |
+| `win-wp5-upload.png` | 上传进度 31% 与 Cancel | `360a92126e404abd0af1fc6811f2babd14f2fafbb2b7f0e4610cfbf31b5eb19a` |
+| `win-wp5-uploaded.png` | 上传完成 `1 uploaded` | `8d1f9f33a0e69377b3b4c295ba2b548eb7f3e951dd323524621e6542b75fd7a3` |
+| `win-wp5-conflict.png` | 冲突面板与四个应答按钮 | `d7007bf376f99b341bd63e3f5b5d18dcf9d6db4486d7232842438f3c8d73f14a` |
+| `win-wp5-download.png` | 下载进度 31% | `3c32e29d0950344962655b25730d69323a742a96cdc9795506ea01ab0d1a7ce8` |
+| `win-wp5-image.png` | 图片查看器 | `32040c3e6e54bac86a6afed088918639212d058b251eb16dc100648033a05121` |
+| `win-wp5-text.png` | 文本查看器 | `b0ac8a5520a0033077d66fb5d83b0e3c9577b3754f1aa7b1ab7319c214486c16` |
+| `win-wp5-permissions.png` | 权限窗口（600） | `3497e599e91d42a3756bcd5a364779926e823e246ed96f39ed46add98ab10011` |
+| `win-wp5-properties.png` | 属性窗口 | `139593d6cdfcb79ba7e0f183b3bebcf7e9449499f809eebf964e9ca3d918802d` |
+| `win-wp5-cancel.png` | 取消后状态与清理 | `65cda07e655635d8c1fa463395ac7054591ac9d6a41dca253095f7dbc683c46b` |
+
+### 问题与修复
+
+1. 状态行、进度条、冲突面板不可见：列表 `ScrollArea::auto_shrink([false, false])` 占满剩余高度，按原顺序布局时状态行落在可视区之外。改为先布局底部面板（`ad53fb2`）。
+2. 大文件传输完成事件丢失：`poll()` 先用 `self.transfer_rx.take()` 再 `try_recv()`，结果未到的帧丢掉接收端，界面永久停在传输中、列表不刷新；查看器读取同理。改为取到结果才置 `None`，并补两个回归测试（`ddd76e0`）。
+3. 连接成功状态行残留 `SFTP connecting…`（`9eaea0b`）。
+4. 文本查看器状态栏被滚动区挤出窗口（`afe4fb6`）。
+5. 锁屏会话下 `CopyFromScreen` 只能拍到锁屏：改为逐顶层窗口 `PrintWindow` 后合成；控制台子系统额外产生的黑窗改用窗口子系统消除（`af1cd7e`、`7fa2720`）。
+6. 截图脚本三处错误：下载目标参数传成完整文件路径（引擎按目录落盘，文件永不出现）、下载检查早于文件落定、PowerShell 变量名大小写遮蔽（`01c8459`、`af1cd7e`、`7fa2720`）。
+7. 验收钩子消费完后侧栏回退，补切浏览器页可能错过时机：钩子期间固定该页并写就绪标记（`6664a85`、`7fa2720`）。
+
+### 本轮新增偏离
+
+11. **窗口子系统**：Rust 主程序按 `windows_subsystem = "windows"` 链接，与 C# 的 WinExe 一致。默认控制台子系统会多一个标题为 exe 路径的黑窗，遮挡截图且任务栏多一项；调试输出改走 stderr 重定向文件。
+12. **状态与冲突面板位置**：C# 用 Grid 固定行；Rust 用 egui 底部面板（`Panel::bottom`）实现，原因见问题 1。外观与行为一致。
+13. **查看器状态栏**：同样用底部面板固定，避免文本滚动区占满高度。
+14. **截图方式**：锁屏会话无法用 `CopyFromScreen`，改为 `PrintWindow(hwnd, hdc, 2)` 逐窗口绘制到 1920×1080 画布；跳过 `ConsoleWindowClass` 与无标题窗口。截图为合成结果，非屏幕拷贝。
+15. **时间格式**：为避免引入日期库，Unix 用 `localtime_r`、Windows 用 `FileTimeToLocalFileTime` + `FileTimeToSystemTime`；1970 年前时间与极端时区未逐项比对。
+16. **冲突面板标签**：Rust 在改名输入框前加「新名称:」标签，C# 无标签；功能相同。
+
+预登记偏离 1–10 不变，其中远程监控底栏仍留 M4。
