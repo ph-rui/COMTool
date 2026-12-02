@@ -609,6 +609,40 @@ impl ComtoolApp {
         true
     }
 
+    /// 打开宏编辑窗口（副本上操作，取消不改原宏）。
+    pub fn request_edit(&mut self, index: usize) {
+        if index < self.macros.len() {
+            self.macro_editor = Some(crate::macro_ui::MacroEditor::open(index, &self.macros[index]));
+        }
+    }
+
+    /// 编辑窗口「确定」：写回步骤与热键。
+    /// 与 C# 的差异（report 记录）：C# 关窗后先写步骤再校验热键，冲突时改动只留内存；
+    /// Rust 先校验热键，冲突时步骤与热键都不提交，保持界面与配置一致。
+    pub fn apply_editor(&mut self) {
+        let Some(ed) = self.macro_editor.take() else {
+            return;
+        };
+        let index = ed.index;
+        let current = self.macros.get(index).and_then(|m| m.hotkey.clone());
+        if ed.hotkey != current
+            && !self.assign_hotkey(index, ed.hotkey.as_deref())
+        {
+            self.macro_editor = Some(ed);
+            self.macro_info = Some(crate::macro_ui::MacroInfoDialog {
+                title: "宏".into(),
+                message: "快捷键不可用（保留组合或已被其他宏占用），未分配。".into(),
+                kind: crate::macro_ui::InfoKind::Info,
+            });
+            return;
+        }
+        let Some(m) = self.macros.get_mut(index) else {
+            return;
+        };
+        m.steps = ed.steps;
+        self.save_macros();
+    }
+
     /// 是否正在录制宏。
     pub fn is_recording(&self) -> bool {
         self.macro_recording.is_some()

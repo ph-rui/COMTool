@@ -123,6 +123,74 @@ pub struct StepEditor {
     pub insert_at: usize,
 }
 
+impl StepEditor {
+    fn base(insert_at: usize) -> Self {
+        StepEditor {
+            kind: StepKind::Text,
+            text: String::new(),
+            key_delay_ms: 0,
+            key: "RETURN".into(),
+            sleep_ms: 1000,
+            pattern: String::new(),
+            editing: None,
+            insert_at,
+        }
+    }
+
+    /// 新建行（`None`）默认文本型；编辑已有步骤时按 kind 回填（C# `SetStep`）。
+    /// 第二个参数：编辑时的行号 / 新建时的插入位置。
+    pub fn new(step: Option<&MacroStep>, at: usize) -> Self {
+        let mut e = Self::base(at);
+        if let Some(s) = step {
+            e.editing = Some(at);
+            match s {
+                MacroStep::Text {
+                    text,
+                    key_delay_ms,
+                } => {
+                    e.kind = StepKind::Text;
+                    e.text = text.clone();
+                    e.key_delay_ms = *key_delay_ms;
+                }
+                MacroStep::Key { key } => {
+                    e.kind = StepKind::Key;
+                    e.key = key.clone();
+                }
+                MacroStep::Sleep { ms } => {
+                    e.kind = StepKind::Sleep;
+                    e.sleep_ms = *ms;
+                }
+                MacroStep::Wait { pattern, .. } => {
+                    e.kind = StepKind::Wait;
+                    e.pattern = pattern.clone();
+                }
+            }
+        }
+        e
+    }
+
+    /// 合成步骤（C# `OnOkClick`）：文本延迟钳制 0–5000、睡眠钳制 0–600000；
+    /// Wait 超时对话框不可见，确定时回默认 30 s（C# `WaitStep` 同）。
+    pub fn to_step(&self) -> MacroStep {
+        match self.kind {
+            StepKind::Text => MacroStep::Text {
+                text: self.text.clone(),
+                key_delay_ms: self.key_delay_ms.min(5000),
+            },
+            StepKind::Key => MacroStep::Key {
+                key: self.key.clone(),
+            },
+            StepKind::Sleep => MacroStep::Sleep {
+                ms: self.sleep_ms.min(600_000),
+            },
+            StepKind::Wait => MacroStep::Wait {
+                pattern: self.pattern.clone(),
+                timeout_ms: 30_000,
+            },
+        }
+    }
+}
+
 /// 宏编辑窗口（在副本上操作，取消不改原宏；Review Focus 4）。
 pub struct MacroEditor {
     pub index: usize,
@@ -131,6 +199,49 @@ pub struct MacroEditor {
     pub hotkey: Option<String>,
     pub selected: Option<usize>,
     pub step_editor: Option<StepEditor>,
+}
+
+impl MacroEditor {
+    /// 打开编辑副本（C# `LoadFrom`）：有步骤时选中第 0 行。
+    pub fn open(index: usize, m: &comtool_core::macros::Macro) -> Self {
+        MacroEditor {
+            index,
+            name: m.name.clone(),
+            steps: m.steps.clone(),
+            hotkey: m.hotkey.clone(),
+            selected: (!m.steps.is_empty()).then_some(0),
+            step_editor: None,
+        }
+    }
+
+    /// 删除选行；选中钳制到末行（C# `OnDeleteStep`）。
+    pub fn delete_selected(&mut self) {
+        let Some(i) = self.selected else {
+            return;
+        };
+        if i >= self.steps.len() {
+            self.selected = None;
+            return;
+        }
+        self.steps.remove(i);
+        self.selected = (!self.steps.is_empty()).then_some(i.min(self.steps.len() - 1));
+    }
+
+    /// 替换选行（编辑对话框「确定」）。
+    pub fn replace_selected(&mut self, step: MacroStep) {
+        if let Some(i) = self.selected
+            && i < self.steps.len()
+        {
+            self.steps[i] = step;
+        }
+    }
+
+    /// 在 `at` 处插入（上方/下方插入按钮），选中新行（C# `OnInsertAbove/Below`）。
+    pub fn insert_step(&mut self, at: usize, step: MacroStep) {
+        let at = at.min(self.steps.len());
+        self.steps.insert(at, step);
+        self.selected = Some(at.min(self.steps.len() - 1));
+    }
 }
 
 /// 命名对话框的两种用途。
@@ -219,6 +330,244 @@ pub fn draw_recording_banner(app: &mut crate::app::ComtoolApp, ui: &mut egui::Ui
             value: default_recorded_name(&steps),
             purpose: NamePurpose::SaveRecording(steps),
         });
+    }
+}
+
+/// 宏编辑窗口（C# `MacroEditorWindow`，560×400 不可缩放）：
+/// 左步骤列表（`summary()`），右四按钮，底部快捷键下拉 + 确定/取消。
+pub fn draw_macro_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
+    let title = match app.macro_editor.as_ref() {
+        Some(ed) => format!("宏编辑: {}", ed.name),
+        None => return,
+    };
+    let mut open = true;
+    let mut discard = false;
+    let mut apply = false;
+    egui::Window::new(title)
+        .open(&mut open)
+        .resizable(false)
+        .default_width(560.0)
+        .default_height(400.0)
+        .show(ctx, |ui| {
+            ui.set_min_size(egui::vec2(530.0, 360.0));
+            if let Some(ed) = app.macro_editor.as_mut() {
+                ui.label(egui::RichText::new(&ed.name).size(13.0).strong());
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(ui.available_width() - 142.0);
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                for (i, step) in ed.steps.iter().enumerate() {
+                                    if ui
+                                        .selectable_label(ed.selected == Some(i), step.summary())
+                                        .clicked()
+                                    {
+                                        ed.selected = Some(i);
+                                    }
+                                }
+                            });
+                    });
+                    ui.vertical(|ui| {
+                        let has_sel = ed.selected.is_some_and(|i| i < ed.steps.len());
+                        if ui
+                            .add_enabled(
+                                has_sel,
+                                egui::Button::new("编辑选定的行")
+                                    .min_size(egui::vec2(132.0, 26.0)),
+                            )
+                            .clicked()
+                            && let Some(i) = ed.selected
+                        {
+                            ed.step_editor =
+                                Some(StepEditor::new(ed.steps.get(i), i));
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new("在上方插入新行")
+                                    .min_size(egui::vec2(132.0, 26.0)),
+                            )
+                            .clicked()
+                        {
+                            let idx = ed.selected.unwrap_or(0).min(ed.steps.len());
+                            ed.step_editor = Some(StepEditor::new(None, idx));
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new("在下方插入新行")
+                                    .min_size(egui::vec2(132.0, 26.0)),
+                            )
+                            .clicked()
+                        {
+                            let idx = ed
+                                .selected
+                                .map(|i| i + 1)
+                                .unwrap_or(ed.steps.len())
+                                .min(ed.steps.len());
+                            ed.step_editor = Some(StepEditor::new(None, idx));
+                        }
+                        if ui
+                            .add_enabled(
+                                has_sel,
+                                egui::Button::new("删除行").min_size(egui::vec2(132.0, 26.0)),
+                            )
+                            .clicked()
+                        {
+                            ed.delete_selected();
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.label("快捷键:");
+                    let current = ed.hotkey.clone().unwrap_or_else(|| "<none>".into());
+                    egui::ComboBox::from_id_salt("macro_editor_hotkey")
+                        .selected_text(&current)
+                        .width(140.0)
+                        .show_ui(ui, |ui| {
+                            for opt in crate::macro_hotkey::Hotkey::options() {
+                                let value = (opt != "<none>").then(|| opt.clone());
+                                ui.selectable_value(&mut ed.hotkey, value, &opt);
+                            }
+                        });
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new("或使用 Ctrl+SPACE 显示宏弹出菜单")
+                                .size(10.0)
+                                .color(egui::Color32::from_rgb(0x9e, 0x9e, 0x9e)),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add_sized([80.0, 26.0], egui::Button::new("取消"))
+                            .clicked()
+                        {
+                            discard = true;
+                        }
+                        if ui
+                            .add_sized([80.0, 26.0], egui::Button::new("确定"))
+                            .clicked()
+                        {
+                            apply = true;
+                        }
+                    });
+                });
+            }
+        });
+    if apply {
+        app.apply_editor();
+    } else if !open || discard {
+        app.macro_editor = None;
+    }
+}
+
+/// 步骤编辑对话框（C# `MacroStepEditorDialog`，440×300）：
+/// 文本/按键/睡眠/等待字符串 四个单选项，确定后替换选行或插入新行。
+pub fn draw_step_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
+    if !app
+        .macro_editor
+        .as_ref()
+        .is_some_and(|e| e.step_editor.is_some())
+    {
+        return;
+    }
+    let mut open = true;
+    let mut confirm = false;
+    let mut cancel = false;
+    egui::Window::new("宏编辑")
+        .open(&mut open)
+        .resizable(false)
+        .default_width(440.0)
+        .default_height(300.0)
+        .show(ctx, |ui| {
+            ui.set_min_size(egui::vec2(410.0, 260.0));
+            if let Some(se) = app
+                .macro_editor
+                .as_mut()
+                .and_then(|e| e.step_editor.as_mut())
+            {
+                ui.radio_value(&mut se.kind, StepKind::Text, "文本");
+                if se.kind == StepKind::Text {
+                    ui.indent("macro_step_text", |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut se.text)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("要发送的文本"),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label("按键之间的延迟:");
+                            ui.add(
+                                egui::DragValue::new(&mut se.key_delay_ms).range(0..=5000),
+                            );
+                            ui.label("ms");
+                        });
+                    });
+                }
+                ui.radio_value(&mut se.kind, StepKind::Key, "按键");
+                if se.kind == StepKind::Key {
+                    ui.indent("macro_step_key", |ui| {
+                        egui::ComboBox::from_id_salt("macro_step_keyname")
+                            .selected_text(&se.key)
+                            .width(200.0)
+                            .show_ui(ui, |ui| {
+                                for k in comtool_core::macros::MacroKeys::ALL {
+                                    ui.selectable_value(&mut se.key, k.to_string(), k);
+                                }
+                            });
+                    });
+                }
+                ui.radio_value(&mut se.kind, StepKind::Sleep, "睡眠");
+                if se.kind == StepKind::Sleep {
+                    ui.indent("macro_step_sleep", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut se.sleep_ms).range(0..=600_000),
+                            );
+                            ui.label("ms");
+                        });
+                    });
+                }
+                ui.radio_value(&mut se.kind, StepKind::Wait, "等待字符串");
+                if se.kind == StepKind::Wait {
+                    ui.indent("macro_step_wait", |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut se.pattern)
+                                .hint_text("模式（可用 * / ? 通配符）"),
+                        );
+                    });
+                }
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_sized([80.0, 26.0], egui::Button::new("取消"))
+                        .clicked()
+                    {
+                        cancel = true;
+                    }
+                    if ui
+                        .add_sized([80.0, 26.0], egui::Button::new("确定"))
+                        .clicked()
+                    {
+                        confirm = true;
+                    }
+                });
+            }
+        });
+    if confirm {
+        if let Some(ed) = app.macro_editor.as_mut()
+            && let Some(se) = ed.step_editor.take()
+        {
+            let step = se.to_step();
+            match se.editing {
+                Some(_) => ed.replace_selected(step),
+                None => ed.insert_step(se.insert_at, step),
+            }
+        }
+    } else if (cancel || !open)
+        && let Some(ed) = app.macro_editor.as_mut()
+    {
+        ed.step_editor = None;
     }
 }
 

@@ -126,8 +126,6 @@ fn assign_hotkey_rejects_reserved_and_taken() {
     assert_eq!(raw["macros"][1]["hotkey"], "Ctrl+Shift+Z");
 }
 
-use comtool_app::macro_ui::{RECORDING_BANNER_TEXT, record_key_name, text_is_recordable};
-
 #[test]
 fn only_printable_text_is_recorded() {
     assert!(text_is_recordable("ls"));
@@ -183,6 +181,94 @@ fn empty_recording_is_discarded() {
     assert!(app.start_recording());
     assert_eq!(app.stop_recording_at(100), None);
     assert!(!app.is_recording());
+}
+
+use comtool_app::macro_ui::{
+    MacroEditor, StepEditor, StepKind, RECORDING_BANNER_TEXT, record_key_name,
+    text_is_recordable,
+};
+
+fn sample_macro(steps: Vec<MacroStep>) -> Macro {
+    Macro {
+        id: "id".into(),
+        name: "m".into(),
+        steps,
+        hotkey: Some("F5".into()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn editor_works_on_copy_and_cancel_keeps_original() {
+    let original = sample_macro(vec![
+        MacroStep::Text { text: "ls".into(), key_delay_ms: 0 },
+        MacroStep::Key { key: "RETURN".into() },
+    ]);
+    let mut editor = MacroEditor::open(3, &original);
+    assert_eq!(editor.name, "m");
+    assert_eq!(editor.hotkey.as_deref(), Some("F5"));
+    assert_eq!(editor.selected, Some(0));
+
+    editor.delete_selected();
+    assert_eq!(editor.steps.len(), 1);
+    assert_eq!(editor.steps[0], MacroStep::Key { key: "RETURN".into() });
+    assert_eq!(editor.selected, Some(0));
+
+    editor.insert_step(1, MacroStep::Sleep { ms: 5 });
+    assert_eq!(editor.steps.len(), 2);
+    editor.selected = Some(1);
+    editor.replace_selected(MacroStep::Key { key: "TAB".into() });
+    assert_eq!(editor.steps[1], MacroStep::Key { key: "TAB".into() });
+    assert_eq!(original.steps.len(), 2, "原宏不得被修改");
+}
+
+#[test]
+fn step_editor_defaults_and_maps_each_kind() {
+    let fresh = StepEditor::new(None, 0);
+    assert_eq!(fresh.kind, StepKind::Text);
+    assert_eq!(
+        fresh.to_step(),
+        MacroStep::Text { text: String::new(), key_delay_ms: 0 }
+    );
+
+    let key = StepEditor::new(
+        Some(&MacroStep::Key { key: "F12".into() }),
+        0,
+    );
+    assert_eq!(key.kind, StepKind::Key);
+    assert_eq!(key.key, "F12");
+
+    let sleep = StepEditor::new(Some(&MacroStep::Sleep { ms: 600_000 }), 0);
+    assert_eq!(sleep.to_step(), MacroStep::Sleep { ms: 600_000 });
+
+    let wait = StepEditor::new(
+        Some(&MacroStep::Wait { pattern: "done*".into(), timeout_ms: 500 }),
+        0,
+    );
+    assert_eq!(wait.kind, StepKind::Wait);
+    assert_eq!(wait.pattern, "done*");
+    assert_eq!(
+        wait.to_step(),
+        MacroStep::Wait { pattern: "done*".into(), timeout_ms: 30_000 },
+        "步骤对话框不提供超时输入，确定时回默认 30 s"
+    );
+}
+
+#[test]
+fn step_editor_clamps_ranges_like_cs() {
+    let mut t = StepEditor::new(None, 0);
+    t.key_delay_ms = 999_999;
+    assert_eq!(
+        t.to_step(),
+        MacroStep::Text { text: String::new(), key_delay_ms: 5000 }
+    );
+    let mut s = StepEditor::new(None, 0);
+    s.kind = StepKind::Sleep;
+    s.sleep_ms = 10;
+    assert_eq!(s.to_step(), MacroStep::Sleep { ms: 10 });
+    // 越界值钳制到 0–600_000（DragValue 范围外的回退路径）。
+    s.sleep_ms = u32::MAX;
+    assert_eq!(s.to_step(), MacroStep::Sleep { ms: 600_000 });
 }
 
 #[test]
