@@ -16,12 +16,13 @@
 | T4 | `46460ec` | 宏编辑器（560×400）、步骤编辑对话框（440×300）、热键下拉、步骤增删改 |
 | T5 | `ecaab59` | 热键匹配与触发、`Ctrl+Space` 弹层（↑↓/Enter/Esc）、查找条与对话框期间屏蔽 |
 | T6 | `b664283` | 导入/导出（`.mxtmacros`）、应用菜单宏子菜单、原生文件对话框、重名后缀 |
-| T7 | `c52e1fc` + 本次 | 对话框期间终端输入屏蔽、对话框固定尺寸与录制横幅重绘；VM 验收与回填 |
+| T7 | `c52e1fc` `e22b715` + 本次 | 对话框期间终端输入屏蔽、对话框固定尺寸与录制横幅重绘；关键字暂存测试去时序竞态；VM 验收与回填 |
 
 ## 本机验证
 
 - `cargo test --workspace`：53 个测试目标，527 项通过，0 失败（`comtool-app` 139，其中 `macros_ui` 19 项）。
 - `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
+- 全量测试首次重跑时 `pump_rx_highlights_keywords_and_flushes_pending` 偶发失败：旧断言要求 `err` 在 `pump_rx` 返回后仍留在暂存区，而 `feed` 与 `poll` 之间若被调度超过 `FLUSH_MS`（15 ms）就会立即补发。改为两种时序都断言不丢字节（`e22b715`），单测连续 5 次与全量重跑均通过。
 - 依赖未新增；宏相关代码只使用既有 `serde`/`egui`/`rfd`（Windows）依赖。
 
 ## VM 构建（172.16.66.163，Server 2019）
