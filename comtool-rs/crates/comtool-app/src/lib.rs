@@ -1,6 +1,7 @@
 //! comtool-app 库目标：供集成测试（tests/）引用 app/tabs/smoke 等模块。
 //! 可执行入口见 main.rs（bin 目标复用本库）。
 
+pub mod about;
 pub mod app;
 pub mod app_menu;
 pub mod find_ui;

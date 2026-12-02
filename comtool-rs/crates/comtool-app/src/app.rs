@@ -2064,6 +2064,9 @@ impl ComtoolApp {
         // ── SFTP 附属窗口（查看器/属性/权限，独立 viewport）──
         crate::sftp_windows::draw_sftp_windows(self, &ctx);
 
+        // ── 关于对话框 ──
+        crate::about::draw_about(self, &ctx);
+
         // ── 非 Windows 的 Zmodem 发送文件选择窗 ──
         #[cfg(not(windows))]
         self.draw_zmodem_dialog(&ctx);
