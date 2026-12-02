@@ -6,6 +6,8 @@ pub mod app;
 pub mod app_menu;
 pub mod find_ui;
 pub mod iperf_binary;
+pub mod macro_hotkey;
+pub mod macro_ui;
 pub mod monitor_ui;
 pub mod theme;
 pub mod net_ui;

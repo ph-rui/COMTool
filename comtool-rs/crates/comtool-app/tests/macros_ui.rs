@@ -1,0 +1,145 @@
+//! 宏界面状态、热键规则与持久化（M4-WP5 Task 1）。
+
+use comtool_app::macro_hotkey::{Hotkey, is_taken};
+use comtool_app::macro_ui::default_recorded_name;
+use comtool_core::AppConfig;
+use comtool_core::macros::{Macro, MacroStep};
+
+fn app(tag: &str, body: &str) -> (comtool_app::app::ComtoolApp, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("comtool-macro-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    std::fs::write(&path, body).unwrap();
+    let cfg = AppConfig::load(&path).unwrap();
+    let fonts = comtool_term::FontSet::load_system().unwrap();
+    (comtool_app::app::ComtoolApp::new(cfg, fonts, path.clone()), path)
+}
+
+#[test]
+fn crud_persists_and_preserves_unknown_fields() {
+    let (mut app, path) = app(
+        "crud",
+        r#"{"macros":[{"id":"a","name":"old","steps":[{"kind":"text","text":"ls","future":1}],
+            "text":"ls","appendEnter":true,"future":2}]}"#,
+    );
+    assert_eq!(app.macros.len(), 1);
+    assert_eq!(app.macros[0].extra["future"], 2);
+
+    let idx = app
+        .add_macro("new", vec![MacroStep::Sleep { ms: 10 }], None)
+        .unwrap();
+    assert_eq!(app.macros[idx].name, "new");
+    assert_eq!(app.macros[idx].hotkey, None);
+
+    let dup = app.duplicate_macro(idx).unwrap();
+    assert_eq!(app.macros[dup].name, "new (copy)");
+    assert_ne!(app.macros[dup].id, app.macros[idx].id);
+    assert_eq!(app.macros[dup].hotkey, None);
+
+    assert!(app.rename_macro(dup, "  three  "));
+    assert_eq!(app.macros[dup].name, "three");
+    assert!(!app.rename_macro(dup, "   "));
+
+    app.delete_macro(dup);
+    assert_eq!(app.macros.len(), 2);
+
+    let raw: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(raw["macros"].as_array().unwrap().len(), 2);
+    assert_eq!(raw["macros"][0]["future"], 2);
+    assert_eq!(raw["macros"][1]["steps"][0]["kind"], "sleep");
+    assert_eq!(raw["macros"][1]["steps"][0]["ms"], 10);
+}
+
+#[test]
+fn hotkey_parse_format_and_reserved() {
+    let parsed = Hotkey::parse("ctrl+shift+a").unwrap();
+    assert_eq!(parsed.to_string(), "Ctrl+Shift+A");
+    assert_eq!(Hotkey::parse("F5").unwrap().to_string(), "F5");
+    assert_eq!(Hotkey::parse("<none>"), None);
+    assert_eq!(Hotkey::parse("Ctrl+Shift"), None);
+
+    let options = Hotkey::options();
+    assert_eq!(options.len(), 61, "<none> + F5..F12 + 2×26");
+    assert_eq!(options[0], "<none>");
+    assert_eq!(options[1], "F5");
+    assert!(options.contains(&"Ctrl+Alt+Z".to_string()));
+
+    for reserved in ["Ctrl+Space", "F11", "Ctrl+W", "Ctrl+T", "Ctrl+N", "Ctrl+S"] {
+        assert!(Hotkey::parse(reserved).unwrap().is_reserved(), "{reserved}");
+    }
+    for usable in ["F5", "F12", "Ctrl+Shift+A", "Ctrl+Alt+Z"] {
+        assert!(!Hotkey::parse(usable).unwrap().is_reserved(), "{usable}");
+    }
+}
+
+#[test]
+fn hotkey_matches_egui_and_rejects_conflicts() {
+    let h = Hotkey::parse("Ctrl+Shift+A").unwrap();
+    let mods = egui::Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Default::default()
+    };
+    assert!(h.matches_egui(egui::Key::A, &mods));
+    assert!(!h.matches_egui(egui::Key::A, &egui::Modifiers::NONE));
+
+    let a = Macro {
+        id: "a".into(),
+        name: "a".into(),
+        hotkey: Some("F5".into()),
+        ..Default::default()
+    };
+    let b = Macro {
+        id: "b".into(),
+        name: "b".into(),
+        ..Default::default()
+    };
+    assert!(is_taken(&[a.clone(), b.clone()], "f5", None));
+    assert!(!is_taken(&[a.clone(), b.clone()], "ctrl+shift+a", None));
+    assert!(!is_taken(&[a.clone(), b], "F5", Some(0)));
+}
+
+#[test]
+fn assign_hotkey_rejects_reserved_and_taken() {
+    let (mut app, path) = app("hotkey", "{}");
+    let a = app
+        .add_macro("a", vec![MacroStep::Sleep { ms: 1 }], None)
+        .unwrap();
+    let b = app
+        .add_macro("b", vec![MacroStep::Sleep { ms: 1 }], None)
+        .unwrap();
+
+    assert!(!app.assign_hotkey(a, Some("Ctrl+Space")));
+    assert!(!app.assign_hotkey(a, Some("F11")));
+    assert!(app.assign_hotkey(a, Some("f5")), "小写应归一化后接受");
+    assert_eq!(app.macros[a].hotkey.as_deref(), Some("F5"));
+    assert!(!app.assign_hotkey(b, Some("F5")), "同键冲突");
+    assert!(app.assign_hotkey(b, Some("Ctrl+Shift+Z")));
+    assert!(app.assign_hotkey(a, Some("<none>")));
+    assert_eq!(app.macros[a].hotkey, None);
+
+    let raw: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(raw["macros"][0]["hotkey"], serde_json::Value::Null);
+    assert_eq!(raw["macros"][1]["hotkey"], "Ctrl+Shift+Z");
+}
+
+#[test]
+fn default_recorded_name_uses_first_text_line() {
+    assert_eq!(
+        default_recorded_name(&[MacroStep::Text {
+            text: "  ls -l \npwd".into(),
+            key_delay_ms: 0
+        }]),
+        "ls -l"
+    );
+    assert_eq!(
+        default_recorded_name(&[MacroStep::Key {
+            key: "RETURN".into()
+        }]),
+        "RETURN"
+    );
+    assert_eq!(default_recorded_name(&[]), "Macro");
+}

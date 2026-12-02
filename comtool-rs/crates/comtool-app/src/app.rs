@@ -14,9 +14,10 @@ use comtool_conn::{
     open_serial, open_ssh, open_tcp_client, open_tcp_server, open_telnet,
 };
 use comtool_core::{
-    AppConfig, SerialSession, SshSession, TcpSession, TcpTarget, TelnetSession, resolve_passwd_enc,
-    resolve_session_password, store_passwd_enc, store_session_password,
+    AppConfig, Macro, SerialSession, SshSession, TcpSession, TcpTarget, TelnetSession,
+    resolve_passwd_enc, resolve_session_password, store_passwd_enc, store_session_password,
 };
+use comtool_core::macros::MacroStep;
 use comtool_sftp::cache::cache_path;
 use comtool_sftp::classifier::{FileKind, classify};
 use comtool_sftp::conflict::ConflictAction;
@@ -325,6 +326,24 @@ pub struct ComtoolApp {
     sftp_demo_tab: bool,
     /// 远程监控界面状态（M4-WP1）。
     pub monitor: crate::monitor_ui::MonitorUiState,
+    /// 宏列表（M4-WP5；持久化于 `cfg.macros`）。
+    pub macros: Vec<Macro>,
+    /// 侧栏宏页当前选中的宏索引。
+    pub macro_selected: Option<usize>,
+    /// 正在进行的录制（目标 tab 在开始时固定）。
+    pub macro_recording: Option<crate::macro_ui::MacroRecording>,
+    /// 正在进行的回放。
+    pub macro_execution: Option<crate::macro_ui::MacroExecution>,
+    /// `Ctrl+Space` 宏弹层。
+    pub macro_popup: Option<crate::macro_ui::MacroPopup>,
+    /// 宏编辑窗口（副本上操作，取消不改原宏）。
+    pub macro_editor: Option<crate::macro_ui::MacroEditor>,
+    pub macro_name_dialog: Option<crate::macro_ui::MacroNameDialog>,
+    pub macro_confirm: Option<crate::macro_ui::MacroConfirm>,
+    pub macro_info: Option<crate::macro_ui::MacroInfoDialog>,
+    pub macro_path_dialog: Option<crate::macro_ui::MacroPathDialog>,
+    /// 宏 id 计数器（与毫秒时间戳拼成 32 位十六进制，C# GUID 长度）。
+    macro_id_counter: u64,
 }
 
 /// SFTP 截图验收的排队动作（每项执行一次）。
@@ -354,6 +373,7 @@ impl ComtoolApp {
         let port_scan = PortScanState::new(cfg.port_scan.clone());
         let theme = crate::theme::Theme::for_skin(crate::theme::normalize_skin(&cfg.skin));
         let highlight_scheme = HighlightScheme::from_name(&cfg.terminal.syntax_highlight);
+        let macros: Vec<Macro> = cfg.macros.iter().map(Macro::from_config).collect();
         let mut app = ComtoolApp {
             cfg,
             fonts,
@@ -390,6 +410,17 @@ impl ComtoolApp {
             sftp_demo: None,
             sftp_demo_tab: false,
             monitor: crate::monitor_ui::MonitorUiState::new(),
+            macros,
+            macro_selected: None,
+            macro_recording: None,
+            macro_execution: None,
+            macro_popup: None,
+            macro_editor: None,
+            macro_name_dialog: None,
+            macro_confirm: None,
+            macro_info: None,
+            macro_path_dialog: None,
+            macro_id_counter: 1,
         };
 
         // 「COMTool 启动时启动 Cron 服务器」：引擎失败只写行日志，不 panic。
@@ -472,6 +503,110 @@ impl ComtoolApp {
         }
         self.cfg.terminal.syntax_highlight = scheme.key().to_string();
         self.save_config();
+    }
+
+    /// 新宏 id：毫秒时间戳 + 递增计数，拼成 32 位十六进制（C# `Guid.ToString("N")` 长度）。
+    fn new_macro_id(&mut self) -> String {
+        let ts = crate::macro_ui::now_ms();
+        let id = format!("{:016x}{:016x}", ts, self.macro_id_counter);
+        self.macro_id_counter = self.macro_id_counter.wrapping_add(1);
+        id
+    }
+
+    /// 保存宏列表到 `cfg.macros` 并写盘；未知键经 `Macro.extra` 保留。
+    pub fn save_macros(&mut self) {
+        self.cfg.macros = self.macros.iter().map(Macro::to_config).collect();
+        self.save_config();
+    }
+
+    /// 新增宏：名称 trim 后为空或步骤为空返回 `None`；热键仅在合法且不冲突时写入。
+    pub fn add_macro(&mut self, name: &str, steps: Vec<MacroStep>, hotkey: Option<&str>) -> Option<usize> {
+        let name = name.trim();
+        if name.is_empty() || steps.is_empty() {
+            return None;
+        }
+        let hotkey = match hotkey {
+            Some(h) if !h.trim().eq_ignore_ascii_case("<none>") => {
+                crate::macro_hotkey::Hotkey::parse(h)
+                    .filter(|k| !k.is_reserved())
+                    .filter(|_| !crate::macro_hotkey::is_taken(&self.macros, h, None))
+                    .map(|k| k.to_string())
+            }
+            _ => None,
+        };
+        let m = Macro {
+            id: self.new_macro_id(),
+            name: name.into(),
+            steps,
+            hotkey,
+            ..Default::default()
+        };
+        self.macros.push(m);
+        self.save_macros();
+        Some(self.macros.len() - 1)
+    }
+
+    /// 复制宏：名称加 ` (copy)`，清空热键，新 id；步骤原样复制。
+    pub fn duplicate_macro(&mut self, index: usize) -> Option<usize> {
+        let src = self.macros.get(index)?.clone();
+        let m = Macro {
+            id: self.new_macro_id(),
+            name: format!("{} (copy)", src.name),
+            hotkey: None,
+            ..src
+        };
+        self.macros.insert(index + 1, m);
+        self.save_macros();
+        Some(index + 1)
+    }
+
+    /// 重命名：trim 后非空才写入并保存；返回是否生效。
+    pub fn rename_macro(&mut self, index: usize, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty() {
+            return false;
+        }
+        let Some(m) = self.macros.get_mut(index) else {
+            return false;
+        };
+        m.name = name.into();
+        self.save_macros();
+        true
+    }
+
+    /// 删除宏并保存；顺带修正选中索引。
+    pub fn delete_macro(&mut self, index: usize) {
+        if index >= self.macros.len() {
+            return;
+        }
+        self.macros.remove(index);
+        self.macro_selected = match self.macro_selected {
+            Some(s) if s == index => None,
+            Some(s) if s > index => Some(s - 1),
+            other => other,
+        };
+        self.save_macros();
+    }
+
+    /// 分配/清空热键：`None`/`<none>` 清空；保留组合与已占用键一律拒绝。
+    pub fn assign_hotkey(&mut self, index: usize, hotkey: Option<&str>) -> bool {
+        let hotkey = match hotkey {
+            None => None,
+            Some(h) if h.trim().is_empty() || h.trim().eq_ignore_ascii_case("<none>") => None,
+            Some(h) => {
+                let k = crate::macro_hotkey::Hotkey::parse(h);
+                match k {
+                    Some(k) if !k.is_reserved() && !crate::macro_hotkey::is_taken(&self.macros, h, Some(index)) => Some(k.to_string()),
+                    _ => return false,
+                }
+            }
+        };
+        let Some(m) = self.macros.get_mut(index) else {
+            return false;
+        };
+        m.hotkey = hotkey;
+        self.save_macros();
+        true
     }
 
     /// 写回某 SSH 会话的 `monitor` 开关并立即保存。
