@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::app::ComtoolApp;
-use crate::servers_ui::{ServerKind, ftp_default_username};
+use crate::servers_ui::{ServerKind, ftp_default_username, local_ip};
 
 const ROW_HEIGHT: f32 = 26.0;
 const LABEL_W: f32 = 92.0;
@@ -21,10 +21,8 @@ pub fn draw_servers_window(app: &mut ComtoolApp, ctx: &egui::Context) {
     // 调试钩子：窗口打开后启动指定服务器（每项只执行一次）。
     let pending = std::mem::take(&mut app.servers_demo_start);
     for kind in pending {
-        let started = app.servers.start(kind, &app.cfg);
-        if started {
-            app.save_servers_config();
-        }
+        app.servers.start(kind, &app.cfg);
+        app.save_servers_config();
         if app.servers_selected.is_none() && kind.is_implemented() {
             app.servers_selected = Some(kind);
         }
@@ -90,10 +88,8 @@ fn draw_rows(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                 )
                 .on_hover_text("启动");
             if start.clicked() {
-                let started = app.servers.start(kind, &app.cfg);
-                if started {
-                    app.save_servers_config();
-                }
+                app.servers.start(kind, &app.cfg);
+                app.save_servers_config();
             }
             let stop = ui
                 .add_enabled(
@@ -140,17 +136,16 @@ fn draw_panel(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     ui.heading(kind.panel_title());
     ui.separator();
 
-    if kind.is_implemented() {
-        match kind {
-            ServerKind::Tftp => draw_tftp_settings(app, ui),
-            ServerKind::Ftp => draw_ftp_settings(app, ui),
-            ServerKind::Http => draw_http_settings(app, ui),
-            ServerKind::Ssh => draw_ssh_settings(app, ui),
-            ServerKind::Telnet => draw_telnet_settings(app, ui),
-            _ => unreachable!(),
-        }
-    } else {
-        ui.label("暂未实现（M3）");
+    match kind {
+        ServerKind::Tftp => draw_tftp_settings(app, ui),
+        ServerKind::Ftp => draw_ftp_settings(app, ui),
+        ServerKind::Http => draw_http_settings(app, ui),
+        ServerKind::Ssh => draw_ssh_settings(app, ui),
+        ServerKind::Telnet => draw_telnet_settings(app, ui),
+        ServerKind::Nfs => draw_nfs_settings(app, ui),
+        ServerKind::Vnc => draw_vnc_settings(app, ui),
+        ServerKind::Cron => draw_cron_settings(app, ui),
+        ServerKind::Iperf => draw_iperf_settings(app, ui),
     }
 
     ui.add_space(6.0);
@@ -335,6 +330,112 @@ fn draw_telnet_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
         );
     });
     ui.checkbox(&mut settings.prompt_on_connect, "在接受任何传入的连接前提示我");
+    draw_runtime_row(
+        ui,
+        &mut settings.enable_runtime_limit,
+        &mut settings.runtime_seconds,
+    );
+}
+
+fn draw_nfs_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+    let settings = &mut app.cfg.servers.nfs;
+    ui.label("这是一个基础的 NFS 服务器。");
+    ui.label("- 整个 \" 目录将被共享和导出");
+    ui.label("- 登录时无需提供用户或密码信息");
+    ui.label("- 远程用户将拥有与当前本地用户相同的权限");
+    ui.label("- 没有可用的高级选项");
+    ui.add_space(4.0);
+    draw_runtime_row(
+        ui,
+        &mut settings.enable_runtime_limit,
+        &mut settings.runtime_seconds,
+    );
+}
+
+fn draw_vnc_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+    let settings = &mut app.cfg.servers.vnc;
+    ui.label("这是一个基于 TightVNC 服务器的简单 VNC 服务器。");
+    ui.label(format!(
+        "- VNC 请求可被发送到 {} 端口",
+        settings.port
+    ));
+    let url = format!("http://{}:{}", local_ip(), settings.http_port);
+    ui.horizontal(|ui| {
+        ui.label("- 您可以使用浏览器打开地址浏览: ");
+        ui.hyperlink_to(url.clone(), url);
+    });
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label("密码");
+        ui.add_sized(
+            [90.0, 20.0],
+            egui::TextEdit::singleline(&mut settings.password),
+        );
+        ui.add_space(8.0);
+        ui.label("端口");
+        ui.add(
+            egui::DragValue::new(&mut settings.port)
+                .range(1..=65535)
+                .speed(1.0),
+        );
+        ui.add_space(8.0);
+        ui.label("HTTP 端口");
+        ui.add(
+            egui::DragValue::new(&mut settings.http_port)
+                .range(1..=65535)
+                .speed(1.0),
+        );
+    });
+    draw_runtime_row(
+        ui,
+        &mut settings.enable_runtime_limit,
+        &mut settings.runtime_seconds,
+    );
+}
+
+fn draw_cron_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+    let settings = &mut app.cfg.servers.cron;
+    ui.label("这是一个用于 COMTool 的简单 Cron 服务器。");
+    ui.label("- COMTool 停止时，该服务器无法运行");
+    ui.label("- 定时表达式与执行命令在下方编辑");
+    ui.checkbox(
+        &mut settings.start_with_app,
+        "COMTool 启动时启动 Cron 服务器",
+    );
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [LABEL_W, 20.0],
+            egui::Label::new("定时表达式").halign(egui::Align::RIGHT),
+        );
+        ui.add_sized(
+            [FIELD_W, 20.0],
+            egui::TextEdit::singleline(&mut settings.cron_expression)
+                .hint_text("*/5 * * * *"),
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [LABEL_W, 20.0],
+            egui::Label::new("执行命令").halign(egui::Align::RIGHT),
+        );
+        ui.add_sized(
+            [FIELD_W, 20.0],
+            egui::TextEdit::singleline(&mut settings.command),
+        );
+    });
+    draw_runtime_row(
+        ui,
+        &mut settings.enable_runtime_limit,
+        &mut settings.runtime_seconds,
+    );
+}
+
+fn draw_iperf_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+    let settings = &mut app.cfg.servers.iperf;
+    ui.label("这是一个用于 COMTool 的简单 Iperf 服务器。");
+    ui.label("您可通过运行以下命令来测试另一台电脑和此电脑之间的带宽:");
+    ui.label("iperf -c <MyComputerIpAddress>");
+    ui.add_space(4.0);
     draw_runtime_row(
         ui,
         &mut settings.enable_runtime_limit,

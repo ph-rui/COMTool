@@ -340,7 +340,7 @@ impl ComtoolApp {
     pub fn new(cfg: AppConfig, fonts: FontSet, cfg_path: std::path::PathBuf) -> Self {
         let net_scan = NetworkScanState::new(cfg.network_scan.clone());
         let port_scan = PortScanState::new(cfg.port_scan.clone());
-        ComtoolApp {
+        let mut app = ComtoolApp {
             cfg,
             fonts,
             tabs: Vec::new(),
@@ -370,7 +370,15 @@ impl ComtoolApp {
             sftp_open_with: None,
             sftp_demo: None,
             sftp_demo_tab: false,
+        };
+
+        // 「COMTool 启动时启动 Cron 服务器」：引擎失败只写行日志，不 panic。
+        if app.cfg.servers.cron.start_with_app {
+            let cfg = app.cfg.clone();
+            app.servers.start(ServerKind::Cron, &cfg);
         }
+
+        app
     }
 
     /// 新建未连接 tab（本地回显模式）。
@@ -2486,6 +2494,28 @@ mod tests {
         let cfg = AppConfig::load(&path).unwrap();
         let fonts = comtool_term::FontSet::load_system().expect("字体加载失败");
         (ComtoolApp::new(cfg, fonts, path.clone()), path)
+    }
+
+    #[test]
+    fn cron_autostart_with_app() {
+        let dir = std::env::temp_dir().join(format!("comtool-app-cron-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        std::fs::write(
+            &path,
+            r#"{"servers":{"cron":{"cronExpression":"* * * * *","startWithApp":true}}}"#,
+        )
+        .unwrap();
+
+        let cfg = AppConfig::load(&path).unwrap();
+        let fonts = comtool_term::FontSet::load_system().expect("字体加载失败");
+        let mut app = ComtoolApp::new(cfg, fonts, path);
+        assert!(app.servers.row(ServerKind::Cron).running);
+        app.servers.stop(ServerKind::Cron);
+        assert!(!app.servers.row(ServerKind::Cron).running);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

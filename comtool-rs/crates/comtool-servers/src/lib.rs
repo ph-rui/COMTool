@@ -20,6 +20,7 @@ pub mod ssh;
 pub mod telnet;
 pub mod tftp;
 
+pub use cron::{CronConfig, CronNow, CronPattern, CronServer};
 pub use ftp::{FtpConfig, FtpServer};
 pub use http::{HttpConfig, HttpFileServer};
 pub use iperf::{IperfConfig, IperfServer};

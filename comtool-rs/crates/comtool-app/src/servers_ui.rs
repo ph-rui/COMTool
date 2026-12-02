@@ -10,8 +10,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use comtool_core::config::AppConfig;
 pub use comtool_servers::ssh::current_username;
 use comtool_servers::{
-    FtpConfig, FtpServer, HttpConfig, HttpFileServer, LogQueue, ServerHost, SshConfig, SshServer,
-    TelnetConfig, TelnetServer, TftpConfig, TftpServer,
+    CronConfig, CronServer, FtpConfig, FtpServer, HttpConfig, HttpFileServer, IperfConfig,
+    IperfServer, LogQueue, ServerHost, SshConfig, SshServer, TelnetConfig, TelnetServer,
+    TftpConfig, TftpServer,
 };
 
 /// 日志保留上限（C# `MaxLogLines`）。
@@ -73,16 +74,9 @@ impl ServerKind {
         }
     }
 
-    /// 已实现 TFTP/FTP/HTTP/SSH/Telnet，其余 4 行在后续 WP 补齐。
+    /// 已实现除 NFS/VNC 外的七行；NFS/VNC 仅预留界面。
     pub fn is_implemented(self) -> bool {
-        matches!(
-            self,
-            ServerKind::Tftp
-                | ServerKind::Ftp
-                | ServerKind::Http
-                | ServerKind::Ssh
-                | ServerKind::Telnet
-        )
+        !matches!(self, ServerKind::Nfs | ServerKind::Vnc)
     }
 
     /// 与 C# `IServerHost.Name` 对齐。
@@ -103,20 +97,28 @@ impl ServerKind {
     /// 启动未实现行时写入日志的文案；已实现返回 `None`。
     pub fn placeholder_message(self) -> Option<&'static str> {
         match self {
-            ServerKind::Tftp
-            | ServerKind::Ftp
-            | ServerKind::Http
-            | ServerKind::Ssh
-            | ServerKind::Telnet => None,
             ServerKind::Nfs => Some(
                 "NFS 服务器暂未实现：真实 NFS 服务需要系统级组件（portmapper/mountd/NFSd），本版本仅预留界面",
             ),
             ServerKind::Vnc => {
                 Some("VNC 服务器暂未实现：需要 RFB 协议与虚拟画面，本版本仅预留界面")
             }
-            ServerKind::Cron | ServerKind::Iperf => Some("暂未实现（M3）"),
+            _ => None,
         }
     }
+}
+
+/// 本机首个非环回 IPv4（VNC 面板展示）；无法判定时回落 `127.0.0.1`。
+pub fn local_ip() -> String {
+    if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0")
+        && socket.connect("8.8.8.8:80").is_ok()
+        && let Ok(addr) = socket.local_addr()
+        && let std::net::IpAddr::V4(v4) = addr.ip()
+        && !v4.is_loopback()
+    {
+        return v4.to_string();
+    }
+    "127.0.0.1".into()
 }
 
 /// 根目录解析（C# `ServersManagementViewModel.RootFor`）：
@@ -274,7 +276,17 @@ impl ServerManager {
                 cfg.servers.telnet.enable_runtime_limit,
                 cfg.servers.telnet.runtime_seconds,
             ),
-            _ => unreachable!("占位行已在上面返回"),
+            ServerKind::Cron => (
+                "",
+                cfg.servers.cron.enable_runtime_limit,
+                cfg.servers.cron.runtime_seconds,
+            ),
+            ServerKind::Iperf => (
+                "",
+                cfg.servers.iperf.enable_runtime_limit,
+                cfg.servers.iperf.runtime_seconds,
+            ),
+            ServerKind::Nfs | ServerKind::Vnc => unreachable!("占位行已在上面返回"),
         };
 
         let root = resolve_root(kind, configured_root);
@@ -330,7 +342,21 @@ impl ServerManager {
                 },
                 logs,
             )),
-            _ => unreachable!("占位行已在上面返回"),
+            ServerKind::Cron => Box::new(CronServer::new(
+                CronConfig {
+                    expression: cfg.servers.cron.cron_expression.clone(),
+                    command: cfg.servers.cron.command.clone(),
+                },
+                logs,
+            )),
+            ServerKind::Iperf => Box::new(IperfServer::new(
+                IperfConfig {
+                    port: cfg.servers.iperf.port,
+                    binary: crate::iperf_binary::locate(),
+                },
+                logs,
+            )),
+            ServerKind::Nfs | ServerKind::Vnc => unreachable!("占位行已在上面返回"),
         };
 
         let row = self.row_mut(kind);
@@ -339,6 +365,14 @@ impl ServerManager {
             let text = err.to_string();
             row.last_error = Some(text.clone());
             row.push_message(text);
+            return false;
+        }
+
+        // 占位引擎与缺失 iperf 二进制只写日志，行保持未运行（C# 同）。
+        if !host.is_running() {
+            row.running = false;
+            row.last_error = None;
+            row.deadline = None;
             return false;
         }
 
@@ -552,30 +586,82 @@ mod tests {
     }
 
     #[test]
-    fn unimplemented_kinds_log_placeholder() {
+    fn nfs_and_vnc_log_placeholder_and_stay_stopped() {
         let cfg = AppConfig::default();
         let mut manager = ServerManager::new();
 
-        assert!(!manager.start(ServerKind::Nfs, &cfg));
-        assert!(
-            manager
-                .row(ServerKind::Nfs)
-                .lines
-                .front()
-                .unwrap()
-                .contains("NFS 服务器暂未实现")
-        );
+        for kind in [ServerKind::Nfs, ServerKind::Vnc] {
+            assert!(!manager.start(kind, &cfg));
+            assert!(!manager.row(kind).running);
+            assert!(
+                manager
+                    .row(kind)
+                    .lines
+                    .front()
+                    .unwrap()
+                    .contains("暂未实现")
+            );
+        }
+        assert!(!manager.any_running());
+    }
 
-        assert!(!manager.start(ServerKind::Cron, &cfg));
+    #[test]
+    fn cron_starts_and_stops() {
+        let mut cfg = AppConfig::default();
+        cfg.servers.cron.cron_expression = "* * * * *".into();
+        cfg.servers.cron.command = "echo wp8-ui".into();
+        cfg.servers.cron.enable_runtime_limit = false;
+
+        let mut manager = ServerManager::new();
+        assert!(
+            manager.start(ServerKind::Cron, &cfg),
+            "{:?}",
+            manager.row(ServerKind::Cron).lines
+        );
+        assert!(manager.row(ServerKind::Cron).running);
+        manager.pump_logs();
         assert!(
             manager
                 .row(ServerKind::Cron)
                 .lines
-                .front()
-                .unwrap()
-                .ends_with("暂未实现（M3）")
+                .iter()
+                .any(|line| line.contains("Cron server started"))
         );
-        assert!(!manager.any_running());
+
+        manager.stop(ServerKind::Cron);
+        manager.pump_logs();
+        assert!(!manager.row(ServerKind::Cron).running);
+        assert!(
+            manager
+                .row(ServerKind::Cron)
+                .lines
+                .iter()
+                .any(|line| line.contains("Cron server stopped"))
+        );
+    }
+
+    #[test]
+    fn cron_invalid_expression_stays_stopped() {
+        let mut cfg = AppConfig::default();
+        cfg.servers.cron.cron_expression = "* * * *".into();
+        cfg.servers.cron.command = "echo x".into();
+
+        let mut manager = ServerManager::new();
+        assert!(!manager.start(ServerKind::Cron, &cfg));
+        assert!(!manager.row(ServerKind::Cron).running);
+        manager.pump_logs();
+        assert!(
+            manager
+                .row(ServerKind::Cron)
+                .lines
+                .iter()
+                .any(|line| line.contains("Cron 表达式无效"))
+        );
+    }
+
+    #[test]
+    fn local_ip_is_non_empty() {
+        assert!(!local_ip().is_empty());
     }
 
     #[test]
