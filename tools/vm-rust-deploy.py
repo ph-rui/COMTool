@@ -10,6 +10,7 @@
         shot     启动主程序，窗口区域 CopyFromScreen 截图（wgpu 失败自动切 glow 重试）
         wp6      M3-WP6：网络扫描仪 + 端口扫描仪各截一张图
         wp7      M3-WP7：SSH/SFTP 与 Telnet 服务端截图 + 外部客户端验收
+        wp8      M3-WP8：Cron/NFS/VNC/Iperf 四面板截图 + iperf3 实测
         all      依次全部
 产物拉回到 /tmp/opencode/vm-rust-artifacts/。
 """
@@ -32,7 +33,7 @@ APPDIR = r"C:\Users\zhangrui\COMTool-Rust"
 ART = "/tmp/opencode/vm-rust-artifacts"
 
 PS1S = ("setup-vm-rust.ps1", "build-vm.ps1", "selftest-vm.ps1", "screenshot.ps1",
-        "capture-app2.ps1", "capture-wp6.ps1", "capture-wp7.ps1")
+        "capture-app2.ps1", "capture-wp6.ps1", "capture-wp7.ps1", "capture-wp8.ps1")
 
 
 def log(m):
@@ -318,6 +319,111 @@ def main():
             log("fetched %s (%d KB)" % (name + ".png", os.path.getsize(local) // 1024))
         log("wp7 OK")
 
+    def step_wp8():
+        # Same interactive-task pattern as WP6/WP7. The firewall rule lets the
+        # Linux iperf3 client reach the VM's 5201; it is removed on every exit.
+        task = "COMToolWp8"
+        rule = "COMToolWp8Iperf"
+        tr = ("powershell -NoProfile -ExecutionPolicy Bypass -File "
+              + REMOTE_HOME + r"\capture-wp8.ps1")
+        remote_log = REMOTE_HOME + r"\vm-wp8-log"
+        local_log = os.path.join(ART, "vm-wp8-log")
+
+        def cleanup():
+            run_cmd('schtasks /delete /tn %s /f' % task, t=60)
+            run_cmd('netsh advfirewall firewall delete rule name=%s' % rule, t=60)
+
+        def read_log():
+            try:
+                sftp.get(remote_log, local_log)
+            except Exception:
+                return ""
+            with open(local_log, encoding="utf-8", errors="replace") as f:
+                return f.read()
+
+        cleanup()
+        rc, out, err = run_cmd(
+            'netsh advfirewall firewall add rule name=%s dir=in action=allow '
+            'protocol=TCP localport=5201' % rule, t=60)
+        if rc != 0:
+            log("firewall rule failed rc=%d: %s" % (rc, err[-300:]))
+            cleanup()
+            sys.exit(1)
+
+        rc, out, err = run_cmd(
+            'schtasks /create /tn %s /tr "%s" /sc once /st 23:59 /ru zhangrui /it /f'
+            % (task, tr), t=120)
+        if rc != 0:
+            log("schtasks create failed rc=%d: %s" % (rc, err[-300:]))
+            cleanup()
+            sys.exit(1)
+        rc, out, err = run_cmd('schtasks /run /tn %s' % task, t=120)
+        if rc != 0:
+            log("schtasks run failed rc=%d: %s" % (rc, err[-300:]))
+            cleanup()
+            sys.exit(1)
+
+        current = ""
+        deadline = time.time() + 420
+        while time.time() < deadline:
+            time.sleep(3)
+            current = read_log()
+            if "WP8-IPERF-READY" in current or "WP8-DONE" in current:
+                break
+        if "WP8-IPERF-READY" not in current:
+            cleanup()
+            log(current[-2000:])
+            log("WP8 iperf server not ready")
+            sys.exit(1)
+        log("iperf server ready; running iperf3 client on 5201")
+
+        client_out = ""
+        try:
+            client = subprocess.run(
+                ["iperf3", "-c", HOST, "-p", "5201", "-t", "5"],
+                capture_output=True, text=True, timeout=60)
+            client_out = (client.stdout or "") + (client.stderr or "")
+        except Exception as e:
+            client_out = "iperf3 client failed: %s" % e
+        log(client_out[-2000:])
+        receiver = [line for line in client_out.splitlines() if "receiver" in line]
+        if not receiver:
+            log("IPERF CLIENT: no receiver summary line")
+
+        # Release the capture script even when the client failed, so it still
+        # writes the screenshot and the final marker.
+        run_cmd('echo done > ' + REMOTE_HOME + r"\wp8-hold-done", t=60)
+
+        current = ""
+        deadline = time.time() + 420
+        while time.time() < deadline:
+            time.sleep(3)
+            current = read_log()
+            if "WP8-DONE" in current:
+                break
+        cleanup()
+        log(current[-2500:])
+        capture_ok = ("WP8-DONE" in current
+                      and "WP8-FAIL" not in current
+                      and "WP8-ERROR" not in current)
+
+        rc, out, err = run_cmd('type ' + REMOTE_HOME + r'\wp8-cron-ok.txt', t=60)
+        cron_ok = "wp8-cron-ok" in out
+        if not cron_ok:
+            log("cron output file missing or unexpected: %r" % out[-200:])
+
+        if not capture_ok or not receiver or not cron_ok:
+            log("WP8 FAILED capture_ok=%s receiver=%s cron_ok=%s"
+                % (capture_ok, bool(receiver), cron_ok))
+            sys.exit(1)
+
+        for name in ("wp8-cron", "wp8-nfs", "wp8-vnc", "wp8-iperf"):
+            remote = REMOTE_HOME + "\\" + name + ".png"
+            local = os.path.join(ART, name + ".png")
+            sftp.get(remote, local)
+            log("fetched %s (%d KB)" % (name + ".png", os.path.getsize(local) // 1024))
+        log("wp8 OK")
+
     def fetch_logs():
         for f in ("vm-rust-setup.log", "vm-rust-build.log", "vm-rust-selftest.log",
                   "vm-rust-shot.log", "raw4-cjk.png", "smoke.png"):
@@ -340,6 +446,9 @@ def main():
     elif steps_arg == "wp7":
         log("--- step: wp7 ---")
         step_wp7()
+    elif steps_arg == "wp8":
+        log("--- step: wp8 ---")
+        step_wp8()
     else:
         for s in ("setup", "source", "build", "selftest", "shot"):
             if steps_arg not in ("all", s):
