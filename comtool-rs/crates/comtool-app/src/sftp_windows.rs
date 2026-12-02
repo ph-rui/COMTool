@@ -156,7 +156,12 @@ pub fn draw_sftp_windows(app: &mut ComtoolApp, ctx: &egui::Context) {
             app.sftp_windows.props = None;
         }
     }
-    if app.sftp_windows.props.as_ref().is_some_and(|p| !alive.contains(&p.tab_id)) {
+    if app
+        .sftp_windows
+        .props
+        .as_ref()
+        .is_some_and(|p| !alive.contains(&p.tab_id))
+    {
         app.sftp_windows.props = None;
     }
 
@@ -177,7 +182,12 @@ pub fn draw_sftp_windows(app: &mut ComtoolApp, ctx: &egui::Context) {
             app.sftp_windows.perm = None;
         }
     }
-    if app.sftp_windows.perm.as_ref().is_some_and(|p| !alive.contains(&p.tab_id)) {
+    if app
+        .sftp_windows
+        .perm
+        .as_ref()
+        .is_some_and(|p| !alive.contains(&p.tab_id))
+    {
         app.sftp_windows.perm = None;
     }
     if app.sftp_windows.perm.is_some() {
@@ -190,7 +200,13 @@ pub fn draw_sftp_windows(app: &mut ComtoolApp, ctx: &egui::Context) {
             app.sftp_windows.perm = None;
         } else if apply {
             let path = app.sftp_windows.perm.as_ref().unwrap().entry.path.clone();
-            let mode = app.sftp_windows.perm.as_ref().unwrap().permission.to_octal();
+            let mode = app
+                .sftp_windows
+                .perm
+                .as_ref()
+                .unwrap()
+                .permission
+                .to_octal();
             if let Some(tab) = app.tabs.iter_mut().find(|t| t.id == tab_id)
                 && let Some(pane) = tab.sftp.as_mut()
             {
@@ -281,11 +297,13 @@ fn draw_viewer(ctx: &egui::Context, v: &mut Viewer) -> bool {
                     // egui 0.37 的 RichText 没有 wrap_mode：查看器 viewport 有自己的
                     // 风格副本，整帧切成不折行（主窗口不受影响）。
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                    ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-                        for line in text.lines() {
-                            ui.label(RichText::new(line).monospace().size(12.5));
-                        }
-                    });
+                    ScrollArea::both()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for line in text.lines() {
+                                ui.label(RichText::new(line).monospace().size(12.5));
+                            }
+                        });
                 }
             }
         });
@@ -340,13 +358,34 @@ fn draw_props(ctx: &egui::Context, props: &PropsWindow) -> bool {
                         "文件".into()
                     },
                 ),
-                ("大小", if e.is_dir { "-".into() } else { format_size(e.size) }),
-                ("最后修改", e.modified.map(format_local_seconds).unwrap_or_default()),
+                (
+                    "大小",
+                    if e.is_dir {
+                        "-".into()
+                    } else {
+                        format_size(e.size)
+                    },
+                ),
+                (
+                    "最后修改",
+                    e.modified.map(format_local_seconds).unwrap_or_default(),
+                ),
                 (
                     "权限",
-                    format!("{} ({})", e.permission.to_rwx(), e.permission.to_octal_text()),
+                    format!(
+                        "{} ({})",
+                        e.permission.to_rwx(),
+                        e.permission.to_octal_text()
+                    ),
                 ),
-                ("属主", if e.owner.is_empty() { "-".into() } else { e.owner.clone() }),
+                (
+                    "属主",
+                    if e.owner.is_empty() {
+                        "-".into()
+                    } else {
+                        e.owner.clone()
+                    },
+                ),
             ];
             for (key, value) in rows {
                 ui.horizontal(|ui| {
@@ -396,8 +435,10 @@ fn draw_perm(ctx: &egui::Context, perm: &mut PermWindow) -> (bool, bool) {
             ui.horizontal(|ui| {
                 ui.label("权限:");
                 let mut rwx = perm.rwx_text.clone();
-                let resp = ui
-                    .add_enabled(!perm.applying, egui::TextEdit::singleline(&mut rwx).desired_width(120.0));
+                let resp = ui.add_enabled(
+                    !perm.applying,
+                    egui::TextEdit::singleline(&mut rwx).desired_width(120.0),
+                );
                 // 非法输入忽略，保留上一次合法值（C# 同）
                 if resp.changed()
                     && !perm.applying
@@ -433,7 +474,10 @@ fn draw_perm(ctx: &egui::Context, perm: &mut PermWindow) -> (bool, bool) {
                             _ => false,
                         };
                         if ui
-                            .add_enabled(!perm.applying, egui::Checkbox::new(&mut checked, label_checkbox(i)))
+                            .add_enabled(
+                                !perm.applying,
+                                egui::Checkbox::new(&mut checked, label_checkbox(i)),
+                            )
                             .changed()
                         {
                             bit_apply(perm, key.as_str(), checked);
@@ -451,8 +495,10 @@ fn draw_perm(ctx: &egui::Context, perm: &mut PermWindow) -> (bool, bool) {
             ui.horizontal(|ui| {
                 ui.label("八进制模式:");
                 let mut octal = perm.octal_text.clone();
-                let resp = ui
-                    .add_enabled(!perm.applying, egui::TextEdit::singleline(&mut octal).desired_width(80.0));
+                let resp = ui.add_enabled(
+                    !perm.applying,
+                    egui::TextEdit::singleline(&mut octal).desired_width(80.0),
+                );
                 // 非法输入忽略，保留上一次合法值（C# 同）
                 if resp.changed()
                     && !perm.applying
@@ -549,7 +595,10 @@ pub fn launch_local(path: &std::path::Path, program: Option<&str>) -> std::io::R
     {
         match program {
             Some(p) => std::process::Command::new(p).arg(path).spawn().map(|_| ()),
-            None => std::process::Command::new("xdg-open").arg(path).spawn().map(|_| ()),
+            None => std::process::Command::new("xdg-open")
+                .arg(path)
+                .spawn()
+                .map(|_| ()),
         }
     }
 }
@@ -578,7 +627,10 @@ mod tests {
 
     #[test]
     fn windows_start_arg_escapes_quotes_and_keeps_empty_title() {
-        assert_eq!(windows_start_arg("C:\\cache\\a.png"), r#"start "" "C:\cache\a.png""#);
+        assert_eq!(
+            windows_start_arg("C:\\cache\\a.png"),
+            r#"start "" "C:\cache\a.png""#
+        );
         assert_eq!(
             windows_start_arg("C:\\cache\\a\"b.png"),
             r#"start "" "C:\cache\a\"b.png""#

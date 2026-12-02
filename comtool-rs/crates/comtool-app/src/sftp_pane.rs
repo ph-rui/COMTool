@@ -5,25 +5,41 @@
 //! 状态句逐字对齐 C#。
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use comtool_conn::sftp::{ConflictUi, SftpHandle, conflict_pair, format_local, open_sftp};
 use comtool_core::SshSession;
 use comtool_sftp::conflict::{ConflictAction, ConflictContext, ConflictDecision};
-use comtool_sftp::engine::{Direction, Stage, TransferOptions, TransferOutcome, TransferProgress, TransferRequest};
+use comtool_sftp::engine::{
+    Direction, Stage, TransferOptions, TransferOutcome, TransferProgress, TransferRequest,
+};
 use comtool_sftp::path::{combine, normalize, parent};
 use comtool_sftp::{Entry, Permission};
 
 /// 排序列。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SortColumn { #[default] Name, Size, Modified, Permissions }
+pub enum SortColumn {
+    #[default]
+    Name,
+    Size,
+    Modified,
+    Permissions,
+}
 
 /// 行内输入框模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PromptMode { #[default] NewFolder, NewFile, Rename, UploadPath, DownloadPath, OpenWith }
+pub enum PromptMode {
+    #[default]
+    NewFolder,
+    NewFile,
+    Rename,
+    UploadPath,
+    DownloadPath,
+    OpenWith,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct Prompt {
@@ -379,7 +395,10 @@ impl SftpPane {
             }
         }
         for ctx in incoming {
-            let auto = self.session_decision.clone().or_else(|| self.transfer_decision.clone());
+            let auto = self
+                .session_decision
+                .clone()
+                .or_else(|| self.transfer_decision.clone());
             if let Some(d) = auto {
                 if let Some(ui) = self.conflict_ui.as_ref() {
                     ui.answer(d);
@@ -403,11 +422,23 @@ impl SftpPane {
             let (name, path, target, _cache) = self.read_meta.take().unwrap_or_default();
             match r {
                 Ok(bytes) => {
-                    self.completed_reads.push(CompletedRead { name, path, bytes, err: None, target });
+                    self.completed_reads.push(CompletedRead {
+                        name,
+                        path,
+                        bytes,
+                        err: None,
+                        target,
+                    });
                 }
                 Err(e) => {
                     self.status_text = format!("Read failed: {e}");
-                    self.completed_reads.push(CompletedRead { name, path, bytes: Vec::new(), err: Some(e), target });
+                    self.completed_reads.push(CompletedRead {
+                        name,
+                        path,
+                        bytes: Vec::new(),
+                        err: Some(e),
+                        target,
+                    });
                 }
             }
             dirty = true;
@@ -492,15 +523,12 @@ impl SftpPane {
                 SortColumn::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
                 SortColumn::Size => a.size.cmp(&b.size),
                 SortColumn::Modified => a.modified.unwrap_or(0).cmp(&b.modified.unwrap_or(0)),
-                SortColumn::Permissions => {
-                    a.permission.to_octal_text().cmp(&b.permission.to_octal_text())
-                }
+                SortColumn::Permissions => a
+                    .permission
+                    .to_octal_text()
+                    .cmp(&b.permission.to_octal_text()),
             };
-            if desc {
-                ord.reverse()
-            } else {
-                ord
-            }
+            if desc { ord.reverse() } else { ord }
         });
         let sel = self.selected.clone();
         self.entries = v.into_iter().cloned().collect();
@@ -514,12 +542,17 @@ impl SftpPane {
     }
 
     pub fn selected_entry(&self) -> Option<&Entry> {
-        self.selected.as_ref().and_then(|s| self.entries.iter().find(|e| &e.path == s))
+        self.selected
+            .as_ref()
+            .and_then(|s| self.entries.iter().find(|e| &e.path == s))
     }
 
     pub fn set_selected(&mut self, path: Option<String>) {
         self.selected = path.and_then(|p| {
-            self.entries.iter().find(|e| e.path == p).map(|e| e.path.clone())
+            self.entries
+                .iter()
+                .find(|e| e.path == p)
+                .map(|e| e.path.clone())
         });
     }
 
@@ -605,7 +638,12 @@ impl SftpPane {
 
     // ── 传输 ────────────────────────────────────────────────
 
-    pub fn start_transfer(&mut self, direction: Direction, sources: Vec<String>, target: String) -> bool {
+    pub fn start_transfer(
+        &mut self,
+        direction: Direction,
+        sources: Vec<String>,
+        target: String,
+    ) -> bool {
         if sources.is_empty() {
             return false;
         }
@@ -639,7 +677,8 @@ impl SftpPane {
             self.cancel_deadline = Some(Instant::now() + Duration::from_millis(ms));
         }
         let request = TransferRequest::new(direction, sources, target);
-        self.transfer_rx = Some(h.transfer(request, options, ptx, worker, Arc::clone(&self.cancel_flag)));
+        self.transfer_rx =
+            Some(h.transfer(request, options, ptx, worker, Arc::clone(&self.cancel_flag)));
         self.transferring = true;
         self.transfer_dir = Some(direction);
         self.transfer_progress = Some(TransferProgress {
@@ -697,8 +736,7 @@ impl SftpPane {
             self.status_text = "SFTP not connected".into();
             return;
         };
-        self.read_meta =
-            Some((entry.name.clone(), entry.path.clone(), target, cache));
+        self.read_meta = Some((entry.name.clone(), entry.path.clone(), target, cache));
         self.read_rx = Some(h.read_file(&entry.path, max_bytes));
     }
 
@@ -795,7 +833,14 @@ mod tests {
         }
     }
 
-    fn entry(name: &str, dir: bool, link: bool, size: u64, perm: u32, modified: Option<i64>) -> Entry {
+    fn entry(
+        name: &str,
+        dir: bool,
+        link: bool,
+        size: u64,
+        perm: u32,
+        modified: Option<i64>,
+    ) -> Entry {
         Entry {
             name: name.into(),
             path: format!("/h/{name}"),
@@ -821,7 +866,10 @@ mod tests {
         tx.send(Ok(outcome(1, 0, 0, false))).unwrap();
         pane.poll();
         assert!(!pane.transferring, "结果到达后应结束");
-        assert_eq!(pane.status_text, summary(Direction::Upload, &outcome(1, 0, 0, false)));
+        assert_eq!(
+            pane.status_text,
+            summary(Direction::Upload, &outcome(1, 0, 0, false))
+        );
     }
 
     #[test]
@@ -839,14 +887,22 @@ mod tests {
         assert_eq!(pane.completed_reads[0].bytes, vec![1, 2, 3]);
     }
 
-    fn outcome(succeeded: usize, failed: usize, skipped: usize, cancelled: bool) -> TransferOutcome {
+    fn outcome(
+        succeeded: usize,
+        failed: usize,
+        skipped: usize,
+        cancelled: bool,
+    ) -> TransferOutcome {
         TransferOutcome {
             succeeded,
             skipped,
             failed,
             cancelled,
             bytes_transferred: 0,
-            failures: vec![TransferFailure { path: String::new(), reason: String::new() }],
+            failures: vec![TransferFailure {
+                path: String::new(),
+                reason: String::new(),
+            }],
             skipped_paths: Vec::new(),
         }
     }
@@ -916,11 +972,26 @@ mod tests {
 
     #[test]
     fn summary_matches_csharp_strings() {
-        assert_eq!(summary(Direction::Upload, &outcome(2, 0, 0, false)), "2 uploaded");
-        assert_eq!(summary(Direction::Download, &outcome(1, 1, 0, false)), "1 downloaded, 1 failed");
-        assert_eq!(summary(Direction::Upload, &outcome(1, 0, 2, false)), "1 uploaded, 2 skipped");
-        assert_eq!(summary(Direction::Download, &outcome(1, 1, 2, true)), "1 downloaded, 1 failed, 2 skipped, cancelled");
-        assert_eq!(summary(Direction::Upload, &outcome(0, 0, 0, true)), "0 uploaded, cancelled");
+        assert_eq!(
+            summary(Direction::Upload, &outcome(2, 0, 0, false)),
+            "2 uploaded"
+        );
+        assert_eq!(
+            summary(Direction::Download, &outcome(1, 1, 0, false)),
+            "1 downloaded, 1 failed"
+        );
+        assert_eq!(
+            summary(Direction::Upload, &outcome(1, 0, 2, false)),
+            "1 uploaded, 2 skipped"
+        );
+        assert_eq!(
+            summary(Direction::Download, &outcome(1, 1, 2, true)),
+            "1 downloaded, 1 failed, 2 skipped, cancelled"
+        );
+        assert_eq!(
+            summary(Direction::Upload, &outcome(0, 0, 0, true)),
+            "0 uploaded, cancelled"
+        );
     }
 
     #[test]
@@ -928,9 +999,18 @@ mod tests {
         assert_eq!(size_kb_text(&entry("d", true, false, 0, 0o755, None)), "");
         assert_eq!(size_kb_text(&entry("a", false, false, 0, 0o644, None)), "0");
         assert_eq!(size_kb_text(&entry("b", false, false, 1, 0o644, None)), "1");
-        assert_eq!(size_kb_text(&entry("c", false, false, 1024, 0o644, None)), "1");
-        assert_eq!(size_kb_text(&entry("e", false, false, 1025, 0o644, None)), "2");
-        assert_eq!(size_kb_text(&entry("f", false, false, 2048, 0o644, None)), "2");
+        assert_eq!(
+            size_kb_text(&entry("c", false, false, 1024, 0o644, None)),
+            "1"
+        );
+        assert_eq!(
+            size_kb_text(&entry("e", false, false, 1025, 0o644, None)),
+            "2"
+        );
+        assert_eq!(
+            size_kb_text(&entry("f", false, false, 2048, 0o644, None)),
+            "2"
+        );
     }
 
     #[test]
@@ -953,16 +1033,40 @@ mod tests {
             target_modified: None,
             suggested_rename: "a (1).txt".into(),
         };
-        assert_eq!(conflict_message(&ctx), "C:\\x\\a.txt already exists as /home/u/a.txt");
+        assert_eq!(
+            conflict_message(&ctx),
+            "C:\\x\\a.txt already exists as /home/u/a.txt"
+        );
     }
 
     #[test]
     fn progress_percent_capped_and_zero_safe() {
-        let zero = TransferProgress { stage: Stage::Transferring, file_name: "a".into(), completed_files: 0, total_files: 1, completed_bytes: 0, total_bytes: 0 };
+        let zero = TransferProgress {
+            stage: Stage::Transferring,
+            file_name: "a".into(),
+            completed_files: 0,
+            total_files: 1,
+            completed_bytes: 0,
+            total_bytes: 0,
+        };
         assert_eq!(progress_percent(&zero), 0.0);
-        let half = TransferProgress { stage: Stage::Transferring, file_name: "a".into(), completed_files: 0, total_files: 1, completed_bytes: 5, total_bytes: 10 };
+        let half = TransferProgress {
+            stage: Stage::Transferring,
+            file_name: "a".into(),
+            completed_files: 0,
+            total_files: 1,
+            completed_bytes: 5,
+            total_bytes: 10,
+        };
         assert_eq!(progress_percent(&half), 50.0);
-        let over = TransferProgress { stage: Stage::Transferring, file_name: "a".into(), completed_files: 0, total_files: 1, completed_bytes: 20, total_bytes: 10 };
+        let over = TransferProgress {
+            stage: Stage::Transferring,
+            file_name: "a".into(),
+            completed_files: 0,
+            total_files: 1,
+            completed_bytes: 20,
+            total_bytes: 10,
+        };
         assert_eq!(progress_percent(&over), 100.0);
     }
 

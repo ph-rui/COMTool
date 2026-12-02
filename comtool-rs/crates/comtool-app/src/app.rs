@@ -17,17 +17,17 @@ use comtool_core::{
     AppConfig, SerialSession, SshSession, TcpSession, TcpTarget, TelnetSession, resolve_passwd_enc,
     resolve_session_password, store_passwd_enc, store_session_password,
 };
-use comtool_sftp::classifier::{FileKind, classify};
 use comtool_sftp::cache::cache_path;
+use comtool_sftp::classifier::{FileKind, classify};
 use comtool_sftp::conflict::ConflictAction;
 use comtool_sftp::{Direction, Entry, Permission};
 use comtool_term::FontSet;
 
 use crate::servers_ui::{ServerKind, ServerManager};
-use crate::sidebar::{ConnState, SessionKind, SidebarTab};
 use crate::sftp_pane::{CompletedRead, Prompt, PromptMode, ReadTarget, SftpPane};
 use crate::sftp_ui::{OpenMode, SftpAct};
 use crate::sftp_windows::{self, SftpWindows};
+use crate::sidebar::{ConnState, SessionKind, SidebarTab};
 use crate::tabs::{Tab, status_text};
 use crate::zmodem_dialog::ZmodemSendDialog;
 use crate::zmodem_tab::PendingSend;
@@ -427,6 +427,7 @@ impl ComtoolApp {
     /// 新增/更新 SSH 会话并写盘（M2-WP1：委托 core::session::upsert_ssh_session）。
     /// remember_password 且密码非空 → 加密存入 passwd_enc（失败沿用旧值）；
     /// 否则 passwd_enc 不变。
+    #[allow(clippy::too_many_arguments)]
     pub fn add_ssh_session(
         &mut self,
         host: &str,
@@ -906,7 +907,7 @@ impl ComtoolApp {
 
     /// 对话框「连接」按钮的处理（T8：先保存会话到 config，再连接；M2-WP1：完整参数落盘）。
     pub fn do_connect(&mut self) {
-        let d = std::mem::replace(&mut self.dialog, NewTabDialog::default());
+        let d = std::mem::take(&mut self.dialog);
         let result: Result<(), String> = match d.mode {
             DialogMode::Serial => {
                 if let Some(err) = validate_serial(&d.port, d.baud) {
@@ -1041,10 +1042,10 @@ impl ComtoolApp {
                 any = true;
             }
             // SFTP 面板：非阻塞收连接/列表/操作/进度/冲突回复。
-            if let Some(pane) = tab.sftp.as_mut() {
-                if pane.poll() {
-                    any = true;
-                }
+            if let Some(pane) = tab.sftp.as_mut()
+                && pane.poll()
+            {
+                any = true;
             }
         }
 
@@ -1250,9 +1251,7 @@ impl ComtoolApp {
                     FileKind::Other => None,
                 };
                 match max {
-                    Some(limit) if entry.size <= limit => {
-                        self.pane_read(tab_id, &entry, limit)
-                    }
+                    Some(limit) if entry.size <= limit => self.pane_read(tab_id, &entry, limit),
                     Some(_) => {
                         self.set_pane_status(
                             tab_id,
@@ -1297,7 +1296,9 @@ impl ComtoolApp {
     fn drain_sftp_reads(&mut self) -> bool {
         let mut done: Vec<(u64, Vec<CompletedRead>)> = Vec::new();
         for tab in self.tabs.iter_mut() {
-            let Some(pane) = tab.sftp.as_mut() else { continue };
+            let Some(pane) = tab.sftp.as_mut() else {
+                continue;
+            };
             if pane.completed_reads.is_empty() {
                 continue;
             }
@@ -1371,7 +1372,10 @@ impl ComtoolApp {
                 if dir.is_empty() {
                     return;
                 }
-                let Some(entry) = self.tab_pane(tab_id).and_then(|p| p.selected_entry()).cloned()
+                let Some(entry) = self
+                    .tab_pane(tab_id)
+                    .and_then(|p| p.selected_entry())
+                    .cloned()
                 else {
                     return;
                 };
@@ -1462,12 +1466,20 @@ impl ComtoolApp {
             rfd::FileDialog::new()
                 .set_title("上传到当前文件夹")
                 .pick_files()
-                .map(|v| v.into_iter().map(|p| p.to_string_lossy().into_owned()).collect())
+                .map(|v| {
+                    v.into_iter()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect()
+                })
                 .unwrap_or_default()
         }
         #[cfg(not(windows))]
         {
-            self.set_pane_prompt(tab_id, PromptMode::UploadPath, "上传到当前文件夹（每行一个路径，可用目录）");
+            self.set_pane_prompt(
+                tab_id,
+                PromptMode::UploadPath,
+                "上传到当前文件夹（每行一个路径，可用目录）",
+            );
             Vec::new()
         }
     }
@@ -1484,7 +1496,11 @@ impl ComtoolApp {
         }
         #[cfg(not(windows))]
         {
-            self.set_pane_prompt(tab_id, PromptMode::DownloadPath, "下载到本地目录（输入完整路径）");
+            self.set_pane_prompt(
+                tab_id,
+                PromptMode::DownloadPath,
+                "下载到本地目录（输入完整路径）",
+            );
             String::new()
         }
     }
@@ -1556,7 +1572,7 @@ impl ComtoolApp {
             || demo.action.is_some()
             || demo.select.is_some()
             || demo.conflict.is_some())
-            .then_some(demo)
+        .then_some(demo)
     }
 
     /// 驱动验收钩子：导航 → 等列表就绪 → 执行动作（每项一次）。
@@ -1583,7 +1599,9 @@ impl ComtoolApp {
         // 冲突自动应答（截图：冲突面板出现后按设定处理）。
         // 放在就绪门槛前：冲突只会在传输中出现，而门槛要求 !transferring。
         if let Some(answer) = self.sftp_demo.as_ref().and_then(|d| d.conflict)
-            && self.tab_pane(tab_id).is_some_and(|p| p.conflict_ctx.is_some())
+            && self
+                .tab_pane(tab_id)
+                .is_some_and(|p| p.conflict_ctx.is_some())
         {
             if let Some(p) = self.tab_pane_mut(tab_id) {
                 p.answer_conflict(answer);
@@ -1659,9 +1677,7 @@ impl ComtoolApp {
                     .cloned();
                 let Some(entry) = entry else { return }; // 等列表加载
                 match action {
-                    SftpDemoAction::View(_) => {
-                        self.open_sftp_entry(tab_id, entry, OpenMode::Auto)
-                    }
+                    SftpDemoAction::View(_) => self.open_sftp_entry(tab_id, entry, OpenMode::Auto),
                     SftpDemoAction::Props(_) => self.sftp_windows.open_props(tab_id, entry),
                     SftpDemoAction::Perm(_, octal) => {
                         self.sftp_windows.open_perm(tab_id, entry);
@@ -1739,12 +1755,8 @@ impl ComtoolApp {
                             self.open_tcp_session(&s);
                         }
                     } else if let Some(key) = item.strip_prefix("ssh:")
-                        && let Some(s) = self
-                            .cfg
-                            .ssh_sessions
-                            .iter()
-                            .find(|s| s.key == key)
-                            .cloned()
+                        && let Some(s) =
+                            self.cfg.ssh_sessions.iter().find(|s| s.key == key).cloned()
                     {
                         self.open_ssh_session(&s);
                     }
@@ -1754,12 +1766,12 @@ impl ComtoolApp {
             // 无人点击 Remove，进程由脚本终止，不落盘）。
             // COMTOOL_RS_DEMO_SERVERS=1|tftp|ftp|http|…：首帧打开服务器窗口
             // （值为类型名时同时选中该行）；截图验收用。
-            if let Ok(value) = std::env::var("COMTOOL_RS_DEMO_SERVERS") {
-                if !value.trim().is_empty() {
-                    self.servers_open = true;
-                    if let Some(kind) = parse_demo_server_kind(&value) {
-                        self.servers_selected = Some(kind);
-                    }
+            if let Ok(value) = std::env::var("COMTOOL_RS_DEMO_SERVERS")
+                && !value.trim().is_empty()
+            {
+                self.servers_open = true;
+                if let Some(kind) = parse_demo_server_kind(&value) {
+                    self.servers_selected = Some(kind);
                 }
             }
             // COMTOOL_RS_DEMO_SERVERS_START=tftp,http：窗口打开后启动这些服务器。
@@ -1800,18 +1812,11 @@ impl ComtoolApp {
                 }
             }
             // COMTOOL_RS_DEMO_SFTP=1：切到 SSH 浏览器轨道页并解析 SFTP 验收动作。
-            if std::env::var("COMTOOL_RS_DEMO_SFTP").is_ok()
-                && self.sftp_demo.is_none()
-            {
+            if std::env::var("COMTOOL_RS_DEMO_SFTP").is_ok() && self.sftp_demo.is_none() {
                 self.sftp_demo = Self::parse_sftp_demo();
                 self.sftp_demo_tab = true;
-                let has_sftp_tab = self
-                    .tabs
-                    .get(self.active)
-                    .is_some_and(|t| t.sftp.is_some());
-                if !has_sftp_tab
-                    && let Some(s) = self.cfg.ssh_sessions.first().cloned()
-                {
+                let has_sftp_tab = self.tabs.get(self.active).is_some_and(|t| t.sftp.is_some());
+                if !has_sftp_tab && let Some(s) = self.cfg.ssh_sessions.first().cloned() {
                     self.open_ssh_session(&s);
                 }
                 self.sidebar_tab = SidebarTab::SshBrowser;
@@ -2232,11 +2237,11 @@ impl ComtoolApp {
                     }
                 });
             if ok {
-                if let Some(mut p) = self.ssh_prompt.take() {
-                    if !p.password.trim().is_empty() {
-                        let _ = store_session_password(&mut p.session, &p.password); // 仅内存
-                        self.do_open_ssh_conn(&p.session);
-                    }
+                if let Some(mut p) = self.ssh_prompt.take()
+                    && !p.password.trim().is_empty()
+                {
+                    let _ = store_session_password(&mut p.session, &p.password); // 仅内存
+                    self.do_open_ssh_conn(&p.session);
                 }
             } else if cancel {
                 self.ssh_prompt = None;

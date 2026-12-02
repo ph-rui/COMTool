@@ -970,11 +970,9 @@ dependencies = [
  "ab_glyph",
  "alacritty_terminal",
  "base64",
- "comtool-core",
  "flate2",
  "fontdb",
  "image",
- "thiserror 2.0.21",
  "ttf-parser",
 ]
 

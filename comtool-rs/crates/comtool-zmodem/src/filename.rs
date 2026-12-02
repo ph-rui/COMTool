@@ -213,7 +213,7 @@ mod tests {
 
     #[test]
     fn metadata_name_with_spaces_and_missing_fields() {
-        let m = parse_metadata(b"my file.txt\00042 0 0 0");
+        let m = parse_metadata(b"my file.txt\x000042 0 0 0");
         assert_eq!(m.name, "my file.txt");
         assert_eq!(m.size, Some(42));
         assert_eq!(parse_metadata(b"ok.txt\0").size, None);

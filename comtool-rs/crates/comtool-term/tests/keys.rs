@@ -6,10 +6,6 @@ fn m(shift: bool, alt: bool, ctrl: bool) -> Modifiers {
     Modifiers { shift, alt, ctrl }
 }
 
-fn b(s: &[u8]) -> Vec<u8> {
-    s.to_vec()
-}
-
 #[test]
 fn printable_and_basics() {
     assert_eq!(key_to_bytes(Key::Char('a'), m(false, false, false)), b"a");

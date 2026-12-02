@@ -4,7 +4,8 @@
 //! 2) 新增 SSH 会话写盘 → 文件顶层/会话内未知字段（extra）原样保留，
 //!    已存会话不被破坏（C# config.json 双向兼容）；
 //! 3) 新增串口会话按 port 去重更新。
-//! （密码存取的平台往返在 comtool-core cred.rs 单元测试覆盖）
+//!
+//! 密码存取的平台往返在 comtool-core cred.rs 单元测试覆盖。
 
 use std::path::PathBuf;
 
@@ -71,7 +72,12 @@ fn save_ssh_session_preserves_extra() {
     );
     assert_eq!(raw["sshSessions"][1]["host"], "10.0.0.9");
     assert_eq!(raw["sshSessions"][1]["user"], "zhangrui");
-    assert!(raw["sshSessions"][1]["passwd_enc"].as_str().unwrap().len() > 0);
+    assert!(
+        !raw["sshSessions"][1]["passwd_enc"]
+            .as_str()
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]

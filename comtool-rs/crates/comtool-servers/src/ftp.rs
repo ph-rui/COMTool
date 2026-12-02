@@ -142,10 +142,7 @@ fn handle_client(mut stream: TcpStream, cfg: &FtpConfig, logs: &LogQueue, stop: 
     let mut buffer: Vec<u8> = Vec::new();
 
     reply(&mut stream, "220 COMTool FTP server ready");
-    loop {
-        let Some(line) = read_control_line(&mut stream, &mut buffer, stop) else {
-            break;
-        };
+    while let Some(line) = read_control_line(&mut stream, &mut buffer, stop) {
         let (cmd, arg) = split_command(&line);
         let keep_going = match cmd.as_str() {
             "USER" => {

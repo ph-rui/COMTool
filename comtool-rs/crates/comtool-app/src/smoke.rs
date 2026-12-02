@@ -200,7 +200,7 @@ pub fn run() -> i32 {
     );
 
     // tab 状态保留：开第 2 个 tab，切回第 1 个，断言内容保留
-    let mut tabs = vec![tab0, Tab::new(2, "smoke-tab2", 119, 37, 10000)];
+    let mut tabs = [tab0, Tab::new(2, "smoke-tab2", 119, 37, 10000)];
     tabs[1].term.write(b"tab2 \xe5\x86\x85\xe5\xae\xb9 123\r\n");
     let _ = &mut tabs[1]; // 切到 tab2
     let visible = tabs[0].term.visible_text().join("\n"); // 切回 tab0

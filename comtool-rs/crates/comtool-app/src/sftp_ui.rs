@@ -95,7 +95,9 @@ pub fn draw_sftp_pane(app: &mut ComtoolApp, ui: &mut egui::Ui) {
         None => return,
     };
     let acts = {
-        let Some(tab) = app.tabs.get_mut(app.active) else { return };
+        let Some(tab) = app.tabs.get_mut(app.active) else {
+            return;
+        };
         let Some(pane) = tab.sftp.as_mut() else {
             ui.label("当前标签不是 SSH 会话");
             return;
@@ -123,7 +125,10 @@ fn draw_pane_body(pane: &mut SftpPane, ui: &mut egui::Ui) -> Vec<SftpAct> {
             pane.refresh();
         }
         if ui
-            .add_enabled(ready && !pane.transferring && pane.selected.is_some(), egui::Button::new("下载"))
+            .add_enabled(
+                ready && !pane.transferring && pane.selected.is_some(),
+                egui::Button::new("下载"),
+            )
             .on_hover_text("下载选中条目到本地目录")
             .clicked()
         {
@@ -151,7 +156,10 @@ fn draw_pane_body(pane: &mut SftpPane, ui: &mut egui::Ui) -> Vec<SftpAct> {
             });
         }
         if ui
-            .add_enabled(ready && pane.selected.is_some(), egui::Button::new("重命名"))
+            .add_enabled(
+                ready && pane.selected.is_some(),
+                egui::Button::new("重命名"),
+            )
             .on_hover_text("重命名选中条目")
             .clicked()
             && let Some(e) = pane.selected_entry().cloned()
@@ -164,10 +172,21 @@ fn draw_pane_body(pane: &mut SftpPane, ui: &mut egui::Ui) -> Vec<SftpAct> {
                 text: e.name,
             });
         }
-        let del_label = if pane.delete_armed { "确认删除?" } else { "删除" };
+        let del_label = if pane.delete_armed {
+            "确认删除?"
+        } else {
+            "删除"
+        };
         if ui
-            .add_enabled(ready && pane.selected.is_some(), egui::Button::new(del_label))
-            .on_hover_text(if pane.delete_armed { "再次点击确认删除（目录含内容一并删除）" } else { "删除选中条目" })
+            .add_enabled(
+                ready && pane.selected.is_some(),
+                egui::Button::new(del_label),
+            )
+            .on_hover_text(if pane.delete_armed {
+                "再次点击确认删除（目录含内容一并删除）"
+            } else {
+                "删除选中条目"
+            })
             .clicked()
         {
             if pane.delete_armed {
@@ -213,7 +232,11 @@ fn draw_pane_body(pane: &mut SftpPane, ui: &mut egui::Ui) -> Vec<SftpAct> {
             .corner_radius(3.0)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(&prompt.title).strong().color(Color32::from_rgb(0x1d, 0x4e, 0xd8)));
+                    ui.label(
+                        RichText::new(&prompt.title)
+                            .strong()
+                            .color(Color32::from_rgb(0x1d, 0x4e, 0xd8)),
+                    );
                     ui.add(egui::TextEdit::singleline(&mut prompt.text).desired_width(180.0));
                     let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if ui.button(&prompt.ok_label).clicked() || enter {
@@ -237,11 +260,7 @@ fn draw_pane_body(pane: &mut SftpPane, ui: &mut egui::Ui) -> Vec<SftpAct> {
         let path = pane.path_input.clone();
         ui.horizontal(|ui| {
             let can_up = path != "/";
-            if can_up
-                && ui.button("↑ 上级")
-                    .on_hover_text("返回上级目录")
-                    .clicked()
-            {
+            if can_up && ui.button("↑ 上级").on_hover_text("返回上级目录").clicked() {
                 pane.up();
             }
             if ui.button("⌂ 主目录").on_hover_text("回到主目录").clicked() {
@@ -290,7 +309,8 @@ fn draw_pane_body(pane: &mut SftpPane, ui: &mut egui::Ui) -> Vec<SftpAct> {
                 (SortColumn::Permissions, COL_PERM, "权限"),
             ] {
                 let g = glyph(col);
-                let btn = egui::Button::new(RichText::new(format!("{title} {g}")).small()).frame(false);
+                let btn =
+                    egui::Button::new(RichText::new(format!("{title} {g}")).small()).frame(false);
                 fixed_col(ui, w, |ui| {
                     if ui.add(btn).clicked() {
                         pane.set_sort(col);
@@ -314,76 +334,79 @@ fn draw_pane_body(pane: &mut SftpPane, ui: &mut egui::Ui) -> Vec<SftpAct> {
             .auto_shrink([false, false])
             .stick_to_right(false)
             .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            // .. 行
-            if pane.path_input != "/"
-                && ui.button("…").on_hover_text("返回上级目录").clicked()
-            {
-                pane.up();
-            }
-            // 快照列表再遍历：循环内要改 pane 的选中态，
-            // 不能一边持有 &pane.entries 一边可变借用 pane。
-            for entry in &pane.entries.clone() {
-                let e = entry.clone();
-                let is_sel = pane.selected.as_deref() == Some(e.path.as_str());
-                let name_rt = RichText::new(display_name(&e)).small();
-                let name_rt = if e.is_dir || e.is_symlink {
-                    name_rt.color(Color32::from_rgb(0x2b, 0x57, 0x9a))
-                } else {
-                    name_rt
-                };
-                let resp = ui
-                    .horizontal(|ui| {
-                        ui.set_height(ROW_H);
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        // 选中背景先画，避免盖住文字（egui 后画覆盖先画）。
-                        if is_sel {
-                            let r = egui::Rect::from_min_max(
-                                ui.cursor().min,
-                                ui.cursor().min + egui::vec2(name_w + COL_FIXED, ROW_H),
-                            );
-                            ui.painter().rect_filled(r, 0.0, Color32::from_rgb(0xdb, 0xea, 0xfe));
-                        }
-                        fixed_col(ui, name_w, |ui| {
-                            ui.add(egui::Label::new(name_rt).truncate());
-                        });
-                        for (w, txt) in [
-                            (COL_SIZE, size_kb_text(&e)),
-                            (COL_MODIFIED, modified_text(&e)),
-                            (COL_PERM, permission_text(&e)),
-                            (COL_OWNER, e.owner.clone()),
-                        ] {
-                            fixed_col(ui, w, |ui| {
-                                ui.add(egui::Label::new(RichText::new(txt).small()).truncate());
-                            });
-                        }
-                    })
-                    .response
-                    .interact(Sense::click());
-                if resp.secondary_clicked() {
-                    // 先选中再弹菜单（C# ApplyMenuVariant 语义）
-                    if !is_sel {
-                        pane.set_selected(Some(e.path.clone()));
-                    }
-                    pane.delete_armed = false;
+                ui.spacing_mut().item_spacing.y = 0.0;
+                // .. 行
+                if pane.path_input != "/" && ui.button("…").on_hover_text("返回上级目录").clicked()
+                {
+                    pane.up();
                 }
-                if resp.double_clicked() {
-                    pane.delete_armed = false;
-                    if e.is_dir || e.is_symlink {
-                        pane.enter(&e.path);
+                // 快照列表再遍历：循环内要改 pane 的选中态，
+                // 不能一边持有 &pane.entries 一边可变借用 pane。
+                for entry in &pane.entries.clone() {
+                    let e = entry.clone();
+                    let is_sel = pane.selected.as_deref() == Some(e.path.as_str());
+                    let name_rt = RichText::new(display_name(&e)).small();
+                    let name_rt = if e.is_dir || e.is_symlink {
+                        name_rt.color(Color32::from_rgb(0x2b, 0x57, 0x9a))
                     } else {
-                        acts.push(SftpAct::Open(e.clone(), OpenMode::Auto));
+                        name_rt
+                    };
+                    let resp = ui
+                        .horizontal(|ui| {
+                            ui.set_height(ROW_H);
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            // 选中背景先画，避免盖住文字（egui 后画覆盖先画）。
+                            if is_sel {
+                                let r = egui::Rect::from_min_max(
+                                    ui.cursor().min,
+                                    ui.cursor().min + egui::vec2(name_w + COL_FIXED, ROW_H),
+                                );
+                                ui.painter().rect_filled(
+                                    r,
+                                    0.0,
+                                    Color32::from_rgb(0xdb, 0xea, 0xfe),
+                                );
+                            }
+                            fixed_col(ui, name_w, |ui| {
+                                ui.add(egui::Label::new(name_rt).truncate());
+                            });
+                            for (w, txt) in [
+                                (COL_SIZE, size_kb_text(&e)),
+                                (COL_MODIFIED, modified_text(&e)),
+                                (COL_PERM, permission_text(&e)),
+                                (COL_OWNER, e.owner.clone()),
+                            ] {
+                                fixed_col(ui, w, |ui| {
+                                    ui.add(egui::Label::new(RichText::new(txt).small()).truncate());
+                                });
+                            }
+                        })
+                        .response
+                        .interact(Sense::click());
+                    if resp.secondary_clicked() {
+                        // 先选中再弹菜单（C# ApplyMenuVariant 语义）
+                        if !is_sel {
+                            pane.set_selected(Some(e.path.clone()));
+                        }
+                        pane.delete_armed = false;
+                    }
+                    if resp.double_clicked() {
+                        pane.delete_armed = false;
+                        if e.is_dir || e.is_symlink {
+                            pane.enter(&e.path);
+                        } else {
+                            acts.push(SftpAct::Open(e.clone(), OpenMode::Auto));
+                        }
+                    }
+                    if resp.clicked_by(PointerButton::Middle) {
+                        acts.push(SftpAct::SendPath(e.path.clone()));
+                    }
+                    if resp.clicked() && !is_sel {
+                        pane.set_selected(Some(e.path.clone()));
+                        pane.delete_armed = false;
                     }
                 }
-                if resp.clicked_by(PointerButton::Middle) {
-                    acts.push(SftpAct::SendPath(e.path.clone()));
-                }
-                if resp.clicked() && !is_sel {
-                    pane.set_selected(Some(e.path.clone()));
-                    pane.delete_armed = false;
-                }
-            }
-        });
+            });
     });
 
     // 右键菜单：有选中 = 条目菜单（11 项）；无选中 = 空白处菜单（5 项）。
@@ -391,101 +414,101 @@ fn draw_pane_body(pane: &mut SftpPane, ui: &mut egui::Ui) -> Vec<SftpAct> {
     // container_context_menu 触发（右键判定范围与原先一致）。
     let selected = pane.selected_entry().cloned();
     list_scope.response.container_context_menu(|ui| {
-            if let Some(e) = selected {
-                if !e.is_dir {
-                    if ui.button("打开").clicked() {
-                        acts.push(SftpAct::Open(e.clone(), OpenMode::Auto));
-                        ui.close();
-                    }
-                    if ui.button("使用默认文本文编辑器打开").clicked() {
-                        acts.push(SftpAct::Open(e.clone(), OpenMode::TextEditor));
-                        ui.close();
-                    }
-                    if ui.button("打开方式...").clicked() {
-                        acts.push(SftpAct::Open(e.clone(), OpenMode::With(String::new())));
-                        ui.close();
-                    }
-                    if ui.button("使用默认程序打开...").clicked() {
-                        acts.push(SftpAct::Open(e.clone(), OpenMode::SystemDefault));
-                        ui.close();
-                    }
-                } else if ui.button("打开").clicked() {
-                    pane.enter(&e.path);
+        if let Some(e) = selected {
+            if !e.is_dir {
+                if ui.button("打开").clicked() {
+                    acts.push(SftpAct::Open(e.clone(), OpenMode::Auto));
                     ui.close();
                 }
-                if ui.button("下载").clicked() {
-                    acts.push(download_target_request());
+                if ui.button("使用默认文本文编辑器打开").clicked() {
+                    acts.push(SftpAct::Open(e.clone(), OpenMode::TextEditor));
                     ui.close();
                 }
-                ui.separator();
-                if ui.button("删除").clicked() {
-                    pane.set_selected(Some(e.path.clone()));
-                    pane.delete_selected();
+                if ui.button("打开方式...").clicked() {
+                    acts.push(SftpAct::Open(e.clone(), OpenMode::With(String::new())));
                     ui.close();
                 }
-                if ui.button("重命名").clicked() {
-                    pane.prompt = Some(crate::sftp_pane::Prompt {
-                        mode: PromptMode::Rename,
-                        title: "重命名".into(),
-                        ok_label: "确定".into(),
-                        cancel_label: "取消".into(),
-                        text: e.name.clone(),
-                    });
+                if ui.button("使用默认程序打开...").clicked() {
+                    acts.push(SftpAct::Open(e.clone(), OpenMode::SystemDefault));
                     ui.close();
                 }
-                ui.separator();
-                if ui.button("复制文件路径").clicked() {
-                    acts.push(SftpAct::CopyPath(e.path.clone()));
-                    ui.close();
-                }
-                if ui.button("将文件路径复制到终端（鼠标中键单击）").clicked() {
-                    acts.push(SftpAct::SendPath(e.path.clone()));
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button("属性").clicked() {
-                    acts.push(SftpAct::Props(e.clone()));
-                    ui.close();
-                }
-                if ui.button("权限").clicked() {
-                    acts.push(SftpAct::Perm(e.clone()));
-                    ui.close();
-                }
-            } else {
-                if ui.button("上一级目录").clicked() {
-                    pane.up();
-                    ui.close();
-                }
-                if ui.button("新建文件夹").clicked() {
-                    pane.prompt = Some(crate::sftp_pane::Prompt {
-                        mode: PromptMode::NewFolder,
-                        title: "新建文件夹".into(),
-                        ok_label: "确定".into(),
-                        cancel_label: "取消".into(),
-                        text: String::new(),
-                    });
-                    ui.close();
-                }
-                if ui.button("新建文件").clicked() {
-                    pane.prompt = Some(crate::sftp_pane::Prompt {
-                        mode: PromptMode::NewFile,
-                        title: "新建文件".into(),
-                        ok_label: "确定".into(),
-                        cancel_label: "取消".into(),
-                        text: String::new(),
-                    });
-                    ui.close();
-                }
-                if ui.button("刷新当前文件夹列表").clicked() {
-                    pane.refresh();
-                    ui.close();
-                }
-                if ui.button("上传到当前文件夹").clicked() {
-                    acts.push(SftpAct::UploadFiles(vec![]));
-                    ui.close();
-                }
+            } else if ui.button("打开").clicked() {
+                pane.enter(&e.path);
+                ui.close();
             }
-        });
+            if ui.button("下载").clicked() {
+                acts.push(download_target_request());
+                ui.close();
+            }
+            ui.separator();
+            if ui.button("删除").clicked() {
+                pane.set_selected(Some(e.path.clone()));
+                pane.delete_selected();
+                ui.close();
+            }
+            if ui.button("重命名").clicked() {
+                pane.prompt = Some(crate::sftp_pane::Prompt {
+                    mode: PromptMode::Rename,
+                    title: "重命名".into(),
+                    ok_label: "确定".into(),
+                    cancel_label: "取消".into(),
+                    text: e.name.clone(),
+                });
+                ui.close();
+            }
+            ui.separator();
+            if ui.button("复制文件路径").clicked() {
+                acts.push(SftpAct::CopyPath(e.path.clone()));
+                ui.close();
+            }
+            if ui.button("将文件路径复制到终端（鼠标中键单击）").clicked() {
+                acts.push(SftpAct::SendPath(e.path.clone()));
+                ui.close();
+            }
+            ui.separator();
+            if ui.button("属性").clicked() {
+                acts.push(SftpAct::Props(e.clone()));
+                ui.close();
+            }
+            if ui.button("权限").clicked() {
+                acts.push(SftpAct::Perm(e.clone()));
+                ui.close();
+            }
+        } else {
+            if ui.button("上一级目录").clicked() {
+                pane.up();
+                ui.close();
+            }
+            if ui.button("新建文件夹").clicked() {
+                pane.prompt = Some(crate::sftp_pane::Prompt {
+                    mode: PromptMode::NewFolder,
+                    title: "新建文件夹".into(),
+                    ok_label: "确定".into(),
+                    cancel_label: "取消".into(),
+                    text: String::new(),
+                });
+                ui.close();
+            }
+            if ui.button("新建文件").clicked() {
+                pane.prompt = Some(crate::sftp_pane::Prompt {
+                    mode: PromptMode::NewFile,
+                    title: "新建文件".into(),
+                    ok_label: "确定".into(),
+                    cancel_label: "取消".into(),
+                    text: String::new(),
+                });
+                ui.close();
+            }
+            if ui.button("刷新当前文件夹列表").clicked() {
+                pane.refresh();
+                ui.close();
+            }
+            if ui.button("上传到当前文件夹").clicked() {
+                acts.push(SftpAct::UploadFiles(vec![]));
+                ui.close();
+            }
+        }
+    });
     if pane.selected != prev_selected {
         pane.delete_armed = false;
     }
@@ -502,19 +525,16 @@ fn draw_footer(pane: &mut SftpPane, ui: &mut egui::Ui) {
             pane.retry();
         }
         if pane.transferring {
-            let pct = progress_percent(
-                pane
-                    .transfer_progress
-                    .as_ref()
-                    .unwrap_or(&comtool_sftp::engine::TransferProgress {
-                        stage: comtool_sftp::engine::Stage::Scanning,
-                        file_name: String::new(),
-                        completed_files: 0,
-                        total_files: 0,
-                        completed_bytes: 0,
-                        total_bytes: 0,
-                    }),
-            );
+            let pct = progress_percent(pane.transfer_progress.as_ref().unwrap_or(
+                &comtool_sftp::engine::TransferProgress {
+                    stage: comtool_sftp::engine::Stage::Scanning,
+                    file_name: String::new(),
+                    completed_files: 0,
+                    total_files: 0,
+                    completed_bytes: 0,
+                    total_bytes: 0,
+                },
+            ));
             ui.add_sized(
                 [120.0, 12.0],
                 egui::ProgressBar::new(pct / 100.0).text(format!("{pct:.0}%")),
@@ -536,7 +556,11 @@ fn draw_footer(pane: &mut SftpPane, ui: &mut egui::Ui) {
             .show(ui, |ui| {
                 ui.add(egui::Label::new(RichText::new(msg).small()).truncate());
                 ui.horizontal(|ui| {
-                    if ui.button("Overwrite").on_hover_text("覆盖已有目标").clicked() {
+                    if ui
+                        .button("Overwrite")
+                        .on_hover_text("覆盖已有目标")
+                        .clicked()
+                    {
                         pane.answer_conflict(ConflictAction::Overwrite);
                     }
                     if ui.button("Skip").on_hover_text("跳过该文件").clicked() {
@@ -551,7 +575,9 @@ fn draw_footer(pane: &mut SftpPane, ui: &mut egui::Ui) {
                 });
                 ui.horizontal(|ui| {
                     ui.label("新名称:");
-                    ui.add(egui::TextEdit::singleline(&mut pane.conflict_rename).desired_width(140.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut pane.conflict_rename).desired_width(140.0),
+                    );
                     ui.checkbox(&mut pane.apply_to_all, "Apply to all")
                         .on_hover_text("本次传输后续冲突同样处理");
                     ui.checkbox(&mut pane.never_ask_again, "Never ask again")
@@ -624,8 +650,17 @@ mod tests {
 
     #[test]
     fn leaving_last_ssh_falls_back_to_sessions() {
-        assert_eq!(fallback_sidebar_tab(SidebarTab::SshBrowser, false), SidebarTab::Sessions);
-        assert_eq!(fallback_sidebar_tab(SidebarTab::SshBrowser, true), SidebarTab::SshBrowser);
-        assert_eq!(fallback_sidebar_tab(SidebarTab::Tools, false), SidebarTab::Tools);
+        assert_eq!(
+            fallback_sidebar_tab(SidebarTab::SshBrowser, false),
+            SidebarTab::Sessions
+        );
+        assert_eq!(
+            fallback_sidebar_tab(SidebarTab::SshBrowser, true),
+            SidebarTab::SshBrowser
+        );
+        assert_eq!(
+            fallback_sidebar_tab(SidebarTab::Tools, false),
+            SidebarTab::Tools
+        );
     }
 }

@@ -218,8 +218,8 @@ impl Term {
             cur.push(CellInfo {
                 ch: c.c,
                 width,
-                fg: resolve_color(c.fg, &self.term.colors()),
-                bg: resolve_color(c.bg, &self.term.colors()),
+                fg: resolve_color(c.fg, self.term.colors()),
+                bg: resolve_color(c.bg, self.term.colors()),
             });
         }
         if !cur.is_empty() {
@@ -244,7 +244,7 @@ impl Term {
 
     /// 空格子默认背景色（模板格 bg，随 OSC 11 等动态设置联动）。
     pub fn default_bg(&self) -> u32 {
-        resolve_color(self.term.grid().cursor.template.bg, &self.term.colors())
+        resolve_color(self.term.grid().cursor.template.bg, self.term.colors())
     }
 
     pub fn cursor(&self) -> CursorState {

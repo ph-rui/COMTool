@@ -64,7 +64,11 @@ pub fn parse_response(buf: &[u8], txid: u16) -> Option<String> {
             return None;
         }
         if rtype == 0x0021 && rdlength > 0 {
-            parse_nbstat_rdata(&buf[rdata..rdata + rdlength], &mut station, &mut file_server);
+            parse_nbstat_rdata(
+                &buf[rdata..rdata + rdlength],
+                &mut station,
+                &mut file_server,
+            );
         }
         off = rdata + rdlength;
     }
@@ -72,7 +76,11 @@ pub fn parse_response(buf: &[u8], txid: u16) -> Option<String> {
     station.or(file_server)
 }
 
-fn parse_nbstat_rdata(rdata: &[u8], station: &mut Option<String>, file_server: &mut Option<String>) {
+fn parse_nbstat_rdata(
+    rdata: &[u8],
+    station: &mut Option<String>,
+    file_server: &mut Option<String>,
+) {
     let count = rdata[0] as usize;
     let body = &rdata[1..];
     for i in 0..count {
@@ -206,7 +214,10 @@ mod tests {
     #[test]
     fn normalizes_local_suffix_and_ip() {
         let ip: Ipv4Addr = "192.168.1.5".parse().unwrap();
-        assert_eq!(normalize_reverse_name("pc1.local", ip).as_deref(), Some("pc1"));
+        assert_eq!(
+            normalize_reverse_name("pc1.local", ip).as_deref(),
+            Some("pc1")
+        );
         assert_eq!(
             normalize_reverse_name("my.host.local", ip).as_deref(),
             Some("my.host.local")

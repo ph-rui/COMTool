@@ -69,10 +69,11 @@ pub fn key_to_bytes(key: Key, mods: Modifiers) -> Vec<u8> {
             }
             out.extend_from_slice(c.to_string().as_bytes());
         }
-        Key::Ctrl(c) => match c.to_ascii_lowercase() {
-            'a'..='z' => out.push(c.to_ascii_lowercase() as u8 & 0x1f),
-            _ => {}
-        },
+        Key::Ctrl(c) => {
+            if let 'a'..='z' = c.to_ascii_lowercase() {
+                out.push(c.to_ascii_lowercase() as u8 & 0x1f);
+            }
+        }
         Key::Enter => {
             if mods.alt {
                 out.push(0x1b);

@@ -97,7 +97,10 @@ impl<'a> FileSystem for RemoteFs<'a> {
         Ok(entries)
     }
 
-    async fn open_read(&self, path: &str) -> FsResult<Box<dyn tokio::io::AsyncRead + Unpin + Send>> {
+    async fn open_read(
+        &self,
+        path: &str,
+    ) -> FsResult<Box<dyn tokio::io::AsyncRead + Unpin + Send>> {
         let file = self
             .session
             .open(path)
@@ -106,7 +109,10 @@ impl<'a> FileSystem for RemoteFs<'a> {
         Ok(Box::new(file))
     }
 
-    async fn open_write(&self, path: &str) -> FsResult<Box<dyn tokio::io::AsyncWrite + Unpin + Send>> {
+    async fn open_write(
+        &self,
+        path: &str,
+    ) -> FsResult<Box<dyn tokio::io::AsyncWrite + Unpin + Send>> {
         let file = self
             .session
             .create(path)
@@ -169,7 +175,10 @@ impl<'a> FileSystem for RemoteFs<'a> {
 
 impl<'a> RemoteFs<'a> {
     /// 递归清空目录（服务端拒绝删非空目录，故先逐项删除）。
-    fn empty_dir<'s>(&'s self, path: &'s str) -> Pin<Box<dyn std::future::Future<Output = FsResult<()>> + Send + 's>> {
+    fn empty_dir<'s>(
+        &'s self,
+        path: &'s str,
+    ) -> Pin<Box<dyn std::future::Future<Output = FsResult<()>> + Send + 's>> {
         Box::pin(async move {
             let Ok(dir) = self.session.read_dir(path).await else {
                 // 目录已不在（并发删除）时不视为错误。
@@ -182,7 +191,10 @@ impl<'a> RemoteFs<'a> {
                 if meta.file_type().is_dir() {
                     self.empty_dir(&child).await?;
                 } else {
-                    self.session.remove_file(&child).await.map_err(|e| map_sftp_err(&child, e))?;
+                    self.session
+                        .remove_file(&child)
+                        .await
+                        .map_err(|e| map_sftp_err(&child, e))?;
                 }
             }
             Ok(())
@@ -252,7 +264,12 @@ impl ConflictResolver for ConflictWorker {
             return ConflictDecision::new(ConflictAction::Skip);
         }
         loop {
-            match self.in_decisions.lock().unwrap().recv_timeout(Duration::from_millis(150)) {
+            match self
+                .in_decisions
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_millis(150))
+            {
                 Ok(decision) => return decision,
                 Err(RecvTimeoutError::Timeout) => {
                     if self.cancel.load(Ordering::Relaxed) {
@@ -274,18 +291,41 @@ impl ConflictResolver for ConflictWorker {
 type Reply<T> = mpsc::Sender<Result<T, String>>;
 
 enum Cmd {
-    List { path: String, reply: Reply<Vec<Entry>> },
+    List {
+        path: String,
+        reply: Reply<Vec<Entry>>,
+    },
     ReadFile {
         path: String,
         max_bytes: u64,
         reply: Reply<Vec<u8>>,
     },
-    CreateDir { path: String, reply: Reply<()> },
-    CreateFile { path: String, reply: Reply<()> },
-    Rename { from: String, to: String, reply: Reply<()> },
-    Delete { entry: Entry, reply: Reply<()> },
-    Chmod { path: String, mode: u32, reply: Reply<()> },
-    Exists { path: String, reply: Reply<bool> },
+    CreateDir {
+        path: String,
+        reply: Reply<()>,
+    },
+    CreateFile {
+        path: String,
+        reply: Reply<()>,
+    },
+    Rename {
+        from: String,
+        to: String,
+        reply: Reply<()>,
+    },
+    Delete {
+        entry: Entry,
+        reply: Reply<()>,
+    },
+    Chmod {
+        path: String,
+        mode: u32,
+        reply: Reply<()>,
+    },
+    Exists {
+        path: String,
+        reply: Reply<bool>,
+    },
     Transfer {
         request: TransferRequest,
         options: TransferOptions,
@@ -313,11 +353,7 @@ impl SftpHandle {
         rx
     }
 
-    pub fn read_file(
-        &self,
-        path: &str,
-        max_bytes: u64,
-    ) -> mpsc::Receiver<Result<Vec<u8>, String>> {
+    pub fn read_file(&self, path: &str, max_bytes: u64) -> mpsc::Receiver<Result<Vec<u8>, String>> {
         let (tx, rx) = mpsc::channel();
         let _ = self.cmd.send(Cmd::ReadFile {
             path: path.to_string(),
@@ -433,7 +469,7 @@ pub fn open_sftp(session: &SshSession) -> Result<SftpOpen, AppError> {
         Err(e) => {
             return Err(AppError::Other(format!(
                 "sftp: 密码解密失败（非 DPAPI 加密或跨机器？）: {e:?}"
-            )))
+            )));
         }
     };
 
@@ -453,7 +489,9 @@ pub fn open_sftp(session: &SshSession) -> Result<SftpOpen, AppError> {
                 .build();
             match rt {
                 Ok(rt) => {
-                    rt.block_on(run_sftp(host, port, user, passwd, key_path, status_tx, cmd_rx));
+                    rt.block_on(run_sftp(
+                        host, port, user, passwd, key_path, status_tx, cmd_rx,
+                    ));
                 }
                 Err(e) => {
                     let _ = status_tx.send(Err(format!("sftp runtime init failed: {e}")));
@@ -536,7 +574,11 @@ async fn run_sftp(
             Cmd::List { path, reply } => {
                 let _ = reply.send(fs.list(&path).await.map_err(|e| e.to_string()));
             }
-            Cmd::ReadFile { path, max_bytes, reply } => {
+            Cmd::ReadFile {
+                path,
+                max_bytes,
+                reply,
+            } => {
                 let result = read_capped(&fs, &path, max_bytes).await;
                 let _ = reply.send(result);
             }
@@ -565,7 +607,11 @@ async fn run_sftp(
                 let _ = reply.send(result.map_err(|e| e.to_string()));
             }
             Cmd::Chmod { path, mode, reply } => {
-                let _ = reply.send(fs.set_permissions(&path, mode).await.map_err(|e| e.to_string()));
+                let _ = reply.send(
+                    fs.set_permissions(&path, mode)
+                        .await
+                        .map_err(|e| e.to_string()),
+                );
             }
             Cmd::Exists { path, reply } => {
                 let _ = reply.send(fs.exists(&path).await.map_err(|e| e.to_string()));
@@ -667,7 +713,14 @@ pub fn local_datetime(unix_secs: i64) -> (i64, u32, u32, u32, u32, u32) {
     // 兜底（不应发生）：按 UTC 的 civil 换算。
     let (y, m, d) = civil_from_days(unix_secs.div_euclid(86_400));
     let rem = unix_secs.rem_euclid(86_400);
-    (y, m, d, (rem / 3600) as u32, ((rem % 3600) / 60) as u32, (rem % 60) as u32)
+    (
+        y,
+        m,
+        d,
+        (rem / 3600) as u32,
+        ((rem % 3600) / 60) as u32,
+        (rem % 60) as u32,
+    )
 }
 
 /// Unix 秒（UTC）转本地时间。
@@ -691,14 +744,8 @@ pub fn local_datetime(unix_secs: i64) -> (i64, u32, u32, u32, u32, u32) {
         w_milliseconds: u16,
     }
     unsafe extern "system" {
-        fn FileTimeToLocalFileTime(
-            input: *const FileTime,
-            local: *mut FileTime,
-        );
-        fn FileTimeToSystemTime(
-            input: *const FileTime,
-            system: *mut SystemTime,
-        );
+        fn FileTimeToLocalFileTime(input: *const FileTime, local: *mut FileTime);
+        fn FileTimeToSystemTime(input: *const FileTime, system: *mut SystemTime);
     }
     let utc_100ns = unix_secs.saturating_mul(10_000_000) + FILETIME_OFFSET;
     let mut local = FileTime { low: 0, high: 0 };

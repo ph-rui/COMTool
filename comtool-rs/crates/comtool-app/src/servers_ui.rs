@@ -133,10 +133,10 @@ pub fn resolve_root(kind: ServerKind, configured: &str) -> PathBuf {
 
 fn home_dir() -> PathBuf {
     for key in ["USERPROFILE", "HOME"] {
-        if let Ok(value) = std::env::var(key) {
-            if !value.trim().is_empty() {
-                return PathBuf::from(value);
-            }
+        if let Ok(value) = std::env::var(key)
+            && !value.trim().is_empty()
+        {
+            return PathBuf::from(value);
         }
     }
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
@@ -145,10 +145,10 @@ fn home_dir() -> PathBuf {
 /// 配置里 FTP 用户名为空时的默认值（C# `Environment.UserName`）。
 pub fn ftp_default_username() -> String {
     for key in ["USERNAME", "USER"] {
-        if let Ok(value) = std::env::var(key) {
-            if !value.trim().is_empty() {
-                return value;
-            }
+        if let Ok(value) = std::env::var(key)
+            && !value.trim().is_empty()
+        {
+            return value;
         }
     }
     String::new()

@@ -128,7 +128,8 @@ pub(crate) async fn connect_authenticated(
 ) -> Result<client::Handle<SshHandler>, String> {
     let config = Arc::new(client::Config::default());
 
-    let mut handle = client::connect(config, (host, port), SshHandler).await
+    let mut handle = client::connect(config, (host, port), SshHandler)
+        .await
         .map_err(|e| format!("connect failed: {e}"))?;
 
     // 认证：密码优先，失败或未提供 → 尝试私钥
@@ -174,6 +175,8 @@ fn close_if_open(status: &Arc<AtomicU8>, msg: &Arc<Mutex<String>>, m: &str) {
 }
 
 /// 连接 + 认证 + session/pty/shell + 读循环。全程在独立线程的 tokio runtime 内。
+/// 参数即一次会话的全部上下文；拆结构体只会增加转手，故保持平铺。
+#[allow(clippy::too_many_arguments)]
 async fn run_session(
     host: String,
     port: u16,

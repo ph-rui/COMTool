@@ -54,9 +54,7 @@ pub fn join_under_root(root: &Path, rel: &str, mode: JoinMode) -> Option<PathBuf
             return None;
         }
         if seg == ".." {
-            if stack.pop().is_none() {
-                return None;
-            }
+            stack.pop()?;
             continue;
         }
         stack.push(seg);

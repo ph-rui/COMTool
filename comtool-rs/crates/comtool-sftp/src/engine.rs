@@ -8,9 +8,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::conflict::{
-    ConflictAction, ConflictContext, ConflictDecision, suggest_rename,
-};
+use crate::conflict::{ConflictAction, ConflictContext, ConflictDecision, suggest_rename};
 use crate::fs::FileSystem;
 
 const BUFFER_SIZE: usize = 64 * 1024;
@@ -235,10 +233,8 @@ impl<'a> TransferEngine<'a> {
                                         break;
                                     }
                                     ConflictAction::Rename => {
-                                        let name = decision
-                                            .new_name
-                                            .as_deref()
-                                            .unwrap_or(&file.file_name);
+                                        let name =
+                                            decision.new_name.as_deref().unwrap_or(&file.file_name);
                                         target_path = combine_target(parent_of(&target_path), name);
                                     }
                                     ConflictAction::Overwrite => {}
@@ -344,16 +340,8 @@ impl<'a> TransferEngine<'a> {
 
             if is_directory_of(source, source_path).await {
                 scan.directories.push(target_path.clone());
-                Self::scan_directory(
-                    options,
-                    source,
-                    source_path,
-                    &target_path,
-                    1,
-                    scan,
-                    cancel,
-                )
-                .await?;
+                Self::scan_directory(options, source, source_path, &target_path, 1, scan, cancel)
+                    .await?;
                 continue;
             }
 
@@ -393,7 +381,11 @@ impl<'a> TransferEngine<'a> {
         scan: &mut ScanResult,
         cancel: &AtomicBool,
     ) -> Result<(), Cancelled> {
-        let mut stack = vec![(start_source.to_string(), start_target.to_string(), start_depth)];
+        let mut stack = vec![(
+            start_source.to_string(),
+            start_target.to_string(),
+            start_depth,
+        )];
 
         while let Some((source_dir, target_dir, depth)) = stack.pop() {
             check_cancel(cancel)?;
@@ -545,12 +537,7 @@ impl<'a> TransferEngine<'a> {
             skipped_paths.push(file.source_path.clone());
         }
         if decision.action == ConflictAction::Rename
-            && decision
-                .new_name
-                .as_deref()
-                .unwrap_or("")
-                .trim()
-                .is_empty()
+            && decision.new_name.as_deref().unwrap_or("").trim().is_empty()
         {
             decision.new_name = Some(suggested);
         }
@@ -704,10 +691,7 @@ async fn size_of(file_system: &dyn FileSystem, path: &str) -> u64 {
     }
 }
 
-async fn find_entry_of(
-    file_system: &dyn FileSystem,
-    path: &str,
-) -> Option<crate::entry::Entry> {
+async fn find_entry_of(file_system: &dyn FileSystem, path: &str) -> Option<crate::entry::Entry> {
     let parent = parent_of(path);
     if parent.is_empty() {
         return None;
@@ -741,7 +725,6 @@ async fn suggest_available_name(
 async fn try_delete(target: &dyn FileSystem, path: &str) {
     let _ = target.delete_file(path).await;
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -840,10 +823,8 @@ mod tests {
 
     #[tokio::test]
     async fn upload_directory_keeps_structure() {
-        let local = MemoryFileSystem::with_files(&[
-            ("/local/d/x.txt", b"x"),
-            ("/local/d/s/y.txt", b"y"),
-        ]);
+        let local =
+            MemoryFileSystem::with_files(&[("/local/d/x.txt", b"x"), ("/local/d/s/y.txt", b"y")]);
         let remote = MemoryFileSystem::new();
         let resolver = ScriptedResolver::new(Vec::new());
 
@@ -942,8 +923,7 @@ mod tests {
     async fn conflict_rename_honours_explicit_name() {
         let local = MemoryFileSystem::with_files(&[("/local/a.txt", b"new")]);
         let remote = MemoryFileSystem::with_files(&[("/home/u/a.txt", b"old")]);
-        let resolver =
-            ScriptedResolver::one(ConflictDecision::rename("renamed.txt"));
+        let resolver = ScriptedResolver::one(ConflictDecision::rename("renamed.txt"));
 
         let outcome = upload(
             &local,
@@ -1006,10 +986,7 @@ mod tests {
 
     #[tokio::test]
     async fn conflict_cancel_stops_remaining_files() {
-        let local = MemoryFileSystem::with_files(&[
-            ("/local/a.txt", b"a"),
-            ("/local/b.txt", b"b"),
-        ]);
+        let local = MemoryFileSystem::with_files(&[("/local/a.txt", b"a"), ("/local/b.txt", b"b")]);
         let remote = MemoryFileSystem::with_files(&[("/home/u/a.txt", b"old")]);
         let resolver = ScriptedResolver::one(ConflictDecision::new(ConflictAction::Cancel));
 
@@ -1053,16 +1030,19 @@ mod tests {
         let request = TransferRequest::new(Direction::Upload, ["/local/big.bin"], "/home/u");
         let engine = TransferEngine::new(&remote, &local);
         let outcome = engine
-            .run(&request, &TransferOptions::default(), &resolver, &sink, &cancel)
+            .run(
+                &request,
+                &TransferOptions::default(),
+                &resolver,
+                &sink,
+                &cancel,
+            )
             .await;
 
         assert!(outcome.cancelled);
         assert_eq!(outcome.succeeded, 0);
         assert!(!remote.snapshot().contains_key("/home/u/big.bin"));
-        assert_eq!(
-            logs.lock().unwrap().last().unwrap().stage,
-            Stage::Cancelled
-        );
+        assert_eq!(logs.lock().unwrap().last().unwrap().stage, Stage::Cancelled);
     }
 
     #[tokio::test]
@@ -1089,10 +1069,7 @@ mod tests {
 
     #[tokio::test]
     async fn max_files_moves_extra_sources_to_skipped() {
-        let local = MemoryFileSystem::with_files(&[
-            ("/local/a.txt", b"a"),
-            ("/local/b.txt", b"b"),
-        ]);
+        let local = MemoryFileSystem::with_files(&[("/local/a.txt", b"a"), ("/local/b.txt", b"b")]);
         let remote = MemoryFileSystem::new();
         let resolver = ScriptedResolver::new(Vec::new());
         let options = TransferOptions {
@@ -1118,10 +1095,8 @@ mod tests {
 
     #[tokio::test]
     async fn max_depth_skips_deep_files() {
-        let local = MemoryFileSystem::with_files(&[
-            ("/local/d/x.txt", b"x"),
-            ("/local/d/s/y.txt", b"y"),
-        ]);
+        let local =
+            MemoryFileSystem::with_files(&[("/local/d/x.txt", b"x"), ("/local/d/s/y.txt", b"y")]);
         let remote = MemoryFileSystem::new();
         let resolver = ScriptedResolver::new(Vec::new());
         let options = TransferOptions {

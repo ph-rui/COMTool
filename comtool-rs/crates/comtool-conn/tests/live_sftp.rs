@@ -17,7 +17,10 @@ use comtool_core::SshSession;
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 fn env_or(name: &str, default: &str) -> String {
-    std::env::var(name).ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| default.to_string())
+    std::env::var(name)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| default.to_string())
 }
 
 fn wait<T>(rx: mpsc::Receiver<Result<T, String>>, what: &str) -> T {
@@ -37,7 +40,9 @@ fn live_sftp_end_to_end() {
             return;
         }
     };
-    let port: u16 = env_or("COMTOOL_SFTP_TEST_PORT", "22").parse().expect("端口非法");
+    let port: u16 = env_or("COMTOOL_SFTP_TEST_PORT", "22")
+        .parse()
+        .expect("端口非法");
     let user = env_or("COMTOOL_SFTP_TEST_USER", "");
     let key = env_or("COMTOOL_SFTP_TEST_KEY", "");
     if user.is_empty() {
@@ -71,7 +76,10 @@ fn live_sftp_end_to_end() {
         Ok(Err(e)) => panic!("SFTP 连接失败: {e}"),
         Err(_) => panic!("60s 内无连接结果"),
     };
-    assert!(!home.is_empty() && home.starts_with('/'), "home 非法: {home}");
+    assert!(
+        !home.is_empty() && home.starts_with('/'),
+        "home 非法: {home}"
+    );
     eprintln!("live_sftp: 已连接, home={home}");
 
     let handle = open.handle;
@@ -84,7 +92,9 @@ fn live_sftp_end_to_end() {
     let empty = up.join("empty.txt");
     std::fs::write(&empty, b"").unwrap();
     let cjk = up.join("cjk.txt");
-    let cjk_bytes: Vec<u8> = "COMTool Rust SFTP 测试\r\n第二行 second line\r\n".bytes().collect();
+    let cjk_bytes: Vec<u8> = "COMTool Rust SFTP 测试\r\n第二行 second line\r\n"
+        .bytes()
+        .collect();
     std::fs::write(&cjk, &cjk_bytes).unwrap();
     let bin = up.join("bin.dat");
     let mut seed: u32 = 0x12345678;
@@ -102,7 +112,11 @@ fn live_sftp_end_to_end() {
     let (progress_tx, progress_rx) = mpsc::channel::<comtool_sftp::TransferProgress>();
     let request = comtool_sftp::TransferRequest::new(
         comtool_sftp::Direction::Upload,
-        [empty.to_string_lossy().as_ref(), cjk.to_string_lossy().as_ref(), bin.to_string_lossy().as_ref()],
+        [
+            empty.to_string_lossy().as_ref(),
+            cjk.to_string_lossy().as_ref(),
+            bin.to_string_lossy().as_ref(),
+        ],
         test_dir.as_str(),
     );
     let out_rx = handle.transfer(
@@ -133,43 +147,88 @@ fn live_sftp_end_to_end() {
         finals.last().cloned()
     });
     let fin = fin.expect("应有最终进度");
-    assert_eq!(fin.stage, comtool_sftp::Stage::Completed, "最终阶段: {fin:?}");
+    assert_eq!(
+        fin.stage,
+        comtool_sftp::Stage::Completed,
+        "最终阶段: {fin:?}"
+    );
     assert_eq!(fin.total_files, 3);
     assert_eq!(fin.total_bytes, total_bytes);
     let _ = last_stage;
 
     // 列表核对
     let entries = wait(handle.list(&test_dir), "列表");
-    assert_eq!(entries.len(), 3, "列表数量: {:?}", entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>());
-    let cjk_e = entries.iter().find(|e| e.name == "cjk.txt").expect("cjk.txt 缺失");
+    assert_eq!(
+        entries.len(),
+        3,
+        "列表数量: {:?}",
+        entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>()
+    );
+    let cjk_e = entries
+        .iter()
+        .find(|e| e.name == "cjk.txt")
+        .expect("cjk.txt 缺失");
     assert_eq!(cjk_e.size, cjk_bytes.len() as u64);
     assert!(cjk_e.modified.is_some(), "mtime 缺失");
     // 权限由服务端 umask 决定（通常为 0664），只断言基本可读。
-    assert!(cjk_e.permission.owner_read && cjk_e.permission.owner_write, "权限: {:?}", cjk_e.permission);
+    assert!(
+        cjk_e.permission.owner_read && cjk_e.permission.owner_write,
+        "权限: {:?}",
+        cjk_e.permission
+    );
     assert!(!cjk_e.owner.is_empty(), "属主为空");
-    let empty_e = entries.iter().find(|e| e.name == "empty.txt").expect("empty.txt 缺失");
+    let empty_e = entries
+        .iter()
+        .find(|e| e.name == "empty.txt")
+        .expect("empty.txt 缺失");
     assert_eq!(empty_e.size, 0);
-    let bin_e = entries.iter().find(|e| e.name == "bin.dat").expect("bin.dat 缺失");
+    let bin_e = entries
+        .iter()
+        .find(|e| e.name == "bin.dat")
+        .expect("bin.dat 缺失");
     assert_eq!(bin_e.size, data.len() as u64);
 
     // 读回比对（含 CJK）
-    let got = wait(handle.read_file(&format!("{test_dir}/cjk.txt"), 1 << 20), "读回");
+    let got = wait(
+        handle.read_file(&format!("{test_dir}/cjk.txt"), 1 << 20),
+        "读回",
+    );
     assert_eq!(got, cjk_bytes, "内容不一致");
 
     // rename
-    wait(handle.rename(&format!("{test_dir}/empty.txt"), &format!("{test_dir}/empty2.txt")), "重命名");
+    wait(
+        handle.rename(
+            &format!("{test_dir}/empty.txt"),
+            &format!("{test_dir}/empty2.txt"),
+        ),
+        "重命名",
+    );
     let entries2 = wait(handle.list(&test_dir), "重命名后列表");
-    assert!(entries2.iter().any(|e| e.name == "empty2.txt"), "empty2.txt 缺失");
+    assert!(
+        entries2.iter().any(|e| e.name == "empty2.txt"),
+        "empty2.txt 缺失"
+    );
 
     // chmod 0600
     wait(handle.chmod(&format!("{test_dir}/bin.dat"), 0o600), "chmod");
     let entries3 = wait(handle.list(&test_dir), "chmod 后列表");
     let bin3 = entries3.iter().find(|e| e.name == "bin.dat").unwrap();
-    assert_eq!(bin3.permission.to_octal_text(), "600", "chmod 后权限: {}", bin3.permission.to_octal_text());
+    assert_eq!(
+        bin3.permission.to_octal_text(),
+        "600",
+        "chmod 后权限: {}",
+        bin3.permission.to_octal_text()
+    );
 
     // 新建文件
-    wait(handle.create_file(&format!("{test_dir}/new.txt")), "新建文件");
-    assert!(wait(handle.exists(&format!("{test_dir}/new.txt")), "exists"));
+    wait(
+        handle.create_file(&format!("{test_dir}/new.txt")),
+        "新建文件",
+    );
+    assert!(wait(
+        handle.exists(&format!("{test_dir}/new.txt")),
+        "exists"
+    ));
 
     // 下载到本地比对
     let dl = std::env::temp_dir().join(format!("comtool-sftp-dl-{}", std::process::id()));
@@ -227,14 +286,24 @@ fn live_sftp_end_to_end() {
         );
         let outcome3 = wait(out3, &format!("2 MiB 上传（第 {round} 轮）"));
         assert_eq!(outcome3.succeeded, 1, "2 MiB 上传失败: {outcome3:?}");
-        assert_eq!(outcome3.failed, 0, "2 MiB 上传失败明细: {:?}", outcome3.failures);
+        assert_eq!(
+            outcome3.failed, 0,
+            "2 MiB 上传失败明细: {:?}",
+            outcome3.failures
+        );
         assert_eq!(outcome3.bytes_transferred, big_data.len() as u64);
         drop(answerer);
         let listed = wait(handle.list(&test_dir), "2 MiB 上传后列表");
-        let big_e = listed.iter().find(|e| e.name == "big.bin").expect("big.bin 缺失");
+        let big_e = listed
+            .iter()
+            .find(|e| e.name == "big.bin")
+            .expect("big.bin 缺失");
         assert_eq!(big_e.size, big_data.len() as u64, "第 {round} 轮后大小不对");
     }
-    let got3 = wait(handle.read_file(&format!("{test_dir}/big.bin"), 4 << 20), "读回 2 MiB");
+    let got3 = wait(
+        handle.read_file(&format!("{test_dir}/big.bin"), 4 << 20),
+        "读回 2 MiB",
+    );
     assert_eq!(got3, big_data, "2 MiB 内容不一致");
 
     // 清理

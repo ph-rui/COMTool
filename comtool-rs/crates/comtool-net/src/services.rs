@@ -13,13 +13,34 @@ pub struct ServiceColumn {
 
 /// 7 个服务列，顺序与 C# 显示顺序一致。
 pub const SERVICE_COLUMNS: [ServiceColumn; 7] = [
-    ServiceColumn { port: 22, label: "SSH" },
-    ServiceColumn { port: 3389, label: "RDP" },
-    ServiceColumn { port: 5900, label: "VNC" },
-    ServiceColumn { port: 21, label: "FTP" },
-    ServiceColumn { port: 23, label: "Telnet" },
-    ServiceColumn { port: 513, label: "Rlogin" },
-    ServiceColumn { port: 80, label: "HTTP" },
+    ServiceColumn {
+        port: 22,
+        label: "SSH",
+    },
+    ServiceColumn {
+        port: 3389,
+        label: "RDP",
+    },
+    ServiceColumn {
+        port: 5900,
+        label: "VNC",
+    },
+    ServiceColumn {
+        port: 21,
+        label: "FTP",
+    },
+    ServiceColumn {
+        port: 23,
+        label: "Telnet",
+    },
+    ServiceColumn {
+        port: 513,
+        label: "Rlogin",
+    },
+    ServiceColumn {
+        port: 80,
+        label: "HTTP",
+    },
 ];
 
 /// 端口扫描仪的 35 项已知端口，名称照 MobaXterm（含 C# 原表的特殊命名）。

@@ -141,13 +141,13 @@ fn handle_key(ctx: &egui::Context, tab: &mut Tab, key: egui::Key, modifiers: &eg
     }
     // 字母/数字：Ctrl/Alt 组合发控制序列；无修饰的普通击键由 Event::Text
     // 携带（含 IME 中文），此处跳过避免重复发送
-    if modifiers.ctrl || modifiers.alt {
-        if let Some(c) = egui_letter(key) {
-            if modifiers.ctrl && !modifiers.alt {
-                tab.send_key(Key::Ctrl(c), mods);
-            } else {
-                tab.send_key(Key::Char(c), mods);
-            }
+    if (modifiers.ctrl || modifiers.alt)
+        && let Some(c) = egui_letter(key)
+    {
+        if modifiers.ctrl && !modifiers.alt {
+            tab.send_key(Key::Ctrl(c), mods);
+        } else {
+            tab.send_key(Key::Char(c), mods);
         }
     }
 }
@@ -224,8 +224,8 @@ pub fn draw_term(
     // 3) 帧模型（宽字符 ink 居中 dy 在此缓存）
     let frame = build_frame(&tab.term, fonts, &mut tab.off, &m);
     let (tc, tr) = tab.term.size();
-    let w = ((tc as f32) * m.char_w).round() as f32 + PAD_X;
-    let h = ((tr as f32) * m.char_h).round() as f32;
+    let w = ((tc as f32) * m.char_w).round() + PAD_X;
+    let h = ((tr as f32) * m.char_h).round();
     let area = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click_and_drag());
     let (area_rect, resp) = area;
     let painter = ui.painter();

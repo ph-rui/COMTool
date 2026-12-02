@@ -239,10 +239,10 @@ fn detector_then_receiver_end_to_end() {
     let deadline = Instant::now() + Duration::from_secs(30);
 
     while Instant::now() < deadline {
-        if let Some(active) = &mut session {
-            if active.is_finished() {
-                break;
-            }
+        if let Some(active) = &mut session
+            && active.is_finished()
+        {
+            break;
         }
         match io.read_some(8192, Some(Duration::from_millis(100))) {
             Ok(chunk) if !chunk.is_empty() => match &mut session {

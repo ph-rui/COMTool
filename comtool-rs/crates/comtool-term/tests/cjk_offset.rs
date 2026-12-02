@@ -72,7 +72,6 @@ fn calibration_print_all_three() {
         let dy = off.dy(key, ch, ice, SIZE_PX, CELL_H, BASELINE_PX);
         println!("calibration {ch}: ice={ice:?} dy={dy:.3}");
     }
-    assert!(true);
 }
 
 #[test]

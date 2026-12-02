@@ -5,6 +5,7 @@
 //! 1) 主端写 "hello\r\n" → Conn.rx 3s 内收到；
 //! 2) Conn.tx → 主端读回；
 //! 3) drop 主端 → 3s 内 status 变 Closed（断开检测：读错误或快速 EOF）。
+//!
 //! Windows 上本文件无测试（CI 门由 VM 实机覆盖，与 plan 一致）。
 
 #[cfg(unix)]
@@ -14,7 +15,7 @@ fn serial_loopback() {
     use std::os::fd::FromRawFd;
     use std::time::{Duration, Instant};
 
-    use comtool_conn::{Conn, ConnStatus, open_serial};
+    use comtool_conn::{ConnStatus, open_serial};
     use comtool_core::SerialParams;
 
     // 建 pty 对：返回 (主端 File, 从端设备名)
@@ -89,13 +90,9 @@ fn serial_loopback() {
     // 3) drop 主端 → EOF → Closed
     drop(master);
     let t0 = Instant::now();
-    let mut closed_msg = String::new();
-    loop {
+    let closed_msg = loop {
         match conn.status() {
-            ConnStatus::Closed(m) => {
-                closed_msg = m;
-                break;
-            }
+            ConnStatus::Closed(m) => break m,
             _ => {
                 if t0.elapsed() > Duration::from_secs(3) {
                     panic!("3s 内 status 未变 Closed: {:?}", conn.status());
@@ -103,7 +100,7 @@ fn serial_loopback() {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
-    }
+    };
     println!("disconnected: {closed_msg}");
     // close() 幂等，不应 panic
     conn.close();

@@ -193,10 +193,10 @@ fn draw_root_row(ui: &mut egui::Ui, root: &mut String, browse_title: &str) {
             egui::TextEdit::singleline(root).hint_text("服务器根目录"),
         );
         let button = ui.add_enabled(cfg!(windows), egui::Button::new("浏览…"));
-        if button.clicked() {
-            if let Some(dir) = pick_folder(browse_title, root) {
-                *root = dir.to_string_lossy().into_owned();
-            }
+        if button.clicked()
+            && let Some(dir) = pick_folder(browse_title, root)
+        {
+            *root = dir.to_string_lossy().into_owned();
         }
     });
 }

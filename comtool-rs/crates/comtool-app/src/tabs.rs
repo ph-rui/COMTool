@@ -245,6 +245,7 @@ mod tests {
         fn close(&mut self) {}
     }
 
+    #[allow(clippy::type_complexity)]
     fn make_loop() -> (LoopConn, mpsc::Sender<Vec<u8>>, Arc<Mutex<Vec<u8>>>) {
         let (tx, rx) = mpsc::channel();
         let sent = Arc::new(Mutex::new(Vec::new()));
@@ -331,17 +332,7 @@ mod tests {
         assert_eq!(s, "好a", "选区按可见宽度截取: {s:?}");
     }
 
-    fn wait_until(mut predicate: impl FnMut() -> bool, timeout: std::time::Duration) -> bool {
-        let deadline = std::time::Instant::now() + timeout;
-        while std::time::Instant::now() < deadline {
-            if predicate() {
-                return true;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        predicate()
-    }
-
+    #[allow(clippy::type_complexity)]
     fn tab_with_loop() -> (Tab, mpsc::Sender<Vec<u8>>, Arc<Mutex<Vec<u8>>>) {
         let mut tab = Tab::new(1, "t", 80, 24, 1000);
         let (conn, tx, sent) = make_loop();

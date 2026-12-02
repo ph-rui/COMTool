@@ -267,11 +267,11 @@ fn handle_write(
     logs: &LogQueue,
     stop: &AtomicBool,
 ) {
-    if let Some(parent) = path.parent() {
-        if !parent.is_dir() {
-            send_error(socket, 2, "Access violation");
-            return;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.is_dir()
+    {
+        send_error(socket, 2, "Access violation");
+        return;
     }
 
     send_ack(socket, 0);

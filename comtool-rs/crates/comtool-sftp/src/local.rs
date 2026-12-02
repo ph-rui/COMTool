@@ -25,7 +25,11 @@ impl LocalFileSystem {
             .ok()
             .filter(|value| !value.is_empty())
             .or_else(|| std::env::var("HOME").ok().filter(|value| !value.is_empty()))
-            .unwrap_or_else(|| std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default());
+            .unwrap_or_else(|| {
+                std::env::current_dir()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default()
+            });
         Self { home }
     }
 
@@ -71,7 +75,11 @@ fn permission_of(_path: &Path, metadata: &std::fs::Metadata, _is_dir: bool) -> P
 
 #[cfg(not(unix))]
 fn permission_of(_path: &Path, metadata: &std::fs::Metadata, _is_dir: bool) -> Permission {
-    Permission::from_octal(if metadata.permissions().readonly() { 0o444 } else { 0o644 })
+    Permission::from_octal(if metadata.permissions().readonly() {
+        0o444
+    } else {
+        0o644
+    })
 }
 
 #[async_trait::async_trait]
@@ -87,7 +95,8 @@ impl FileSystem for LocalFileSystem {
         for item in entries {
             let item = item.map_err(|e| map_error(path, e))?;
             let item_path = item.path();
-            let link_meta = std::fs::symlink_metadata(&item_path).map_err(|e| map_error(path, e))?;
+            let link_meta =
+                std::fs::symlink_metadata(&item_path).map_err(|e| map_error(path, e))?;
             let is_symlink = link_meta.file_type().is_symlink();
             let metadata = if is_symlink {
                 std::fs::metadata(&item_path).unwrap_or_else(|_| link_meta.clone())
@@ -174,10 +183,8 @@ mod tests {
     use super::*;
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "comtool-sftp-local-{tag}-{}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("comtool-sftp-local-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         path

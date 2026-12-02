@@ -40,10 +40,12 @@ impl Permission {
 
     /// 合并为八进制模式（0–0o777）。
     pub fn to_octal(&self) -> u32 {
-        let owner =
-            (self.owner_read as u32) << 2 | (self.owner_write as u32) << 1 | self.owner_execute as u32;
-        let group =
-            (self.group_read as u32) << 2 | (self.group_write as u32) << 1 | self.group_execute as u32;
+        let owner = (self.owner_read as u32) << 2
+            | (self.owner_write as u32) << 1
+            | self.owner_execute as u32;
+        let group = (self.group_read as u32) << 2
+            | (self.group_write as u32) << 1
+            | self.group_execute as u32;
         let others = (self.others_read as u32) << 2
             | (self.others_write as u32) << 1
             | self.others_execute as u32;
@@ -58,7 +60,9 @@ impl Permission {
     /// 解析 1–4 位八进制文本；非法输入返回 `None`。
     pub fn from_octal_text(text: &str) -> Option<Self> {
         let digits = text.trim();
-        if digits.is_empty() || digits.len() > 4 || !digits.bytes().all(|b| b.is_ascii_digit() && b < b'8')
+        if digits.is_empty()
+            || digits.len() > 4
+            || !digits.bytes().all(|b| b.is_ascii_digit() && b < b'8')
         {
             return None;
         }
@@ -136,8 +140,14 @@ mod tests {
 
     #[test]
     fn octal_text_accepts_leading_zero_and_digits() {
-        assert_eq!(Permission::from_octal_text("0755").unwrap().to_octal(), 0o755);
-        assert_eq!(Permission::from_octal_text(" 644 ").unwrap().to_octal(), 0o644);
+        assert_eq!(
+            Permission::from_octal_text("0755").unwrap().to_octal(),
+            0o755
+        );
+        assert_eq!(
+            Permission::from_octal_text(" 644 ").unwrap().to_octal(),
+            0o644
+        );
         assert_eq!(Permission::from_octal_text("0").unwrap().to_octal(), 0);
         assert!(Permission::from_octal_text("").is_none());
         assert!(Permission::from_octal_text("8").is_none());

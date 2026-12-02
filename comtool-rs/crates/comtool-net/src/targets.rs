@@ -17,7 +17,13 @@ pub struct SubnetRange {
 
 impl SubnetRange {
     /// 解析五段输入。错误文本与 C# 原文一致。
-    pub fn parse(octet1: &str, octet2: &str, octet3: &str, from: &str, to: &str) -> Result<Self, String> {
+    pub fn parse(
+        octet1: &str,
+        octet2: &str,
+        octet3: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<Self, String> {
         let mut octets = [0u8; 3];
         for (slot, text) in octets.iter_mut().zip([octet1, octet2, octet3]) {
             *slot = parse_octet(text).ok_or_else(octet_error)?;
@@ -54,7 +60,8 @@ pub fn parse_ipv4(text: &str) -> Result<Ipv4Addr, String> {
     }
     let mut octets = [0u8; 4];
     for (slot, part) in octets.iter_mut().zip(parts) {
-        *slot = parse_octet(part).ok_or_else(|| "IP 地址无效（仅支持 IPv4 点分十进制）".to_string())?;
+        *slot =
+            parse_octet(part).ok_or_else(|| "IP 地址无效（仅支持 IPv4 点分十进制）".to_string())?;
     }
     Ok(Ipv4Addr::from(octets))
 }
@@ -133,13 +140,22 @@ mod tests {
     #[test]
     fn strict_ipv4_errors() {
         assert_eq!(parse_ipv4("  ").unwrap_err(), "IP 地址不能为空");
-        for bad in ["192.168.1", "10.0.0.2000", "1.2.3.4.5", "fe80::1", "1e2.1.1.1"] {
+        for bad in [
+            "192.168.1",
+            "10.0.0.2000",
+            "1.2.3.4.5",
+            "fe80::1",
+            "1e2.1.1.1",
+        ] {
             assert_eq!(
                 parse_ipv4(bad).unwrap_err(),
                 "IP 地址无效（仅支持 IPv4 点分十进制）"
             );
         }
-        assert_eq!(parse_ipv4("1.2.3.04").unwrap(), "1.2.3.4".parse::<Ipv4Addr>().unwrap());
+        assert_eq!(
+            parse_ipv4("1.2.3.04").unwrap(),
+            "1.2.3.4".parse::<Ipv4Addr>().unwrap()
+        );
     }
 
     #[test]

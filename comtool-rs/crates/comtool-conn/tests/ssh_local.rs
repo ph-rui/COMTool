@@ -94,7 +94,7 @@ impl Drop for KeyGuard {
 }
 
 /// 从 rx 持续收数据直到文本包含 target 或超时；返回累计收到的全部字节。
-fn read_until(conn: &Box<dyn Conn>, target: &str, timeout: Duration) -> Vec<u8> {
+fn read_until(conn: &dyn Conn, target: &str, timeout: Duration) -> Vec<u8> {
     let mut got = Vec::new();
     while let Ok(c) = conn.rx().try_recv() {
         got.extend_from_slice(&c);
@@ -187,7 +187,7 @@ fn ssh_local_loopback() {
 
     // 3) echo（含 CJK）
     conn.tx(b"echo hello_cjk \xe4\xbd\xa0\xe5\xa5\xbd\r");
-    let got = read_until(&conn, "hello_cjk", Duration::from_secs(8));
+    let got = read_until(conn.as_ref(), "hello_cjk", Duration::from_secs(8));
     let text = String::from_utf8_lossy(&got).into_owned();
     assert!(text.contains("hello_cjk"), "echo 输出缺失, 实际: {text}");
     assert!(text.contains("你好"), "CJK 回显缺失, 实际: {text}");
@@ -196,7 +196,7 @@ fn ssh_local_loopback() {
     conn.resize(120, 30);
     std::thread::sleep(Duration::from_millis(300));
     conn.tx(b"tput cols\r");
-    let got2 = read_until(&conn, "120", Duration::from_secs(8));
+    let got2 = read_until(conn.as_ref(), "120", Duration::from_secs(8));
     let text2 = String::from_utf8_lossy(&got2).into_owned();
     assert!(
         text2.lines().any(|l| l.trim() == "120"),

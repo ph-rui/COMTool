@@ -687,7 +687,7 @@ mod tests {
                 assert_eq!(reader.read_header(None).unwrap().frame_type, FRAME_ZRINIT);
                 // ZFILE 后的元数据子包 CRC 故意写坏。
                 peer.write(&encode_hex_header(FRAME_ZFILE, [0; 4])).unwrap();
-                let mut bad = encode_subpacket(b"bad.bin\00010 0 0 0", SUBPACKET_ZCRCW, 16);
+                let mut bad = encode_subpacket(b"bad.bin\x000010 0 0 0", SUBPACKET_ZCRCW, 16);
                 let last = bad.len() - 1;
                 bad[last] ^= 0xFF;
                 peer.write(&bad).unwrap();
@@ -770,7 +770,7 @@ mod tests {
         });
 
         assert!(wait_until(
-            || peer.drain().iter().any(|&b| b == 0x18),
+            || peer.drain().contains(&0x18),
             Duration::from_secs(2)
         ));
         mine.cancel();

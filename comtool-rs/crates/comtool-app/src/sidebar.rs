@@ -213,62 +213,60 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
             .min_size(320.0)
             .max_size(720.0)
     } else {
-        egui::Panel::left("comtool_sidebar")
-            .default_size(260.0)
+        egui::Panel::left("comtool_sidebar").default_size(260.0)
     };
     panel.show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.allocate_ui_with_layout(
-                    egui::vec2(36.0, ui.available_height()),
-                    egui::Layout::top_down(egui::Align::Center),
-                    |ui| {
-                        if ui
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(36.0, ui.available_height()),
+                egui::Layout::top_down(egui::Align::Center),
+                |ui| {
+                    if ui
+                        .add_sized(
+                            [32.0, 28.0],
+                            egui::Button::new(egui::RichText::new("≡").size(18.0))
+                                .selected(app.sidebar_tab == SidebarTab::Sessions),
+                        )
+                        .on_hover_text("会话（保存的会话列表）")
+                        .clicked()
+                    {
+                        app.sidebar_tab = SidebarTab::Sessions;
+                    }
+                    if ui
+                        .add_sized(
+                            [32.0, 28.0],
+                            egui::Button::new(egui::RichText::new("⚙").size(16.0))
+                                .selected(app.sidebar_tab == SidebarTab::Tools),
+                        )
+                        .on_hover_text("工具（网络服务器/扫描仪）")
+                        .clicked()
+                    {
+                        app.sidebar_tab = SidebarTab::Tools;
+                    }
+                    // C# rail 的「SSH browser」图标：只有选中 SSH tab 且已连接时出现。
+                    let sftp_visible = crate::sftp_ui::sftp_rail_visible(app.tabs.get(app.active));
+                    if sftp_visible
+                        && ui
                             .add_sized(
                                 [32.0, 28.0],
-                                egui::Button::new(egui::RichText::new("≡").size(18.0))
-                                    .selected(app.sidebar_tab == SidebarTab::Sessions),
+                                egui::Button::new(egui::RichText::new("SF").size(11.0))
+                                    .selected(app.sidebar_tab == SidebarTab::SshBrowser),
                             )
-                            .on_hover_text("会话（保存的会话列表）")
+                            .on_hover_text("SSH 浏览器（SFTP 文件）")
                             .clicked()
-                        {
-                            app.sidebar_tab = SidebarTab::Sessions;
-                        }
-                        if ui
-                            .add_sized(
-                                [32.0, 28.0],
-                                egui::Button::new(egui::RichText::new("⚙").size(16.0))
-                                    .selected(app.sidebar_tab == SidebarTab::Tools),
-                            )
-                            .on_hover_text("工具（网络服务器/扫描仪）")
-                            .clicked()
-                        {
-                            app.sidebar_tab = SidebarTab::Tools;
-                        }
-                        // C# rail 的「SSH browser」图标：只有选中 SSH tab 且已连接时出现。
-                        let sftp_visible =
-                            crate::sftp_ui::sftp_rail_visible(app.tabs.get(app.active));
-                        if sftp_visible
-                            && ui
-                                .add_sized(
-                                    [32.0, 28.0],
-                                    egui::Button::new(egui::RichText::new("SF").size(11.0))
-                                        .selected(app.sidebar_tab == SidebarTab::SshBrowser),
-                                )
-                                .on_hover_text("SSH 浏览器（SFTP 文件）")
-                                .clicked()
-                        {
-                            app.sidebar_tab = SidebarTab::SshBrowser;
-                        }
-                    },
-                );
-                ui.separator();
-                ui.vertical(|ui| match app.sidebar_tab {
-                    SidebarTab::Sessions => draw_sessions(app, ui, &sections),
-                    SidebarTab::Tools => draw_tools(app, ui),
-                    SidebarTab::SshBrowser => crate::sftp_ui::draw_sftp_pane(app, ui),
-                });
+                    {
+                        app.sidebar_tab = SidebarTab::SshBrowser;
+                    }
+                },
+            );
+            ui.separator();
+            ui.vertical(|ui| match app.sidebar_tab {
+                SidebarTab::Sessions => draw_sessions(app, ui, &sections),
+                SidebarTab::Tools => draw_tools(app, ui),
+                SidebarTab::SshBrowser => crate::sftp_ui::draw_sftp_pane(app, ui),
             });
         });
+    });
 }
 
 fn draw_sessions(app: &mut ComtoolApp, ui: &mut egui::Ui, sections: &[SidebarSection]) {
@@ -355,6 +353,7 @@ fn draw_tools(app: &mut ComtoolApp, ui: &mut egui::Ui) {
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
     use comtool_core::{SerialParams, SerialSession, SshSession};

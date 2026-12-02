@@ -14,8 +14,10 @@ pub mod telnet_codec;
 pub use conn::{Conn, ConnError, ConnStatus};
 pub use local::{LocalConn, open_local, open_local_command};
 pub use serial::{list_serial_ports, open_serial};
+pub use sftp::{
+    ConflictUi, SftpHandle, SftpOpen, conflict_pair, format_local, format_local_seconds, open_sftp,
+};
 pub use ssh::open_ssh;
-pub use sftp::{ConflictUi, SftpHandle, SftpOpen, conflict_pair, format_local, format_local_seconds, open_sftp};
 pub use tcp::{TcpClientConn, TcpClientOptions, TcpServerConn, open_tcp_client, open_tcp_server};
 pub use telnet::{TelnetConn, TelnetOpenOptions, open_telnet};
 pub use telnet_codec::{Decoded, TelnetCodec};

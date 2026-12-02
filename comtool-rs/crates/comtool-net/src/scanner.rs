@@ -152,7 +152,10 @@ async fn run_scan(
             let _permit = permit;
             let host = probe_host(ip, task_ports, cfg, probes, task_tx.clone(), task_cancel).await;
             let finished = task_done.fetch_add(1, Ordering::SeqCst) + 1;
-            let _ = task_tx.send(ScanEvent::Progress { done: finished, total });
+            let _ = task_tx.send(ScanEvent::Progress {
+                done: finished,
+                total,
+            });
             host
         });
     }

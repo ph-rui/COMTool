@@ -53,7 +53,7 @@ fn main() {
             move |_cc: &eframe::CreationContext| -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>> {
                 app::create_app(config_path.clone())
                     .map(|a| Box::new(a) as Box<dyn eframe::App>)
-                    .map_err(|e| Box::new(std::io::Error::new(std::io::ErrorKind::Other, e))
+                    .map_err(|e| Box::new(std::io::Error::other(e))
                         as Box<dyn std::error::Error + Send + Sync>)
             },
         ),
