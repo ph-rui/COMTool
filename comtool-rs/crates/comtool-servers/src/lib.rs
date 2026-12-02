@@ -9,6 +9,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+pub mod cron;
 pub mod ftp;
 pub mod http;
 pub mod pathguard;
