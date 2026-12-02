@@ -12,11 +12,13 @@ use std::sync::{Arc, Mutex};
 pub mod ftp;
 pub mod http;
 pub mod pathguard;
+pub mod telnet;
 pub mod tftp;
 
 pub use ftp::{FtpConfig, FtpServer};
 pub use http::{HttpConfig, HttpFileServer};
 pub use pathguard::{JoinMode, has_parent_segment, join_under_root};
+pub use telnet::{TelnetConfig, TelnetServer};
 pub use tftp::{TftpConfig, TftpServer};
 
 /// 引擎写给 UI 的待处理日志。多线程 push，UI 每帧 drain。
