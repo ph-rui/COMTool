@@ -4,6 +4,7 @@
 pub mod app;
 pub mod iperf_binary;
 pub mod monitor_ui;
+pub mod theme;
 pub mod net_ui;
 pub mod net_view;
 pub mod selftest_raw4;

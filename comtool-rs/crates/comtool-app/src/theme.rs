@@ -1,0 +1,184 @@
+//! 明暗主题：C# `ThemeLight.axaml` / `ThemeDark.axaml` 关键色的 egui 映射。
+
+use egui::Color32;
+
+/// 主题皮肤；配置文件只认 `"dark"`（大小写不敏感），其余回落浅色。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skin {
+    Light,
+    Dark,
+}
+
+pub fn normalize_skin(raw: &str) -> Skin {
+    if raw.trim().eq_ignore_ascii_case("dark") {
+        Skin::Dark
+    } else {
+        Skin::Light
+    }
+}
+
+/// 界面关键色。终端 16 色 ANSI 调色板不在其中（与 C# 一致）。
+pub struct Theme {
+    pub window_bg: Color32,
+    pub window_text: Color32,
+    pub border: Color32,
+    pub titlebar_bg: Color32,
+    pub titlebar_fg: Color32,
+    pub rail_bg: Color32,
+    pub rail_active: Color32,
+    pub panel_bg: Color32,
+    pub section_text: Color32,
+    pub tab_bar_bg: Color32,
+    pub tab_unsel_bg: Color32,
+    pub tab_sel_bg: Color32,
+    pub tab_sel_fg: Color32,
+    pub status_bg: Color32,
+    pub mon_seg_bg: Color32,
+    pub mon_seg_border: Color32,
+    pub mon_seg_hot: Color32,
+    pub accent: Color32,
+    pub danger: Color32,
+    pub selection: Color32,
+    pub search_hit: Color32,
+    pub search_current: Color32,
+}
+
+const fn rgb(v: u32) -> Color32 {
+    Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+
+impl Theme {
+    pub fn for_skin(skin: Skin) -> Self {
+        match skin {
+            Skin::Light => Self {
+                window_bg: rgb(0xffffff),
+                window_text: rgb(0x1c1c1c),
+                border: rgb(0xb4b4b4),
+                titlebar_bg: rgb(0xffffff),
+                titlebar_fg: rgb(0x000000),
+                rail_bg: rgb(0xe6e6e6),
+                // C# `SidebarRailActiveBrush`（ThemeLight.axaml）。
+                rail_active: rgb(0xffffff),
+                panel_bg: rgb(0xffffff),
+                section_text: rgb(0x3c4043),
+                tab_bar_bg: rgb(0xffffff),
+                tab_unsel_bg: rgb(0xe6e6e6),
+                tab_sel_bg: rgb(0xffffff),
+                tab_sel_fg: rgb(0x1c1c1c),
+                status_bg: rgb(0xf0f0f0),
+                mon_seg_bg: rgb(0xffffff),
+                mon_seg_border: rgb(0xd0d0d0),
+                mon_seg_hot: rgb(0xd84a2f),
+                accent: rgb(0x0f88eb),
+                danger: rgb(0xd13438),
+                selection: Color32::from_rgba_unmultiplied(70, 120, 255, 90),
+                search_hit: rgb(0xfff3b0),
+                search_current: rgb(0xffb74d),
+            },
+            Skin::Dark => Self {
+                window_bg: rgb(0x212121),
+                window_text: rgb(0xbcbcbd),
+                border: rgb(0x3a3a3a),
+                titlebar_bg: rgb(0x212121),
+                titlebar_fg: rgb(0xffffff),
+                rail_bg: rgb(0x262626),
+                // C# `SidebarRailActiveBrush`（ThemeDark.axaml）。
+                rail_active: rgb(0x3a3a3a),
+                panel_bg: rgb(0x212121),
+                section_text: rgb(0xd0d0d0),
+                tab_bar_bg: rgb(0x212121),
+                tab_unsel_bg: rgb(0x2d2d2d),
+                tab_sel_bg: rgb(0x0f88eb),
+                tab_sel_fg: rgb(0xffffff),
+                status_bg: rgb(0x212121),
+                mon_seg_bg: rgb(0x2b2b2b),
+                mon_seg_border: rgb(0x3a3a3a),
+                mon_seg_hot: rgb(0xff6b6b),
+                accent: rgb(0x0f88eb),
+                danger: rgb(0xff6b6b),
+                selection: Color32::from_rgba_unmultiplied(70, 120, 255, 120),
+                search_hit: rgb(0x5c4b00),
+                search_current: rgb(0xb35c00),
+            },
+        }
+    }
+
+    pub fn visuals(&self) -> egui::Visuals {
+        let dark = self.window_bg.r() < 128;
+        let mut v = if dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        };
+        v.panel_fill = self.window_bg;
+        v.window_fill = self.window_bg;
+        v.extreme_bg_color = if dark {
+            rgb(0x1b1b1b)
+        } else {
+            rgb(0xffffff)
+        };
+        v.faint_bg_color = if dark {
+            rgb(0x2d2d2d)
+        } else {
+            rgb(0xf7f7f7)
+        };
+        v.override_text_color = Some(self.window_text);
+        v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, self.border);
+        v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, self.border);
+        v.selection.bg_fill = self.selection;
+        v
+    }
+}
+
+pub fn apply(ctx: &egui::Context, theme: &Theme) {
+    ctx.set_visuals(theme.visuals());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skin_normalization_matches_csharp() {
+        assert!(matches!(normalize_skin("dark"), Skin::Dark));
+        assert!(matches!(normalize_skin("DARK"), Skin::Dark));
+        assert!(matches!(normalize_skin(" dark "), Skin::Dark));
+        assert!(matches!(normalize_skin("light"), Skin::Light));
+        assert!(matches!(normalize_skin(""), Skin::Light));
+        assert!(matches!(normalize_skin("whatever"), Skin::Light));
+    }
+
+    #[test]
+    fn key_colors_match_theme_resources() {
+        let light = Theme::for_skin(Skin::Light);
+        assert_eq!(light.window_bg, egui::Color32::from_rgb(0xff, 0xff, 0xff));
+        assert_eq!(light.window_text, egui::Color32::from_rgb(0x1c, 0x1c, 0x1c));
+        assert_eq!(light.border, egui::Color32::from_rgb(0xb4, 0xb4, 0xb4));
+        assert_eq!(light.status_bg, egui::Color32::from_rgb(0xf0, 0xf0, 0xf0));
+        assert_eq!(light.rail_bg, egui::Color32::from_rgb(0xe6, 0xe6, 0xe6));
+
+        let dark = Theme::for_skin(Skin::Dark);
+        assert_eq!(dark.window_bg, egui::Color32::from_rgb(0x21, 0x21, 0x21));
+        assert_eq!(dark.window_text, egui::Color32::from_rgb(0xbc, 0xbc, 0xbd));
+        assert_eq!(dark.border, egui::Color32::from_rgb(0x3a, 0x3a, 0x3a));
+        assert_eq!(dark.status_bg, egui::Color32::from_rgb(0x21, 0x21, 0x21));
+        assert_eq!(dark.rail_bg, egui::Color32::from_rgb(0x26, 0x26, 0x26));
+        assert_eq!(
+            dark.tab_sel_bg,
+            egui::Color32::from_rgb(0x0f, 0x88, 0xeb)
+        );
+    }
+
+    #[test]
+    fn visuals_follow_theme_text_and_panel() {
+        let light = Theme::for_skin(Skin::Light);
+        let v = light.visuals();
+        assert_eq!(v.panel_fill, light.window_bg);
+        assert_eq!(v.window_fill, light.window_bg);
+        assert_eq!(v.override_text_color, Some(light.window_text));
+
+        let dark = Theme::for_skin(Skin::Dark);
+        assert!(dark.visuals().dark_mode);
+        assert!(!light.visuals().dark_mode);
+    }
+}
