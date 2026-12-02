@@ -43,7 +43,7 @@
 - Produces: `SshServerSettings { port: u16, root_directory: String, enable_runtime_limit: bool, runtime_seconds: u32, extra: HashMap<String, Value> }`；`TelnetServerSettings { port: u16, password: String, prompt_on_connect: bool, enable_runtime_limit: bool, runtime_seconds: u32, extra }`；`ServerSettings { http, tftp, ftp, ssh, telnet, extra }`。
 - Defaults 对齐 C#：SSH port 22、`root_directory` 空、运行时限开、3600 s；Telnet port 23、密码空、`prompt_on_connect` true、运行时限开、3600 s。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `server_settings.rs` 的 `defaults_match_csharp` 追加：
 
@@ -101,12 +101,12 @@ fn ssh_telnet_typed_and_keep_unknown_keys() {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `export PATH="$HOME/.cargo/bin:$PATH"; cargo test -p comtool-core --test server_settings`
 Expected: 编译失败（`ssh`/`telnet` 字段不存在）。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 仿照 `FtpServerSettings`：
 
@@ -129,7 +129,7 @@ pub struct SshServerSettings {
 
 `TelnetServerSettings` 用 `def_telnet_port`、`password`（空）、`prompt_on_connect`（true）。实现 `Default`。`ServerSettings` 追加 `#[serde(default)] pub ssh`、`pub telnet`。新增 `def_ssh_port() -> u16 { 22 }`、`def_telnet_port() -> u16 { 23 }`。
 
-- [ ] **Step 4: 通过并提交**
+- [x] **Step 4: 通过并提交**
 
 Run: `cargo test -p comtool-core`
 Expected: 全部通过。
@@ -150,7 +150,7 @@ git commit -m "feat(rust): 显式建模 SSH/Telnet 服务器配置（M3-WP7 T1�
 **Interfaces:**
 - Produces: `TelnetConfig { port: u16 }`；`TelnetServer::new(cfg, logs: LogQueue) -> Self`；`TelnetServer` 实现 `ServerHost`；`TelnetLineBuffer::push(&mut self, chunk: &[u8]) -> Vec<String>`（供测试与服务端共用）。
 
-- [ ] **Step 1: 写失败的解析测试**
+- [x] **Step 1: 写失败的解析测试**
 
 在 `telnet.rs` 尾部：
 
@@ -190,12 +190,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p comtool-servers telnet`
 Expected: 编译失败（模块不存在）。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `lib.rs` 增加 `pub mod telnet;` 与 `pub use telnet::{TelnetConfig, TelnetServer};`。
 
@@ -208,7 +208,7 @@ Expected: 编译失败（模块不存在）。
 - 解析规则逐字节对齐 C#：跳过 `0xFF` 及其后一个字节；`\r`/`\n` 时 `trim_end_matches(' ')`，非空则产出；可打印 ASCII（`0x20..=0x7E`）追加，超过 200 清空；其他字节清空。
 - 配置中的 `password`、`prompt_on_connect` 仅界面项，引擎不校验（与 C# 注释一致）。
 
-- [ ] **Step 4: 通过并提交**
+- [x] **Step 4: 通过并提交**
 
 Run: `cargo test -p comtool-servers`
 Expected: 4 个新测试通过。
@@ -231,7 +231,7 @@ git commit -m "feat(rust): Telnet 回显服务端（M3-WP7 T2）"
 **Interfaces:**
 - Produces: `SshConfig { port: u16, root: PathBuf }`；`SshServer::new(cfg, logs) -> Self`；`SshServer` 实现 `ServerHost`；`pub fn current_username() -> String`；`pub fn user_matches(expected: &str, supplied: &str) -> bool`；`pub fn fingerprint_base64(key: &russh::keys::PrivateKey) -> Result<String, ServerError>`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `ssh.rs` 尾部：
 
@@ -258,12 +258,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p comtool-servers ssh`
 Expected: 编译失败。
 
-- [ ] **Step 3: 添加依赖与实现**
+- [x] **Step 3: 添加依赖与实现**
 
 工作区 `Cargo.toml` 追加：
 
@@ -304,7 +304,7 @@ tokio = { workspace = true }
   - `channel_close`：移除 map 项；若该通道走过 sftp，日志 `sftp session ended`。
 - `Server` trait 的 `new_client` 返回带 `root`、`user`、`logs`、通道表的 handler。
 
-- [ ] **Step 4: 通过并提交**
+- [x] **Step 4: 通过并提交**
 
 Run: `cargo test -p comtool-servers`
 Expected: 新增 2 个测试通过（本任务尚不能启动完整 SFTP，Task 4 补齐）。
@@ -326,7 +326,7 @@ git commit -m "feat(rust): SSH 服务端宿主与认证/主机密钥（M3-WP7 T3
 **Interfaces:**
 - Produces: `SftpFsServer::new(root: PathBuf) -> Self`；实现 `russh_sftp::server::Handler`，`type Error = russh_sftp::server::StatusReply`。
 
-- [ ] **Step 1: 写失败的单元测试**
+- [x] **Step 1: 写失败的单元测试**
 
 在 `sftp_fs.rs` 的 `#[cfg(test)]` 中用临时目录直接调 Handler：
 
@@ -394,12 +394,12 @@ async fn mkdir_rmdir_and_stat() {
 
 （`temp_dir()` 用 `AtomicUsize` 计数，`Drop` 清理，参照 `servers_ui.rs` 测试的 `TempDir`。）
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p comtool-servers sftp_fs`
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - 结构：`root: PathBuf`、`handles: HashMap<Vec<u8>, OpenHandle>`、`next_id: u64`；`OpenHandle::File(std::fs::File)`、`OpenHandle::Dir(Vec<File>)`。
 - 句柄：8 字节大端 id，`SftpHandle::from(&bytes)`。
@@ -419,7 +419,7 @@ Expected: 编译失败。
 - `readlink`/`symlink`/`extended`：`Err(StatusCode::OpUnsupported)`；`unimplemented()` 返回 `StatusCode::OpUnsupported`。
 - `lib.rs` 增加 `mod sftp_fs;`（crate 内使用即可；如测试需要可见则 `pub mod`）。
 
-- [ ] **Step 4: 通过并提交**
+- [x] **Step 4: 通过并提交**
 
 Run: `cargo test -p comtool-servers`
 Expected: 4 个 SFTP 测试 + 既有测试全部通过。
@@ -441,7 +441,7 @@ git commit -m "feat(rust): 根目录受限的 SFTP 文件系统处理器（M3-WP
 - Consumes: `TelnetServer`、`SshServer`、`current_username()`、`SshServerSettings`、`TelnetServerSettings`。
 - Produces: `ServerKind::Ssh` / `Telnet` 可启动；两个设置面板。
 
-- [ ] **Step 1: 写失败的状态机测试**
+- [x] **Step 1: 写失败的状态机测试**
 
 改 `unimplemented_kinds_log_placeholder`：把 SSH 换成 Cron：
 
@@ -473,12 +473,12 @@ fn ssh_and_telnet_start_on_ephemeral_port() {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p comtool-app ssh_and_telnet_start`
 Expected: 失败（仍写占位日志，start 返回 false）。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `servers_ui.rs`：
 - 导入 `SshConfig, SshServer, TelnetConfig, TelnetServer`。
@@ -510,7 +510,7 @@ draw_runtime_row(ui, &mut settings.enable_runtime_limit, &mut settings.runtime_s
 - `draw_telnet_settings`：说明 `这是一个简单的 Telnet 服务器。` + `- 远程用户只能登录当前的 COMTool 会话` + `- 没有可用的高级选项`；一行「监听端口 + 密码」；勾选 `在接受任何传入的连接前提示我`；运行时限行。
 - SSH 面板不提供根目录输入（C# 同）。
 
-- [ ] **Step 4: 通过并提交**
+- [x] **Step 4: 通过并提交**
 
 Run: `cargo test -p comtool-app && cargo clippy -p comtool-app --all-targets -- -D warnings`
 Expected: 通过，无告警。
@@ -531,7 +531,7 @@ git commit -m "feat(rust): SSH/Telnet 服务器接入管理窗口（M3-WP7 T5）
 **Interfaces:**
 - Consumes: `SshServer`、`TelnetServer`、`ServerHost`、`current_username`。
 
-- [ ] **Step 1: 写失败的 SSH/SFTP 测试**
+- [x] **Step 1: 写失败的 SSH/SFTP 测试**
 
 `ssh_sftp_server.rs`：
 
@@ -585,16 +585,16 @@ async fn ssh_sftp_roundtrip_and_auth_rules() {
 }
 ```
 
-- [ ] **Step 2: 写失败的 Telnet 测试**
+- [x] **Step 2: 写失败的 Telnet 测试**
 
 `telnet_server.rs`：启动 `TelnetServer`（端口 0），`TcpStream::connect`，写 `hello\r\n`，读回相同字节；轮询 2 s 等 `logs.drain()` 出现 `hello`，并确认包含 `Client ` 与 `connected`；`stop()` 后再连接应失败。
 
-- [ ] **Step 3: 运行确认失败**
+- [x] **Step 3: 运行确认失败**
 
 Run: `cargo test -p comtool-servers --test ssh_sftp_server --test telnet_server`
 Expected: 编译失败（接口未就绪）。
 
-- [ ] **Step 4: 通过并提交**
+- [x] **Step 4: 通过并提交**
 
 Run: `cargo test -p comtool-servers`
 Expected: 两个集成测试 + 单元测试全部通过；SSH 测试耗时 < 10 s。
@@ -626,7 +626,7 @@ git commit -m "test(rust): SSH/SFTP 与 Telnet 服务端端到端测试（M3-WP7
 - `wp7-telnet.png` 可见 Telnet 面板、端口 23、密码框、提示勾选、日志含 `Client 127.0.0.1 connected` 与 `hello wp7`。
 - paramiko SFTP 上传/读回字节一致，home 为 `D:/Users/zhangrui` 或等价绝对路径。
 
-- [ ] **Step 1: 实现脚本与步骤，提交**
+- [x] **Step 1: 实现脚本与步骤，提交**
 
 ```bash
 git add comtool-rs/deploy/capture-wp7.ps1 tools/vm-rust-deploy.py
@@ -657,6 +657,56 @@ git push origin feature/rust-port
 
 ---
 
-## 实施回填（待完成）
+## 实施回填（2026-12-02）
 
-（执行完毕后填写提交表、测试数、截图与偏差。）
+### 提交
+
+| 任务 | 提交 | 内容 |
+|---|---|---|
+| 计划 | `02c5d98` | M3-WP7 实施计划 |
+| T1 | `dee3026` | `servers.ssh` / `servers.telnet` 显式建模（`server_settings` 5 项通过） |
+| T2 | `18678ad` | Telnet 回显服务端与行解析（4 项单元测试） |
+| T3 | `4beaeff` | 修复 TFTP 上传日志用例时序竞争（既有用例偶发失败） |
+| T3 | `6e4798a` | SSH 服务端宿主：主机密钥、密码认证、启动/停止日志（3 项单元测试） |
+| T4 | `6cdebff` | 根目录受限的 SFTP 文件系统处理器（4 项单元测试） |
+| T5 | `6cda57f` | SSH/Telnet 接入服务器管理窗口与两个设置面板 |
+| T6 | `892ce2f` | SSH/SFTP 与 Telnet 端到端测试（russh 客户端 + TCP 回显） |
+| T7 | `3fe301e` | VM 截图脚本与 `vm-rust-deploy.py wp7`（含外部客户端验收） |
+| 锁文件 | `b1c35fb` | 同步 `Cargo.lock` 中 `comtool-servers` 的 `russh-sftp` 依赖 |
+
+### 本机验证
+
+- `cargo test --workspace`：42 个测试目标，388 项通过，0 失败。
+- `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
+- 本机冒烟：Xvfb `:99` 启动 `comtool-app`，配置 SSH 端口 2222、Telnet 端口 2323，`COMTOOL_RS_DEMO_SERVERS_START=ssh`；本机 paramiko 连接 `127.0.0.1:2222`（用户 `zlgmcu`、任意密码）完成 `normalize('.')`、上传/读回 `wp7-local-smoke.txt`、列主目录、删除，往返字节一致。
+- 新增依赖：`rand 0.10`、`sha2 0.11`，均为 MIT OR Apache-2.0；`russh` / `russh-sftp` / `tokio` / `base64` 复用工作区已有依赖。
+
+### VM 验证（172.16.66.163，Server 2019）
+
+- release 构建成功，`comtool-app.exe` 28,593,152 字节，部署至 `C:\Users\zhangrui\COMTool-Rust\`。
+- 自检：`--selftest-smoke` 与 `--selftest-replay-raw4` 均通过。
+- `python3 tools/vm-rust-deploy.py wp7` 在会话 1 执行：
+  - SSH 监听 2222（避开 VM 自带 sshd 的 22），启动日志含 `SSH/SFTP server started on port 2222`、`host key SHA256:...`、`connect e.g.: ...`。
+  - 外部客户端 paramiko 以 `zhangrui` + 任意密码登录，`normalize('.')` 返回 `/`，主目录列表 451 项；上传 `/wp7-sftp-test.txt` 后读回字节一致，删除成功。
+  - 认证后日志出现 `client authenticated as 'zhangrui'` 与 `sftp session started`。
+  - Telnet 监听 23；PowerShell `TcpClient` 发送 `hello wp7\r\n`，日志依次出现 `Client 127.0.0.1 connected`、`hello wp7`。
+
+### 截图
+
+均为 1920×1080 合成图（主窗 + Servers management 窗口 `PrintWindow`），位于 `/tmp/opencode/vm-rust-artifacts/`。
+
+| 文件 | 内容 | 大小 | SHA-256 |
+|---|---|---|---|
+| `wp7-ssh.png` | SSH/SFTP 面板：端口 2222、运行时限 3600 秒、说明文字与 MobaSSH 链接；日志含启动、host key 指纹、认证与 `sftp session started` | 104,981 B | `f731a3cca7b2e43704f061424d6f81fcf0a51246c3f67fd4fbf52c6dbc7129ed` |
+| `wp7-telnet.png` | Telnet 面板：端口 23、密码框、提示勾选、运行时限 3600 秒；日志含启动、两次 `Client 127.0.0.1 connected` 与 `hello wp7` | 95,614 B | `39486e16de975a0ee94c0916ba6c9a82ad79f8d4670b80f8db99767d216646bb` |
+
+### 行为说明与偏离
+
+- 认证：仅 password 方法；用户名与当前系统用户忽略 ASCII 大小写比较，密码任意。公钥/none 认证不在服务端方法集内。
+- 仅 SFTP：`pty-req`、`shell`、`exec` 请求一律以 failure + close 响应；russh 端到端测试与 paramiko 均未出现挂起。
+- 主机密钥每次启动重新生成 Ed25519；指纹为公钥 blob 的 SHA-256 Base64，与 C# `Convert.ToBase64String(SHA256.HashData(...))` 口径一致。
+- SFTP 根目录：配置 `rootDirectory` 为空时取当前用户主目录；`..` 越过根目录返回 `PermissionDenied`。符号链接按字面路径打开，不额外解析目标。
+- Telnet 的密码与「在接受任何传入的连接前提示我」沿用 C#：仅保存配置与界面展示，引擎不做校验；回显与日志解析按 C# 的 IAC 跳过、CR/LF 切行、0x20–0x7E 过滤、200 字符上限实现。
+- C# 同参对比按预登记偏离 2 执行：不操作 10.0.9.2，改以独立客户端（russh 集成测试、paramiko）与 C# 源码逐条核对替代。验收线原写「OpenSSH 客户端连入可 shell」，但 C# `SshServerHost.cs` 明确拒绝 shell/exec、只提供 SFTP；按 C# 实际行为修正为「SFTP 客户端可列目录并读写」。
+- VM 的 SSH 端口使用 2222，避免与系统 sshd 的 22 冲突；Telnet 使用 23。截图与 paramiko 验收均针对这两个端口。
+- `cargo build --release` 在 VM 输出 `comtool-conn`（2 条）与 `comtool-app`（7 条）警告，均非本 WP 新增代码；本机 `clippy -D warnings` 通过。
