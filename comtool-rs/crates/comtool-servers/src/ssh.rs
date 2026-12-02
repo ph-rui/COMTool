@@ -268,10 +268,18 @@ impl server::Handler for SshHandler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         if name == "sftp" {
-            // SFTP 文件系统处理器在 Task 4 接入。
-            let _ = &self.root;
-            session.channel_failure(channel)?;
-            self.logs.push("session ended: sftp not available");
+            if let Some(channel) = self.channels.remove(&channel) {
+                session.channel_success(channel.id())?;
+                self.sftp_channels.insert(channel.id());
+                self.logs.push("sftp session started");
+                russh_sftp::server::run(
+                    channel.into_stream(),
+                    crate::sftp_fs::SftpFsServer::new(self.root.clone()),
+                )
+                .await;
+            } else {
+                session.channel_failure(channel)?;
+            }
         } else {
             session.channel_failure(channel)?;
         }

@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 pub mod ftp;
 pub mod http;
 pub mod pathguard;
+mod sftp_fs;
 pub mod ssh;
 pub mod telnet;
 pub mod tftp;
