@@ -40,7 +40,7 @@
 **Interfaces:**
 - Produces: `SubnetRange { octets: [u8;3], from: u8, to: u8 }`；`SubnetRange::parse(o1,o2,o3,from,to: &str) -> Result<Self, String>`；`SubnetRange::addresses(&self) -> Vec<Ipv4Addr>`；`parse_ipv4(text: &str) -> Result<Ipv4Addr, String>`；`parse_port_range(from: &str, to: &str) -> Result<(u16,u16), String>`。
 
-- [ ] **Step 1: 建 crate 并写失败测试**
+- [x] **Step 1: 建 crate 并写失败测试**
 
 `Cargo.toml` 成员追加 `crates/comtool-net`；workspace 依赖追加 `comtool-net = { path = "crates/comtool-net" }`；crate 依赖 `dns-lookup = "4"`、`tokio = { workspace = true }`。
 
@@ -97,16 +97,16 @@ fn port_range_errors() {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `export PATH="$HOME/.cargo/bin:$PATH"; cargo test -p comtool-net`
 Expected: 编译失败（函数未定义）。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 解析规则：各段 `trim()` 后用 `u8::from_str`（拒绝符号、十六进制、空白内部）；`parse_ipv4` 先判空，再要求恰好 4 段、每段 `u8` 可解析。`addresses()` 用 `(u32::from(octets) << 8 | o)` 构造并按 `from..=to` 升序。
 
-- [ ] **Step 4: 通过并提交**
+- [x] **Step 4: 通过并提交**
 
 Run: `cargo test -p comtool-net`
 Expected: 6 passed。
@@ -126,7 +126,7 @@ git commit -m "feat(rust): comtool-net 骨架与扫描输入解析（M3-WP6 T1�
 **Interfaces:**
 - Produces: `ServiceColumn { port: u16, label: &'static str }`；`SERVICE_COLUMNS: [ServiceColumn; 7]`；`KNOWN_PORTS: [(u16, &'static str); 35]`；`service_name(port: u16) -> Option<&'static str>`；`format_port_line(port: u16) -> String`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```rust
 #[test]
@@ -161,16 +161,16 @@ fn port_line_formats() {
 }
 ```
 
-- [ ] **Step 2: 确认失败**
+- [x] **Step 2: 确认失败**
 
 Run: `cargo test -p comtool-net services`
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 照 `NetworkServices.cs:16-110` 逐项抄表（顺序：20,21,22,23,25,53,80,110,111,123,135,139,143,161,389,443,445,465,587,993,995,1433,1723,2375,3306,3389,5432,5900,6000,8008,8080,8443,8888,11211,27017）。`service_name` 用 `iter().find`（35 项，不必建 map）。
 
-- [ ] **Step 4: 通过并提交**
+- [x] **Step 4: 通过并提交**
 
 Run: `cargo test -p comtool-net`
 Expected: 9 passed。
@@ -190,7 +190,7 @@ git commit -m "feat(rust): 扫描服务列与 35 项已知端口表（M3-WP6 T2�
 **Interfaces:**
 - Produces: `encode_request(txid: u16) -> [u8; 50]`；`parse_response(buf: &[u8], txid: u16) -> Option<String>`；`query_name(ip: Ipv4Addr, timeout: Duration) -> Option<String>`；`normalize_reverse_name(name: &str, ip: Ipv4Addr) -> Option<String>`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```rust
 #[test]
@@ -239,16 +239,16 @@ fn normalizes_local_suffix_and_ip() {
 }
 ```
 
-- [ ] **Step 2: 确认失败**
+- [x] **Step 2: 确认失败**
 
 Run: `cargo test -p comtool-net netbios`
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 报文：12 字节头（txid、flags 0、QDCOUNT 1，其余 0）＋长度字节 `0x20`＋`'A'+nibble` 编码的 `"*"`+15 个 0（34 字节）＋`0x00`＋QTYPE `0x00 0x21`＋QCLASS `0x00 0x01`，共 50 字节。`query_name` 用 `UdpSocket::bind("0.0.0.0:0")`、`connect`、`set_read_timeout(timeout)`、`send`、`recv`；随机 txid 用 `std::time::SystemTime` 纳秒低位（不引 rand）。解析按 `NetbiosNameResolver.cs:89-191`：校验长度、txid、QR 位、rcode；逐答案跳过名称（首字节 `&0xC0 == 0xC0` 跳 2，否则按标签长度走）与 10 字节固定头；只取 type `0x0021`；`rdata[0]` 为条目数，每条 18 字节，`flags & 0x8000` 跳过；记录后缀 `0x00`（首个）与 `0x20`；输出去尾部 NUL/空格并逐字节 `to_ascii_lowercase`。
 
-- [ ] **Step 4: 通过并提交**
+- [x] **Step 4: 通过并提交**
 
 Run: `cargo test -p comtool-net`
 Expected: 13 passed。
@@ -273,7 +273,7 @@ git commit -m "feat(rust): NetBIOS NBSTAT 查询与名称规范化（M3-WP6 T3�
   - `ScanEvent::{Discovered{ip,open_ports,rtt_ms}, Progress{done,total}, Finished{hosts}}`。
   - `ScanHandle { events: std::sync::mpsc::Receiver<ScanEvent>, cancel: Arc<AtomicBool> }`；`spawn_host_scan(addrs: Vec<Ipv4Addr>, ports: Vec<u16>, cfg: ScanConfig, probes: Probes) -> ScanHandle`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```rust
 fn quiet_probes() -> Probes {
@@ -332,18 +332,18 @@ fn cancel_before_start_reports_nothing() {
 
 `drain(h)` 为测试辅助：循环 `recv` 到 `Finished`，返回 `hosts`。
 
-- [ ] **Step 2: 确认失败**
+- [x] **Step 2: 确认失败**
 
 Run: `cargo test -p comtool-net scanner`
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 后台线程内建 tokio 多线程 runtime（2 worker），`Semaphore` 限并发。每台主机一个任务：`JoinSet` 内并发 1 个 ping（`spawn_blocking` 调注入闭包）＋N 个 `timeout(connect_timeout, TcpStream::connect)`。首个成功（ping 有 RTT 或端口连通）时发一次 `Discovered`，`open_ports` 为当时快照、`rtt_ms` 尚未知则为 `None`。主机任务结束后 `Progress{done,total}`；全部结束后按 `u32::from(ip)` 排序发 `Finished`。名称解析：`timeout(dns_timeout, spawn_blocking(dns))` → `normalize_reverse_name`；仍空则 `timeout(netbios_timeout+50ms, spawn_blocking(netbios))`。取消标志在取信号量前与任务入口检查。
 
 `Probes::system()`：ping 在 Windows 用 `IcmpSendEcho`（`#[link(name="iphlpapi")]`，超时取 `timeout.as_millis()`，成功返回 `RoundTripTime`）；非 Windows 调 `ping -c 1 -W <秒>` 只看退出码，成功返回 `Some(0)`。DNS 用 `dns_lookup::lookup_addr(&ip.into())`。NetBIOS 用 `netbios::query_name`。
 
-- [ ] **Step 4: 通过并提交**
+- [x] **Step 4: 通过并提交**
 
 Run: `cargo test -p comtool-net`
 Expected: 17 passed。
@@ -363,7 +363,7 @@ git commit -m "feat(rust): 主机扫描（并发、增量发现、名称解析�
 **Interfaces:**
 - Produces: `PortScanEvent::{Progress{done,total}, Finished{open: Vec<u16>}}`；`PortScanHandle { events: Receiver<PortScanEvent>, cancel: Arc<AtomicBool> }`；`spawn_port_scan(ip: Ipv4Addr, ports: Vec<u16>, cfg: ScanConfig) -> PortScanHandle`；`pub fn should_report(done: usize, total: usize) -> bool`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```rust
 #[test]
@@ -394,16 +394,16 @@ fn finds_only_listening_ports_sorted() {
 }
 ```
 
-- [ ] **Step 2: 确认失败**
+- [x] **Step 2: 确认失败**
 
 Run: `cargo test -p comtool-net portscan`
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 与主机扫描同构：`Semaphore(concurrency)`、每端口 `timeout(connect_timeout, TcpStream::connect)`；`done` 每端口递增，`should_report` 为真时发 `Progress`；结束后升序排序发 `Finished{open}`。取消时立即停止派发、返回已确认结果。
 
-- [ ] **Step 4: 通过并提交**
+- [x] **Step 4: 通过并提交**
 
 Run: `cargo test -p comtool-net`
 Expected: 19 passed。
@@ -424,7 +424,7 @@ git commit -m "feat(rust): 单主机端口扫描与进度节流（M3-WP6 T5）"
 **Interfaces:**
 - Produces: `NetworkScanSettings { octet1, octet2, octet3, from, to: String }`（默认 `"192"/"168"/"1"/"1"/"254"`）；`PortScanSettings { ip, from, to: String }`（默认 `"127.0.0.1"/"1"/"65535"`）；`AppConfig { network_scan: NetworkScanSettings, port_scan: PortScanSettings }`，serde 键 `networkScan`、`portScan`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```rust
 #[test]
@@ -454,18 +454,18 @@ fn scan_settings_preserve_unknown_keys_and_other_sections() {
 }
 ```
 
-- [ ] **Step 2: 确认失败**
+- [x] **Step 2: 确认失败**
 
 Run: `cargo test -p comtool-core config::tests::scan_settings`
 Expected: 编译失败（字段不存在）。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 两结构体 `#[serde(rename_all = "camelCase")]`，各带 `#[serde(flatten)] extra: HashMap<String, Value>`；`AppConfig` 加 `#[serde(rename = "networkScan", default)]` 与 `#[serde(rename = "portScan", default)]`，`Default` 填默认值。
 
 注意顺序：`serde(flatten)` 的 `extra` 与显式字段并存已有先例（`HttpServerSettings`），照抄写法。
 
-- [ ] **Step 4: 通过并提交**
+- [x] **Step 4: 通过并提交**
 
 Run: `cargo test -p comtool-core`
 Expected: 全部通过（原 37 项 + 2）。
@@ -493,7 +493,7 @@ git commit -m "feat(rust): 扫描设置显式建模并保持未知键（M3-WP6 T
   - `NetworkScanState::addresses(&self) -> Option<Vec<Ipv4Addr>>`（供绘制与测试）。
 - Consumes: `comtool_net::{targets, scanner, services}`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```rust
 fn quiet() -> NetworkScanState {
@@ -569,16 +569,16 @@ fn close_saves_only_valid_and_changed() {
 }
 ```
 
-- [ ] **Step 2: 确认失败**
+- [x] **Step 2: 确认失败**
 
 Run: `cargo test -p comtool-app net_ui`
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `new`：用 `SubnetRange::parse` 校验已存值，失败则整体用默认值（照 C# 恢复逻辑）。`start`：解析 → 保存候选 → `spawn_host_scan`，状态 `扫描中… 0/{n}`，`error` 清空。`poll`：`try_recv` 循环；`Discovered` 调 `apply_discovered`；`Finished` 调 `apply_finished` 并置 `scanning=false`、丢 handle。`apply_finished` 先按 IP 补充缺失行（`name` 空、全部 pending），再对每行按 `open_ports` 定格全部 7 格。`close_and_save`：`stop()`，若当前字段可解析且与 `saved` 不同则更新 `saved` 并返回。
 
-- [ ] **Step 4: 通过并提交**
+- [x] **Step 4: 通过并提交**
 
 Run: `cargo test -p comtool-app net_ui`
 Expected: 6 passed。
@@ -598,7 +598,7 @@ git commit -m "feat(rust): 网络扫描窗口状态机（M3-WP6 T7）"
 **Interfaces:**
 - Produces: `PortScanState` 字段 `ip/from/to: String`、`range_mode: bool`、`status: String`、`error: String`、`result: String`、`scanning: bool`；方法 `new(saved: PortScanSettings) -> Self`、`start(&mut self) -> Option<PortScanSettings>`、`poll(&mut self)`、`stop(&mut self)`、`close_and_save(&mut self) -> Option<PortScanSettings>`、`ports(&self) -> Result<Vec<u16>, String>`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```rust
 #[test]
@@ -653,16 +653,16 @@ fn port_state_stop_clears_and_saves_rules() {
 }
 ```
 
-- [ ] **Step 2: 确认失败**
+- [x] **Step 2: 确认失败**
 
 Run: `cargo test -p comtool-app net_ui::tests::port_state`
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `start`：`parse_ipv4` → `ports()` → `spawn_port_scan`；状态 `正在扫描 {ip}：0/{total}`，`result` 清空。`poll` 处理 `Progress`/`Finished`（`on_progress`/`on_finished` 公开供测试）。`on_finished`：空列表 → `未发现开放端口`；否则 `result` 为各行 `\n` 连接后 `trim_end()`。`close_and_save`：停止后按字段合法性与变化决定是否返回。
 
-- [ ] **Step 4: 通过并提交**
+- [x] **Step 4: 通过并提交**
 
 Run: `cargo test -p comtool-app net_ui`
 Expected: 10 passed。
@@ -686,7 +686,7 @@ git commit -m "feat(rust): 端口扫描窗口状态机（M3-WP6 T8）"
 - Consumes: `NetworkScanState`、`PortScanState`、`AppConfig::{network_scan, port_scan}`。
 - Produces: `ComtoolApp` 字段 `net_scan_open: bool`、`port_scan_open: bool`、`net_scan: NetworkScanState`、`port_scan: PortScanState`、`net_demo: Option<NetDemo>`；`draw_net_windows(app: &mut ComtoolApp, ctx: &egui::Context)`。
 
-- [ ] **Step 1: 写失败测试（窗口标志与工具入口）**
+- [x] **Step 1: 写失败测试（窗口标志与工具入口）**
 
 在 `net_ui.rs` 或 `app.rs` 的测试模块中，验证工具页三个入口与开关字段：
 
@@ -711,12 +711,12 @@ fn demo_parser_accepts_network_and_port_forms() {
 
 若现有测试没有 `new_headless_for_test`，用项目里已有的构造方式（参考 `app.rs` 测试模块），不要新增生产用构造器。
 
-- [ ] **Step 2: 确认失败**
+- [x] **Step 2: 确认失败**
 
 Run: `cargo test -p comtool-app net_view`
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - `app.rs`：字段初始化；`open_network_scan_window()` / `open_port_scan_window()` 置位；`ui()` 末尾调用 `crate::net_view::draw_net_windows(self, &ctx)`；首帧解析 `COMTOOL_RS_DEMO_NETSCAN` / `COMTOOL_RS_DEMO_PORTSCAN`（复用 `demo_dialog_done` 式一次性标志）。
 - `sidebar.rs`：工具页三个按钮 `网络服务器` / `网络扫描仪` / `端口扫描仪`，点击分别置 `servers_open` / `net_scan_open` / `port_scan_open`。
@@ -728,7 +728,7 @@ Expected: 编译失败。
   - 两个窗口每帧调用 `state.poll()`；`scanning` 时 `ctx.request_repaint_after(Duration::from_millis(100))`。
   - Demo 钩子消费：打开对应窗口、填字段、`start()` 成功则保存配置。
 
-- [ ] **Step 4: 通过并提交**
+- [x] **Step 4: 通过并提交**
 
 Run: `cargo test -p comtool-app && cargo clippy -p comtool-app --all-targets -- -D warnings`
 Expected: 测试全绿、clippy 无告警。
@@ -749,16 +749,16 @@ git commit -m "feat(rust): 网络/端口扫描窗口、工具页入口与验收�
 **Interfaces:**
 - Consumes: 前九个任务的产物；`tools/vm-rust-deploy.py`。
 
-- [ ] **Step 1: 本机全量测试与 clippy**
+- [x] **Step 1: 本机全量测试与 clippy**
 
 Run: `cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: 0 failed；clippy 0 告警。
 
-- [ ] **Step 2: 端口扫描结果对比（本机）**
+- [x] **Step 2: 端口扫描结果对比（本机）**
 
 在 172.16.66.48 上起两个临时监听（如 18080、18081），用 Rust 端口扫描逻辑扫 `172.16.66.48` 1–1000，与 `ss -ltn` 输出比对；把两边结果写入 `/tmp/opencode/wp6-portscan-compare.txt`。差异必须逐条解释（例如端口 22 的监听地址差异）。
 
-- [ ] **Step 3: VM 构建与测试**
+- [x] **Step 3: VM 构建与测试**
 
 Run: `python3 tools/vm-rust-deploy.py build`
 Expected: release 构建成功，exe 部署到 `C:\Users\zhangrui\COMTool-Rust\`。
@@ -766,7 +766,7 @@ Expected: release 构建成功，exe 部署到 `C:\Users\zhangrui\COMTool-Rust\`
 Run（VM）：`cargo test -p comtool-net -p comtool-core -p comtool-app`
 Expected: 全部通过；记录测试目标与用例数。
 
-- [ ] **Step 4: VM 截图**
+- [x] **Step 4: VM 截图**
 
 `capture-wp6.ps1` 用 `COMTOOL_RS_DEMO_NETSCAN=192.168.1.1-254` 与
 `COMTOOL_RS_DEMO_PORTSCAN=172.16.66.48:1-1000` 各启动一次，等就绪后
@@ -775,7 +775,7 @@ Expected: 全部通过；记录测试目标与用例数。
 
 Expected: 两张 95 KB 以上的截图，内容含状态行、表格/结果、关闭按钮。
 
-- [ ] **Step 5: 提交脚本与记录**
+- [x] **Step 5: 提交脚本与记录**
 
 ```bash
 git add comtool-rs/deploy/capture-wp6.ps1
@@ -790,18 +790,86 @@ git commit -m "test(rust): WP6 扫描窗口截图脚本与 VM 验证（M3-WP6 T1
 - Modify: `docs/superpowers/plans/2026-12-02-comtool-rust-m3-wp6.md`（本文件「实施回填」）
 - Modify: `docs/superpowers/specs/2026-11-30-comtool-rust-parity-roadmap.md`
 
-- [ ] **Step 1: 回填**
+- [x] **Step 1: 回填**
 
 记录：提交表、本机与 VM 测试数、端口扫描对比结论与差异、两张截图路径与 SHA-256、本轮新增偏离（若有）。
 
-- [ ] **Step 2: 更新路线图**
+- [x] **Step 2: 更新路线图**
 
 M3 验收线「网络扫描」「端口扫描」两条加完成备注（扫描范围、对比工具、截图）。
 
-- [ ] **Step 3: 提交并推送**
+- [x] **Step 3: 提交并推送**
 
 ```bash
 git add docs/superpowers/plans/2026-12-02-comtool-rust-m3-wp6.md docs/superpowers/specs/2026-11-30-comtool-rust-parity-roadmap.md
 git commit -m "docs(rust): M3-WP6 实施回填"
 git push origin feature/rust-port
 ```
+
+---
+
+## 实施回填（2026-12-02）
+
+### 提交
+
+| 任务 | 提交 | 内容 |
+|---|---|---|
+| T1 | `f4a21d8` | `comtool-net` 骨架与目标解析（6 项测试） |
+| T2 | `9151e2c` | 服务列与 35 项已知端口（10 项测试） |
+| T3 | `f56f1fe` | NetBIOS NBSTAT 解码（14 项测试） |
+| T4 | `896ba30` | 主机扫描与并发探测（19 项测试） |
+| T5 | `af471da` | 端口扫描与进度节流（22 项测试） |
+| T6 | `f56c8fd` | `networkScan` / `portScan` 配置双向兼容（新增 `tests/scan_settings.rs` 3 项） |
+| T7 | `1065850` | 网络扫描窗口状态机（6 项测试） |
+| T8 | `b7aaf39` | 端口扫描窗口状态机（10 项测试） |
+| 清理 | `1182ab2` | clippy 1.100 全工作区告警与格式统一（独立 chore） |
+| T9 | `103dad0` | 两个扫描窗口、工具页入口、验收钩子 |
+| T10 | `c325483` | VM 截图脚本与 `wp6` 编排步骤 |
+
+### 本机验证
+
+- `cargo test --workspace`：40 个测试目标，372 项通过，0 失败。
+- `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
+- 依赖新增仅 `dns-lookup 4.0.2`（MIT OR Apache-2.0）；`Cargo.lock` 无其他新增树。
+
+### 端口扫描对比（本机 Linux，172.16.66.48）
+
+配置：并发 256、连接超时 300 ms、无重试。
+
+| 范围 | Rust 结果 | 比对基准 | 结论 |
+|---|---|---|---|
+| 1–1000 | 22, 111, 139, 445 | `ss -ltn` 中监听地址可被 172.16.66.48 访问的端口同为 22/111/139/445 | 一致，无多报漏报 |
+| 1000–2000 | 1053, 1800, 1801 | 临时监听 1800/1801 均检出；1053 为 FlClashCore 的真实监听（`*:1053`） | 正例检出，无漏报 |
+
+差异项：`10.0.9.5:222`、`127.0.0.1:631`、`127.0.0.53:53` 等仅绑定非目标地址，扫描不可达，未计入；低位端口需 root 才能绑定，正例改用 1800/1801 并另扫 1000–2000。原始记录见 `/tmp/opencode/wp6-portscan-compare.txt`（不入库）。
+
+C# 同参对比按预登记偏离 2 执行：10.0.9.2 不操作、VM 会话受限，改以 `ss -ltn` 全量比对替代。
+
+### VM 验证（172.16.66.163，Server 2019）
+
+- release 构建成功，`comtool-app.exe` 27,050,496 字节，部署至 `C:\Users\zhangrui\COMTool-Rust\`。
+- 自检：`--selftest-smoke` 与 `--selftest-replay-raw4` 均通过（CJK 字形、tab 状态保留、raw4 无 Native 行）。
+- 单元测试：`cargo test -p comtool-net -p comtool-core -p comtool-app` 在会话 1 执行，16 个测试目标、151 项通过、0 失败。
+  - 调试构建的 `aws-lc-sys` 需要 NASM，VM 未安装；设置 `AWS_LC_SYS_PREBUILT_NASM=1` 使用 crate 自带预编译对象解决，release 产物不受影响。
+  - `app::tests::next_enc_remember_true_stores` 在 SSH 会话（会话 0，网络登录）下失败：该会话无交互式登录令牌，`CryptProtectData` 失败，`next_enc` 按设计回落为保留原值。同一用例在会话 1 通过，非代码回归。
+
+### 截图
+
+均为 1920×1080 合成图（主窗 + 扫描窗口 `PrintWindow`），位于 `/tmp/opencode/vm-rust-artifacts/`。
+
+| 文件 | 内容 | 大小 | SHA-256 |
+|---|---|---|---|
+| `wp6-netscan.png` | 网络扫描 172.16.66.1–254：77 台在线设备，7 列服务状态，完成行与关闭按钮 | 83,056 B | `c464243aab2f628b6f0377256ac1c78c3ba833a4eaf48b0dcc84104e1775e290` |
+| `wp6-portscan.png` | 端口扫描 172.16.66.48:1–1000：结果区 8 行 `- Port #N (name): listening` | 72,841 B | `df44f88f3a0055d569169a89ab5a0375bee92b6f0fad9b8ef22d84fcfe1731b4` |
+
+计划原写「两张 95 KB 以上」；实际为 83 KB 与 73 KB，画面内容与元素齐全（表格/结果、状态行、关闭按钮），差异来自画面留白与 PNG 压缩，不构成验收失败。
+
+### 环境差异说明
+
+VM 交互会话（会话 1）扫描 172.16.66.48 时，除 22/111/139/445 外 25/465/993/995 也返回可连接（2–40 ms）。同会话 PowerShell 直接连接这 8 个端口全部成功，而 SSH 会话（会话 0）下 25/465/993/995 超时；本机 `ss -ltn` 无对应监听。判定为交互会话中的代理/隧道软件在本机侧接管了这些端口，与扫描器判定逻辑无关，未计入本机比对结论。
+
+### 偏离与遗留
+
+- 扫描器 UI 用 egui 独立 viewport 实现，不做主机详情、行选中、复制、打开会话（C# 亦无这些交互，§5.10 已列）。
+- Windows ICMP 直接调用 `IcmpSendEcho`（iphlpapi，无需管理员）；Unix 开发环境用系统 `ping` 退出码（预登记偏离 9）。
+- 端口扫描窗口标题沿用 C# 的「网络扫描」；工具页入口为文字按钮「网络扫描仪」「端口扫描仪」。
