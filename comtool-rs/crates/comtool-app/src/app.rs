@@ -658,6 +658,179 @@ impl ComtoolApp {
         self.save_macros();
     }
 
+    /// 请求重命名（命名对话框）。
+    pub fn request_rename(&mut self, index: usize) {
+        if let Some(m) = self.macros.get(index) {
+            self.macro_name_dialog = Some(crate::macro_ui::MacroNameDialog {
+                value: m.name.clone(),
+                purpose: crate::macro_ui::NamePurpose::Rename(index),
+            });
+        }
+    }
+
+    /// 请求删除（确认对话框）。
+    pub fn request_delete(&mut self, index: usize) {
+        if index < self.macros.len() {
+            self.macro_confirm = Some(crate::macro_ui::MacroConfirm {
+                kind: crate::macro_ui::MacroConfirmKind::Delete(index),
+            });
+        }
+    }
+
+    /// 确认删除。
+    pub fn confirm_delete(&mut self) {
+        if let Some(c) = self.macro_confirm.take()
+            && let crate::macro_ui::MacroConfirmKind::Delete(index) = c.kind
+        {
+            self.delete_macro(index);
+        }
+    }
+
+    /// 命名对话框确定：重命名或保存录制；空名保持对话框不关闭。
+    pub fn apply_name(&mut self) {
+        let Some(dialog) = self.macro_name_dialog.take() else {
+            return;
+        };
+        let Some(name) = dialog.take_trimmed() else {
+            self.macro_name_dialog = Some(dialog);
+            return;
+        };
+        match dialog.purpose {
+            crate::macro_ui::NamePurpose::Rename(index) => {
+                self.rename_macro(index, &name);
+            }
+            crate::macro_ui::NamePurpose::SaveRecording(steps) => {
+                self.add_macro(&name, steps, None);
+            }
+        }
+    }
+
+    /// 导入 `.mxtmacros` 文本：重名追加 ` (imported)` 直到唯一；返回（导入数，警告）。
+    pub fn import_macros_text(&mut self, text: &str) -> (usize, Vec<String>) {
+        let parsed = comtool_core::macros::parse_macros(text);
+        let total = parsed.macros.len();
+        for mut m in parsed.macros {
+            while self.macros.iter().any(|x| x.name == m.name) {
+                m.name = format!("{} (imported)", m.name);
+            }
+            m.id = self.new_macro_id();
+            self.macros.push(m);
+        }
+        self.save_macros();
+        (total, parsed.warnings)
+    }
+
+    /// 导入文件；读取失败或成功都经提示对话框反馈。
+    pub fn import_macros_file(&mut self, path: &std::path::Path) {
+        self.macro_path_dialog = None;
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                let (n, warnings) = self.import_macros_text(&text);
+                let mut message = format!("导入 {n} 个宏");
+                if !warnings.is_empty() {
+                    message.push_str(&format!("，警告 {} 条：\n", warnings.len()));
+                    for w in warnings.iter().take(3) {
+                        message.push_str(w);
+                        message.push('\n');
+                    }
+                    if warnings.len() > 3 {
+                        message.push('…');
+                    }
+                }
+                self.macro_info = Some(crate::macro_ui::MacroInfoDialog {
+                    title: "导入宏".into(),
+                    message,
+                    kind: crate::macro_ui::InfoKind::Info,
+                });
+            }
+            Err(e) => {
+                self.macro_info = Some(crate::macro_ui::MacroInfoDialog {
+                    title: "导入宏".into(),
+                    message: format!("读取宏文件失败：{e}"),
+                    kind: crate::macro_ui::InfoKind::Info,
+                });
+            }
+        }
+    }
+
+    /// 导出为 `.mxtmacros` 文本。
+    pub fn export_macros_text(&self) -> String {
+        comtool_core::macros::export_macros(&self.macros)
+    }
+
+    /// 写入导出文件并提示结果。
+    pub fn export_macros_file(&mut self, path: &std::path::Path) {
+        self.macro_path_dialog = None;
+        let (title, message) = match std::fs::write(path, self.export_macros_text()) {
+            Ok(()) => ("导出宏".to_string(), format!("宏已导出到 \"{}\"", path.display())),
+            Err(e) => ("导出宏".to_string(), format!("导出宏失败：{e}")),
+        };
+        self.macro_info = Some(crate::macro_ui::MacroInfoDialog {
+            title,
+            message,
+            kind: crate::macro_ui::InfoKind::Info,
+        });
+    }
+
+    /// 导入入口：Windows 原生文件对话框；其他平台行内路径输入。
+    pub fn start_import(&mut self) {
+        #[cfg(windows)]
+        {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("Macros file", &["mxtmacros"])
+                .pick_file()
+            {
+                self.import_macros_file(&path);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            self.macro_path_dialog = Some(crate::macro_ui::MacroPathDialog {
+                purpose: crate::macro_ui::PathPurpose::Import,
+                value: String::new(),
+            });
+        }
+    }
+
+    /// 导出入口：先显示明文警告，确认后再选路径。
+    pub fn start_export(&mut self) {
+        self.macro_info = Some(crate::macro_ui::MacroInfoDialog {
+            title: "导出宏".into(),
+            message: crate::macro_ui::EXPORT_WARNING.into(),
+            kind: crate::macro_ui::InfoKind::ExportWarning,
+        });
+    }
+
+    /// 导出警告「是(Y)」：继续选路径。
+    pub fn confirm_export_warning(&mut self) {
+        if let Some(d) = self.macro_info.take()
+            && d.kind == crate::macro_ui::InfoKind::ExportWarning
+        {
+            self.finish_export();
+        }
+    }
+
+    /// 选择导出路径并写入。
+    pub fn finish_export(&mut self) {
+        #[cfg(windows)]
+        {
+            if let Some(path) = rfd::FileDialog::new()
+                .set_file_name("MobaXterm Macros.mxtmacros")
+                .add_filter("Macros file", &["mxtmacros"])
+                .save_file()
+            {
+                self.export_macros_file(&path);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            self.macro_path_dialog = Some(crate::macro_ui::MacroPathDialog {
+                purpose: crate::macro_ui::PathPurpose::Export,
+                value: "MobaXterm Macros.mxtmacros".into(),
+            });
+        }
+    }
+
     /// 是否正在录制宏。
     pub fn is_recording(&self) -> bool {
         self.macro_recording.is_some()
@@ -2530,8 +2703,12 @@ impl ComtoolApp {
         // ── 关于对话框 ──
         crate::about::draw_about(self, &ctx);
 
-        // ── Ctrl+Space 宏弹层 ──
+        // ── 宏：编辑窗口、步骤对话框、Ctrl+Space 弹层、命名/删除/提示、路径输入 ──
+        crate::macro_ui::draw_macro_editor(self, &ctx);
+        crate::macro_ui::draw_step_editor(self, &ctx);
         crate::macro_ui::draw_macro_popup(self, &ctx);
+        crate::macro_ui::draw_macro_dialogs(self, &ctx);
+        crate::macro_ui::draw_macro_path_dialog(self, &ctx);
 
         // ── 非 Windows 的 Zmodem 发送文件选择窗 ──
         #[cfg(not(windows))]

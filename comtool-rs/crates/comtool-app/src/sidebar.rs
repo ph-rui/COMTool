@@ -438,8 +438,8 @@ fn draw_macros(app: &mut ComtoolApp, ui: &mut egui::Ui) {
         app.theme.section_text
     };
     ui.label(egui::RichText::new("已保存的宏").size(11.0).color(header_color));
-    for (i, m) in app.macros.iter().enumerate() {
-        let (name, hotkey) = macro_row_text(m);
+    for i in 0..app.macros.len() {
+        let (name, hotkey) = macro_row_text(&app.macros[i]);
         let selected = app.macro_selected == Some(i);
         let row = egui::Frame::new()
             .fill(if selected {
@@ -498,9 +498,51 @@ fn draw_macros(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                 });
             })
             .response;
-        if row.clicked() {
+        if row.clicked() || row.secondary_clicked() {
             app.macro_selected = Some(i);
         }
+        if row.double_clicked() {
+            app.start_macro(i);
+        }
+        row.context_menu(|ui| {
+            let label = app.macros[i].name.clone();
+            if ui.button(format!("重命名 \"{label}\"")).clicked() {
+                app.request_rename(i);
+                ui.close();
+            }
+            if ui.button(format!("编辑 \"{label}\"")).clicked() {
+                app.request_edit(i);
+                ui.close();
+            }
+            if ui.button(format!("复制 \"{label}\"")).clicked() {
+                app.duplicate_macro(i);
+                ui.close();
+            }
+            if ui.button(format!("删除 \"{label}\"")).clicked() {
+                app.request_delete(i);
+                ui.close();
+            }
+            ui.separator();
+            if ui.button(format!("分配快捷键 \"{label}\"")).clicked() {
+                app.request_edit(i);
+                ui.close();
+            }
+            if ui.button(format!("执行 \"{label}\"")).clicked() {
+                app.start_macro(i);
+                ui.close();
+            }
+            ui.add_enabled(false, egui::Button::new("创建桌面快捷方式(W)"))
+                .on_disabled_hover_text("暂不支持（框架已预留）");
+            ui.separator();
+            if ui.button("导入宏(Y)").clicked() {
+                app.start_import();
+                ui.close();
+            }
+            if ui.button("导出宏(Z)").clicked() {
+                app.start_export();
+                ui.close();
+            }
+        });
     }
 }
 

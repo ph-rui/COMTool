@@ -43,6 +43,45 @@ pub fn menu_body(app: &mut ComtoolApp, ui: &mut egui::Ui) {
             }
         }
     });
+    ui.menu_button("宏", |ui| {
+        if app.is_recording() {
+            if ui.button("停止录制宏").clicked() {
+                if let Some(steps) = app.stop_recording() {
+                    app.macro_name_dialog = Some(crate::macro_ui::MacroNameDialog {
+                        value: crate::macro_ui::default_recorded_name(&steps),
+                        purpose: crate::macro_ui::NamePurpose::SaveRecording(steps),
+                    });
+                }
+                ui.close();
+            }
+        } else if ui
+            .add_enabled(!app.tabs.is_empty(), egui::Button::new("录制新宏"))
+            .clicked()
+        {
+            app.start_recording();
+            ui.close();
+        }
+        ui.separator();
+        if app.macros.is_empty() {
+            ui.add_enabled(false, egui::Button::new("（无宏）"));
+        } else {
+            for i in 0..app.macros.len() {
+                if ui.button(app.macros[i].name.clone()).clicked() {
+                    app.start_macro(i);
+                    ui.close();
+                }
+            }
+        }
+        ui.separator();
+        if ui.button("导入宏...").clicked() {
+            app.start_import();
+            ui.close();
+        }
+        if ui.button("导出宏...").clicked() {
+            app.start_export();
+            ui.close();
+        }
+    });
     ui.separator();
     if ui.button("About COMTool").clicked() {
         app.about_open = true;

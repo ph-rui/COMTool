@@ -13,6 +13,9 @@ pub const RECORDING_BANNER_TEXT: &str =
 /// 横幅右侧停止按钮。
 pub const RECORDING_STOP_LABEL: &str = "停止";
 
+/// 导出前的明文警告（照 C#）。
+pub const EXPORT_WARNING: &str = "警告：宏将在不加密的情况下导出。如果宏包含机密信息，这可能是危险的。您确定要继续吗？";
+
 /// Unix 纪元毫秒；宏回放/录制的逻辑时钟。
 pub fn now_ms() -> i64 {
     SystemTime::now()
@@ -254,6 +257,14 @@ pub enum NamePurpose {
 pub struct MacroNameDialog {
     pub value: String,
     pub purpose: NamePurpose,
+}
+
+impl MacroNameDialog {
+    /// 去掉首尾空白；空名返回 `None`（调用方据此保持对话框打开）。
+    pub fn take_trimmed(&self) -> Option<String> {
+        let name = self.value.trim();
+        (!name.is_empty()).then(|| name.to_string())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -641,6 +652,223 @@ pub fn draw_step_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
         && let Some(ed) = app.macro_editor.as_mut()
     {
         ed.step_editor = None;
+    }
+}
+
+/// 命名/删除/提示对话框统一入口（每帧在 `ui()` 末尾调用）。
+pub fn draw_macro_dialogs(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
+    draw_name_dialog(app, ctx);
+    draw_delete_dialog(app, ctx);
+    draw_info_dialog(app, ctx);
+}
+
+fn draw_name_dialog(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
+    if app.macro_name_dialog.is_none() {
+        return;
+    }
+    let mut open = true;
+    let mut cancel = false;
+    let mut apply = false;
+    egui::Window::new("COMTool")
+        .id(egui::Id::unique("macro_name_dialog"))
+        .open(&mut open)
+        .resizable(false)
+        .default_width(460.0)
+        .default_height(200.0)
+        .show(ctx, |ui| {
+            ui.set_min_size(egui::vec2(430.0, 120.0));
+            if let Some(d) = app.macro_name_dialog.as_mut() {
+                ui.label("请为此宏输入一个名称");
+                ui.add_space(4.0);
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut d.value)
+                        .desired_width(f32::INFINITY),
+                );
+                let no_focus = ctx.memory(|m| m.focused().is_none());
+                if no_focus {
+                    resp.request_focus();
+                }
+                ui.add_space(8.0);
+                let valid = d.take_trimmed().is_some();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_sized([80.0, 26.0], egui::Button::new("取消"))
+                        .clicked()
+                    {
+                        cancel = true;
+                    }
+                    if ui
+                        .add_enabled(valid, egui::Button::new("确定").min_size(egui::vec2(80.0, 26.0)))
+                        .clicked()
+                    {
+                        apply = true;
+                    }
+                });
+            }
+        });
+    if apply {
+        app.apply_name();
+    } else if !open || cancel {
+        app.macro_name_dialog = None;
+    }
+}
+
+fn draw_delete_dialog(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
+    let Some(confirm) = app.macro_confirm.as_ref() else {
+        return;
+    };
+    let crate::macro_ui::MacroConfirmKind::Delete(index) = confirm.kind else {
+        app.macro_confirm = None;
+        return;
+    };
+    let name = app
+        .macros
+        .get(index)
+        .map(|m| m.name.clone())
+        .unwrap_or_default();
+    let mut open = true;
+    let mut cancel = false;
+    let mut yes = false;
+    egui::Window::new("COMTool")
+        .id(egui::Id::unique("macro_delete_dialog"))
+        .open(&mut open)
+        .resizable(false)
+        .default_width(460.0)
+        .default_height(170.0)
+        .show(ctx, |ui| {
+            ui.set_min_size(egui::vec2(430.0, 90.0));
+            ui.label(format!("确定删除宏 \"{name}\" 吗？"));
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_sized([80.0, 26.0], egui::Button::new("否(N)"))
+                    .clicked()
+                {
+                    cancel = true;
+                }
+                if ui
+                    .add_sized([80.0, 26.0], egui::Button::new("是(Y)"))
+                    .clicked()
+                {
+                    yes = true;
+                }
+            });
+        });
+    if yes {
+        app.confirm_delete();
+    } else if !open || cancel {
+        app.macro_confirm = None;
+    }
+}
+
+fn draw_info_dialog(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
+    let Some(dialog) = app.macro_info.as_ref() else {
+        return;
+    };
+    let title = dialog.title.clone();
+    let message = dialog.message.clone();
+    let warning = dialog.kind == crate::macro_ui::InfoKind::ExportWarning;
+    let mut open = true;
+    let mut yes = false;
+    let mut no = false;
+    egui::Window::new(title)
+        .id(egui::Id::unique("macro_info_dialog"))
+        .open(&mut open)
+        .resizable(false)
+        .default_width(460.0)
+        .default_height(if warning { 200.0 } else { 190.0 })
+        .show(ctx, |ui| {
+            ui.set_min_size(egui::vec2(430.0, 100.0));
+            ui.label(message);
+            ui.add_space(10.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if warning {
+                    if ui
+                        .add_sized([80.0, 26.0], egui::Button::new("否(N)"))
+                        .clicked()
+                    {
+                        no = true;
+                    }
+                    if ui
+                        .add_sized([80.0, 26.0], egui::Button::new("是(Y)"))
+                        .clicked()
+                    {
+                        yes = true;
+                    }
+                } else if ui
+                    .add_sized([80.0, 26.0], egui::Button::new("确定"))
+                    .clicked()
+                {
+                    no = true;
+                }
+            });
+        });
+    if yes {
+        app.confirm_export_warning();
+    } else if no || !open {
+        app.macro_info = None;
+    }
+}
+
+/// 非 Windows 平台的文件路径输入框（导入/导出共用）。
+pub fn draw_macro_path_dialog(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
+    let Some(purpose) = app.macro_path_dialog.as_ref().map(|d| d.purpose) else {
+        return;
+    };
+    let title = match purpose {
+        PathPurpose::Import => "导入宏",
+        PathPurpose::Export => "导出宏",
+    };
+    let mut open = true;
+    let mut cancel = false;
+    let mut action: Option<(PathPurpose, String)> = None;
+    egui::Window::new(title)
+        .id(egui::Id::unique("macro_path_dialog"))
+        .open(&mut open)
+        .resizable(false)
+        .default_width(460.0)
+        .default_height(170.0)
+        .show(ctx, |ui| {
+            ui.set_min_size(egui::vec2(430.0, 90.0));
+            ui.label(match purpose {
+                PathPurpose::Import => "宏文件路径：",
+                PathPurpose::Export => "导出到：",
+            });
+            if let Some(d) = app.macro_path_dialog.as_mut() {
+                ui.add(
+                    egui::TextEdit::singleline(&mut d.value)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("文件路径"),
+                );
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_sized([80.0, 26.0], egui::Button::new("取消"))
+                        .clicked()
+                    {
+                        cancel = true;
+                    }
+                    let valid = !d.value.trim().is_empty();
+                    if ui
+                        .add_enabled(
+                            valid,
+                            egui::Button::new("确定").min_size(egui::vec2(80.0, 26.0)),
+                        )
+                        .clicked()
+                    {
+                        action = Some((purpose, d.value.trim().to_string()));
+                    }
+                });
+            }
+        });
+    if let Some((purpose, path)) = action {
+        let path = std::path::PathBuf::from(path);
+        match purpose {
+            PathPurpose::Import => app.import_macros_file(&path),
+            PathPurpose::Export => app.export_macros_file(&path),
+        }
+    } else if !open || cancel {
+        app.macro_path_dialog = None;
     }
 }
 

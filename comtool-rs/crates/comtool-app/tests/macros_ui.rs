@@ -2,6 +2,7 @@
 
 use comtool_app::macro_hotkey::{Hotkey, is_taken};
 use comtool_app::macro_ui::default_recorded_name;
+use comtool_app::macro_ui::{MacroConfirm, MacroConfirmKind, MacroNameDialog, NamePurpose};
 use comtool_core::AppConfig;
 use comtool_core::macros::{Macro, MacroStep};
 
@@ -234,6 +235,59 @@ fn popup_does_not_open_without_macros() {
     let (mut app, _) = app("popup-empty", "{}");
     app.macro_popup_toggle();
     assert!(app.macro_popup.is_none());
+}
+
+#[test]
+fn import_appends_suffix_until_unique() {
+    let (mut app, _) = app("import", "{}");
+    let text = "[Macros]\ndeploy=12:0:0:ls -l|258:13:0:RETURN|\n";
+    let (n, warnings) = app.import_macros_text(text);
+    assert_eq!((n, warnings.len()), (1, 0));
+    assert_eq!(app.macros[0].name, "deploy");
+
+    app.import_macros_text(text);
+    assert_eq!(app.macros[1].name, "deploy (imported)");
+    app.import_macros_text(text);
+    assert_eq!(app.macros[2].name, "deploy (imported) (imported)");
+}
+
+#[test]
+fn export_roundtrips_through_import() {
+    let (mut app, _) = app("export", "{}");
+    app.add_macro(
+        "deploy",
+        vec![
+            MacroStep::Text { text: "make: all".into(), key_delay_ms: 12 },
+            MacroStep::Key { key: "RETURN".into() },
+            MacroStep::Sleep { ms: 1200 },
+        ],
+        Some("F5"),
+    );
+    let text = app.export_macros_text();
+    assert!(text.contains("deploy=12:12:0:make: all|258:13:0:RETURN|0:0:0:SLEEPEQUAL1200|"));
+    assert!(text.contains("[MacrosHotkeys]"));
+
+    let parsed = comtool_core::macros::parse_macros(&text);
+    assert_eq!(parsed.macros[0].steps, app.macros[0].steps);
+}
+
+#[test]
+fn name_dialog_trims_and_delete_confirms() {
+    let dialog = MacroNameDialog {
+        value: "  new name  ".into(),
+        purpose: NamePurpose::Rename(2),
+    };
+    assert_eq!(dialog.take_trimmed().as_deref(), Some("new name"));
+
+    let (mut app, _) = app("delete", "{}");
+    app.add_macro("one", vec![MacroStep::Sleep { ms: 1 }], None);
+    app.request_delete(0);
+    assert!(matches!(
+        app.macro_confirm.as_ref(),
+        Some(MacroConfirm { kind: MacroConfirmKind::Delete(0) })
+    ));
+    app.confirm_delete();
+    assert!(app.macros.is_empty());
 }
 
 fn sample_macro(steps: Vec<MacroStep>) -> Macro {
