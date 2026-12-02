@@ -188,6 +188,8 @@ function StartApp([hashtable]$EnvVars) {
 
 function StopApp($p) {
     if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Milliseconds 500
+    taskkill /f /im iperf3.exe 2>$null | Out-Null
     Start-Sleep -Seconds 1
 }
 
@@ -209,20 +211,16 @@ function WaitViewport($proc, [int]$timeoutSec) {
     return $false
 }
 
-function TestPort([int]$port) {
-    $c = New-Object System.Net.Sockets.TcpClient
-    try {
-        $iar = $c.BeginConnect("127.0.0.1", $port, $null, $null)
-        if (-not $iar.AsyncWaitHandle.WaitOne(300)) { return $false }
-        $c.EndConnect($iar)
-        return $true
-    } catch { return $false } finally { $c.Close() }
-}
-
-function WaitPort([int]$port, [int]$timeoutSec) {
+# iperf3 counts every accepted TCP connection as a test; a bare connect/close
+# probe would log "unable to receive cookie" and consume test #1. Ask the OS
+# for the listening state instead of connecting.
+function WaitListen([int]$port, [int]$timeoutSec) {
     $deadline = (Get-Date).AddSeconds($timeoutSec)
     while ((Get-Date) -lt $deadline) {
-        if (TestPort $port) { return $true }
+        try {
+            $conn = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Stop
+            if ($conn) { return $true }
+        } catch { }
         Start-Sleep -Milliseconds 300
     }
     return $false
@@ -230,6 +228,7 @@ function WaitPort([int]$port, [int]$timeoutSec) {
 
 W "phase: cleanup"
 taskkill /f /im comtool-app.exe 2>$null | Out-Null
+taskkill /f /im iperf3.exe 2>$null | Out-Null
 Remove-Item "$OutDir\wp8-cron.png","$OutDir\wp8-nfs.png","$OutDir\wp8-vnc.png","$OutDir\wp8-iperf.png","$OutDir\wp8-hold-done","$OutDir\wp8-cron-ok.txt" -ErrorAction SilentlyContinue
 Remove-Item "$appdir\app-stderr.log","$appdir\app-stdout.log" -ErrorAction SilentlyContinue
 
@@ -294,7 +293,7 @@ $p = StartApp @{
 }
 if (-not $p) { W "WP8-FAIL iperf window"; W "WP8-DONE"; exit 0 }
 if (-not (WaitViewport $p 30)) { W "WP8-FAIL servers window timeout: iperf"; StopApp $p; W "WP8-DONE"; exit 0 }
-if (-not (WaitPort 5201 30)) {
+if (-not (WaitListen 5201 30)) {
     W "WP8-FAIL iperf port 5201 not listening (iperf3 binary missing?)"
     CompositeShot "wp8-iperf" $p
     StopApp $p

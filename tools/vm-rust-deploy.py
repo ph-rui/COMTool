@@ -380,7 +380,7 @@ def main():
         client_out = ""
         try:
             client = subprocess.run(
-                ["iperf3", "-c", HOST, "-p", "5201", "-t", "5"],
+                ["iperf3", "-c", HOST, "-p", "5201", "-t", "2"],
                 capture_output=True, text=True, timeout=60)
             client_out = (client.stdout or "") + (client.stderr or "")
         except Exception as e:
