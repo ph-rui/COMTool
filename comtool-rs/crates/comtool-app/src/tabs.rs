@@ -450,15 +450,15 @@ mod tests {
 
         tx.send(b"err".to_vec()).unwrap();
         tab.pump_rx();
-        assert!(
-            tab.zmodem.has_pending_keyword(),
-            "err 是 error 的前缀，应仍在暂存"
-        );
-
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        let flushed = tab.zmodem.poll();
-        tab.term.write(&flushed);
-        // 着色器本身已在 keyword 单测覆盖；此处验证不丢字节、能补发。
+        // `feed` 与 `poll` 在同一次 pump 内：若线程恰在两者之间被调度超过
+        // FLUSH_MS，前缀会被立即补发而不留在暂存区。两种时序都必须不丢字节，
+        // 因此只在仍有暂存时等待补发；暂存语义本身由 keyword 单测覆盖。
+        if tab.zmodem.has_pending_keyword() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let flushed = tab.zmodem.poll();
+            tab.term.write(&flushed);
+        }
+        // 着色器本身已在 keyword 单测覆盖；此处验证不丢字节。
         assert!(tab.term.visible_text().join("").contains("err"));
     }
 
