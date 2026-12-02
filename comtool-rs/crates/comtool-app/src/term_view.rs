@@ -239,6 +239,13 @@ pub fn draw_term(
                 }
                 egui::Event::Paste(s) => {
                     tab.send_text(&s);
+                    // 录制旁路：Ctrl+V 只产生 Paste 事件，不产生 Text；
+                    // 与 C# `FeedText` 一样按可录制字符过滤后入步骤。
+                    if text_is_recordable(&s)
+                        && let Some(r) = record.as_deref_mut()
+                    {
+                        r.feed_text(&s, now_ms());
+                    }
                 }
                 _ => {}
             }

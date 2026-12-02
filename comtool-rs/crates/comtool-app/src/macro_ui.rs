@@ -308,35 +308,39 @@ pub fn draw_recording_banner(app: &mut crate::app::ComtoolApp, ui: &mut egui::Ui
     if !app.is_recording() {
         return;
     }
-    let mut stop_resp: Option<egui::Response> = None;
-    let inner = ui.horizontal(|ui| {
-        ui.set_min_height(26.0);
-        ui.label(
-            egui::RichText::new(RECORDING_BANNER_TEXT)
-                .size(11.0)
-                .color(egui::Color32::from_rgb(201, 42, 42)),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            stop_resp = Some(ui.add_sized(
-                [64.0, 20.0],
-                egui::Button::new(RECORDING_STOP_LABEL),
-            ));
+    let mut stop = false;
+    let frame = egui::Frame::new()
+        .fill(egui::Color32::from_rgb(255, 243, 243))
+        .inner_margin(egui::Margin {
+            left: 8,
+            right: 8,
+            top: 4,
+            bottom: 4,
+        })
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_height(18.0);
+                ui.label(
+                    egui::RichText::new(RECORDING_BANNER_TEXT)
+                        .size(11.0)
+                        .color(egui::Color32::from_rgb(201, 42, 42)),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_sized([64.0, 20.0], egui::Button::new(RECORDING_STOP_LABEL))
+                        .clicked()
+                    {
+                        stop = true;
+                    }
+                });
+            });
         });
-    });
-    let rect = inner.response.rect;
-    // `add` 插到图层后面，背景不压住已绘制的文字。
-    ui.painter().add(egui::epaint::RectShape::filled(
-        rect,
-        0.0,
-        egui::Color32::from_rgb(255, 243, 243),
-    ));
+    let rect = frame.response.rect;
     ui.painter().line_segment(
         [rect.left_top(), rect.right_top()],
         egui::Stroke::new(1.0, egui::Color32::from_rgb(224, 49, 49)),
     );
-    if stop_resp.is_some_and(|r| r.clicked())
-        && let Some(steps) = app.stop_recording()
-    {
+    if stop && let Some(steps) = app.stop_recording() {
         app.macro_name_dialog = Some(MacroNameDialog {
             value: default_recorded_name(&steps),
             purpose: NamePurpose::SaveRecording(steps),
@@ -428,10 +432,11 @@ pub fn draw_macro_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) 
     let mut discard = false;
     let mut apply = false;
     egui::Window::new(title)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .open(&mut open)
         .resizable(false)
-        .default_width(560.0)
-        .default_height(400.0)
+        // C# `MacroEditorWindow` 固定 560×400；固定尺寸同时避免按钮随步骤数漂移。
+        .fixed_size(egui::vec2(560.0, 400.0))
         .show(ctx, |ui| {
             ui.set_min_size(egui::vec2(530.0, 360.0));
             if let Some(ed) = app.macro_editor.as_mut() {
@@ -440,8 +445,12 @@ pub fn draw_macro_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) 
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(ui.available_width() - 142.0);
+                        // 固定高度：步骤行数变化不推移下方的快捷键行与按钮
+                        // （C# 窗口为固定布局，自动化验收也依赖该稳定性）。
                         egui::ScrollArea::vertical()
                             .auto_shrink([false, false])
+                            .max_height(120.0)
+                            .min_scrolled_height(120.0)
                             .show(ui, |ui| {
                                 for (i, step) in ed.steps.iter().enumerate() {
                                     if ui
@@ -560,10 +569,11 @@ pub fn draw_step_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
     let mut confirm = false;
     let mut cancel = false;
     egui::Window::new("宏编辑")
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .open(&mut open)
         .resizable(false)
-        .default_width(440.0)
-        .default_height(300.0)
+        // C# `MacroStepEditorDialog` 固定 440×300。
+        .fixed_size(egui::vec2(440.0, 300.0))
         .show(ctx, |ui| {
             ui.set_min_size(egui::vec2(410.0, 260.0));
             if let Some(se) = app
@@ -671,6 +681,7 @@ fn draw_name_dialog(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
     let mut apply = false;
     egui::Window::new("COMTool")
         .id(egui::Id::unique("macro_name_dialog"))
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .open(&mut open)
         .resizable(false)
         .default_width(460.0)
@@ -731,6 +742,7 @@ fn draw_delete_dialog(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
     let mut yes = false;
     egui::Window::new("COMTool")
         .id(egui::Id::unique("macro_delete_dialog"))
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .open(&mut open)
         .resizable(false)
         .default_width(460.0)
@@ -773,6 +785,7 @@ fn draw_info_dialog(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
     let mut no = false;
     egui::Window::new(title)
         .id(egui::Id::unique("macro_info_dialog"))
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .open(&mut open)
         .resizable(false)
         .default_width(460.0)
@@ -824,6 +837,7 @@ pub fn draw_macro_path_dialog(app: &mut crate::app::ComtoolApp, ctx: &egui::Cont
     let mut action: Option<(PathPurpose, String)> = None;
     egui::Window::new(title)
         .id(egui::Id::unique("macro_path_dialog"))
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .open(&mut open)
         .resizable(false)
         .default_width(460.0)

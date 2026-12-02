@@ -497,7 +497,8 @@ fn draw_macros(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                     }
                 });
             })
-            .response;
+            .response
+            .interact(egui::Sense::click());
         if row.clicked() || row.secondary_clicked() {
             app.macro_selected = Some(i);
         }

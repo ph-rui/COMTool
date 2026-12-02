@@ -390,3 +390,23 @@ fn default_recorded_name_uses_first_text_line() {
     );
     assert_eq!(default_recorded_name(&[]), "Macro");
 }
+
+#[test]
+fn macro_dialogs_disable_terminal_input() {
+    let (mut app, _path) = app("modal", "{}");
+    assert!(!app.macro_modal_open());
+    app.macro_name_dialog = Some(MacroNameDialog {
+        value: "demo".into(),
+        purpose: NamePurpose::SaveRecording(Vec::new()),
+    });
+    assert!(app.macro_modal_open());
+    app.macro_name_dialog = None;
+    app.macro_info = Some(comtool_app::macro_ui::MacroInfoDialog {
+        title: "导出宏".into(),
+        message: "w".into(),
+        kind: comtool_app::macro_ui::InfoKind::Info,
+    });
+    assert!(app.macro_modal_open());
+    app.macro_info = None;
+    assert!(!app.macro_modal_open());
+}

@@ -918,17 +918,23 @@ impl ComtoolApp {
         self.macro_execution = None;
     }
 
+    /// 宏对话框是否占用键盘。C# 中这些对话框是独立窗口，键盘事件不会落到
+    /// 终端；egui 中它们与终端同属一个 OS 窗口，需显式屏蔽终端输入。
+    pub fn macro_modal_open(&self) -> bool {
+        self.macro_editor.is_some()
+            || self.macro_name_dialog.is_some()
+            || self.macro_confirm.is_some()
+            || self.macro_info.is_some()
+            || self.macro_path_dialog.is_some()
+    }
+
     /// 任一对话框/浮层占用键盘时，宏热键与 `Ctrl+Space` 不生效。
     fn macro_keys_blocked(&self) -> bool {
         self.dialog_open
             || self.ssh_prompt.is_some()
             || self.remove_confirm.is_some()
             || self.find.open
-            || self.macro_editor.is_some()
-            || self.macro_name_dialog.is_some()
-            || self.macro_confirm.is_some()
-            || self.macro_info.is_some()
-            || self.macro_path_dialog.is_some()
+            || self.macro_modal_open()
     }
 
     /// 每帧宏键盘处理：`Ctrl+Space` 弹层 → 弹层导航 → 热键触发 → 推进回放。
@@ -2649,8 +2655,9 @@ impl ComtoolApp {
             egui::CentralPanel::default().show(ui, |ui| {
                 draw_tcp_client_bar(self, ui);
                 crate::macro_ui::draw_recording_banner(self, ui);
+                let input_enabled =
+                    !self.dialog_open && !self.find.open && !self.macro_modal_open();
                 if let Some(tab) = self.tabs.get_mut(self.active) {
-                    let input_enabled = !self.dialog_open && !self.find.open;
                     let highlights = self.find.highlight_rows(&tab.term);
                     let hl = crate::term_view::Highlights {
                         rows: &highlights,
