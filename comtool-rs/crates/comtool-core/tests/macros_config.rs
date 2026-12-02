@@ -70,6 +70,45 @@ fn config_roundtrip_preserves_macro_unknown_fields() {
 }
 
 #[test]
+fn load_migrates_and_save_keeps_both_shapes() {
+    let dir = std::env::temp_dir().join(format!("comtool-macros-interop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    std::fs::write(
+        &path,
+        r#"{"version":3,"skin":"light","macros":[
+            {"id":"a","name":"legacy","text":"ls -l","appendEnter":true,"future":7},
+            {"id":"b","name":"stepped","text":"","appendEnter":false,
+             "steps":[{"kind":"text","text":"make","keyDelayMs":0},
+                      {"kind":"key","key":"RETURN"},
+                      {"kind":"sleep","ms":1200},
+                      {"kind":"wait","pattern":"done*","timeoutMs":5000}]}
+        ],"unknownKey":1}"#,
+    )
+    .unwrap();
+
+    let cfg = AppConfig::load(&path).unwrap();
+    assert_eq!(cfg.macros[0].steps.len(), 2, "load 时迁移旧宏");
+    assert_eq!(cfg.macros[1].steps.len(), 4, "已有 steps 不迁移");
+
+    // 互通产物（若指定了 MACROS_INTEROP_OUT 就拷一份给 VM 用 C# 验证）。
+    if let Ok(out) = std::env::var("MACROS_INTEROP_OUT") {
+        cfg.save(std::path::Path::new(&out)).unwrap();
+    }
+    cfg.save(&path).unwrap();
+
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(r#""steps""#), "写回含 steps");
+    assert!(text.contains(r#""appendEnter": true"#), "写回保留旧字段");
+    assert!(text.contains(r#""future": 7"#), "写回保留未知键");
+    assert!(text.contains(r#""unknownKey": 1"#));
+    let back: AppConfig = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, cfg, "save→load 往返一致");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn missing_macros_key_defaults_to_empty() {
     let cfg: AppConfig = serde_json::from_str(r#"{"skin":"dark"}"#).unwrap();
     assert!(cfg.macros.is_empty());
