@@ -9,9 +9,11 @@
         selftest VM 上跑 --selftest-smoke / --selftest-replay-raw4（headless，系统字体）
         shot     启动主程序，窗口区域 CopyFromScreen 截图（wgpu 失败自动切 glow 重试）
         wp6      M3-WP6：网络扫描仪 + 端口扫描仪各截一张图
+        wp7      M3-WP7：SSH/SFTP 与 Telnet 服务端截图 + 外部客户端验收
         all      依次全部
 产物拉回到 /tmp/opencode/vm-rust-artifacts/。
 """
+import io
 import os
 import subprocess
 import sys
@@ -30,7 +32,7 @@ APPDIR = r"C:\Users\zhangrui\COMTool-Rust"
 ART = "/tmp/opencode/vm-rust-artifacts"
 
 PS1S = ("setup-vm-rust.ps1", "build-vm.ps1", "selftest-vm.ps1", "screenshot.ps1",
-        "capture-app2.ps1", "capture-wp6.ps1")
+        "capture-app2.ps1", "capture-wp6.ps1", "capture-wp7.ps1")
 
 
 def log(m):
@@ -224,6 +226,98 @@ def main():
             log("fetched %s (%d KB)" % (name + ".png", os.path.getsize(local) // 1024))
         log("wp6 OK")
 
+    def step_wp7():
+        # Same interactive-task pattern as WP6: the window and OpenGL surface
+        # only exist in session 1, while this script runs in session 0.
+        task = "COMToolWp7"
+        tr = ("powershell -NoProfile -ExecutionPolicy Bypass -File "
+              + REMOTE_HOME + r"\capture-wp7.ps1")
+        run_cmd('schtasks /delete /tn %s /f' % task, t=60)
+        rc, out, err = run_cmd(
+            'schtasks /create /tn %s /tr "%s" /sc once /st 23:59 /ru zhangrui /it /f'
+            % (task, tr), t=120)
+        if rc != 0:
+            log("schtasks create failed rc=%d: %s" % (rc, err[-300:]))
+            sys.exit(1)
+        rc, out, err = run_cmd('schtasks /run /tn %s' % task, t=120)
+        if rc != 0:
+            log("schtasks run failed rc=%d: %s" % (rc, err[-300:]))
+            sys.exit(1)
+
+        remote_log = REMOTE_HOME + r"\vm-wp7-log"
+        local_log = os.path.join(ART, "vm-wp7-log")
+
+        def read_log():
+            try:
+                sftp.get(remote_log, local_log)
+            except Exception:
+                return ""
+            with open(local_log, encoding="utf-8", errors="replace") as f:
+                return f.read()
+
+        deadline = time.time() + 180
+        current = ""
+        while time.time() < deadline:
+            time.sleep(3)
+            current = read_log()
+            if "WP7-SSH-READY" in current or "WP7-DONE" in current:
+                break
+        if "WP7-SSH-READY" not in current:
+            run_cmd('schtasks /delete /tn %s /f' % task, t=60)
+            log(current[-1500:])
+            log("WP7 SSH not ready")
+            sys.exit(1)
+        log("ssh server ready; driving SFTP client on 2222")
+
+        # Independent client: paramiko against the Rust server, any password.
+        import paramiko as _paramiko
+        outer = _paramiko.SSHClient()
+        outer.set_missing_host_key_policy(_paramiko.AutoAddPolicy())
+        try:
+            outer.connect(HOST, port=2222, username=USER, password="comtool-any",
+                          timeout=20, allow_agent=False, look_for_keys=False)
+            osftp = outer.open_sftp()
+            home = osftp.normalize(".")
+            log("sftp home=%s" % home)
+            payload = ("comtool wp7 sftp %d" % int(time.time())).encode()
+            remote_file = "/wp7-sftp-test.txt"
+            osftp.putfo(io.BytesIO(payload), remote_file)
+            with osftp.open(remote_file, "rb") as f:
+                back = f.read()
+            if back != payload:
+                raise RuntimeError("sftp roundtrip mismatch: %r" % back)
+            names = osftp.listdir(home)
+            log("sftp listing (%d entries): %s" % (len(names), ", ".join(names[:10])))
+            osftp.remove(remote_file)
+            osftp.close()
+        except Exception as e:
+            run_cmd('schtasks /delete /tn %s /f' % task, t=60)
+            log("SFTP CLIENT FAILED: %s" % e)
+            sys.exit(1)
+        finally:
+            outer.close()
+
+        run_cmd('echo done > ' + REMOTE_HOME + r"\wp7-hold-done", t=60)
+
+        deadline = time.time() + 300
+        current = ""
+        while time.time() < deadline:
+            time.sleep(3)
+            current = read_log()
+            if "WP7-DONE" in current:
+                break
+        run_cmd('schtasks /delete /tn %s /f' % task, t=60)
+        log(current[-2000:])
+        if "WP7-DONE" not in current or "WP7-FAIL" in current or "WP7-ERROR" in current:
+            log("WP7 CAPTURE FAILED")
+            sys.exit(1)
+        for name in ("wp7-ssh", "wp7-telnet"):
+            remote = REMOTE_HOME + "\\" + name + ".png"
+            local = os.path.join(ART, name + ".png")
+            sftp.get(remote, local)
+            log("fetched %s (%d KB)" % (name + ".png", os.path.getsize(local) // 1024))
+        log("wp7 OK")
+
     def fetch_logs():
         for f in ("vm-rust-setup.log", "vm-rust-build.log", "vm-rust-selftest.log",
                   "vm-rust-shot.log", "raw4-cjk.png", "smoke.png"):
@@ -243,6 +337,9 @@ def main():
     elif steps_arg == "wp6":
         log("--- step: wp6 ---")
         step_wp6()
+    elif steps_arg == "wp7":
+        log("--- step: wp7 ---")
+        step_wp7()
     else:
         for s in ("setup", "source", "build", "selftest", "shot"):
             if steps_arg not in ("all", s):
