@@ -66,6 +66,21 @@ fn def_ftp_port() -> u16 {
 fn def_telnet_server_port() -> u16 {
     23
 }
+fn def_nfs_port() -> u16 {
+    2049
+}
+fn def_vnc_port() -> u16 {
+    5900
+}
+fn def_vnc_http_port() -> u16 {
+    5800
+}
+fn def_iperf_port() -> u16 {
+    5201
+}
+fn def_cron_expression() -> String {
+    "*/5 * * * *".into()
+}
 fn def_true() -> bool {
     true
 }
@@ -437,8 +452,120 @@ impl Default for TelnetServerSettings {
     }
 }
 
-/// `servers` 配置段：已知五类显式建模，其余服务器段（nfs/vnc/cron/iperf）
-/// 与未来新增段经 `extra` 原样保留。
+/// NFS 行（占位）：真实 NFS 服务需要系统级组件。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NfsServerSettings {
+    #[serde(default = "def_nfs_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub root_directory: String,
+    #[serde(default = "def_true")]
+    pub enable_runtime_limit: bool,
+    #[serde(default = "def_runtime_seconds")]
+    pub runtime_seconds: u32,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+impl Default for NfsServerSettings {
+    fn default() -> Self {
+        Self {
+            port: def_nfs_port(),
+            root_directory: String::new(),
+            enable_runtime_limit: true,
+            runtime_seconds: def_runtime_seconds(),
+            extra: HashMap::new(),
+        }
+    }
+}
+
+/// VNC 行（占位）：面板只保存密码与端口，不打开画面。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VncServerSettings {
+    #[serde(default = "def_vnc_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default = "def_vnc_http_port")]
+    pub http_port: u16,
+    #[serde(default = "def_true")]
+    pub enable_runtime_limit: bool,
+    #[serde(default = "def_runtime_seconds")]
+    pub runtime_seconds: u32,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+impl Default for VncServerSettings {
+    fn default() -> Self {
+        Self {
+            port: def_vnc_port(),
+            password: String::new(),
+            http_port: def_vnc_http_port(),
+            enable_runtime_limit: true,
+            runtime_seconds: def_runtime_seconds(),
+            extra: HashMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CronServerSettings {
+    #[serde(default = "def_cron_expression")]
+    pub cron_expression: String,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub start_with_app: bool,
+    #[serde(default = "def_true")]
+    pub enable_runtime_limit: bool,
+    #[serde(default = "def_runtime_seconds")]
+    pub runtime_seconds: u32,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+impl Default for CronServerSettings {
+    fn default() -> Self {
+        Self {
+            cron_expression: def_cron_expression(),
+            command: String::new(),
+            start_with_app: false,
+            enable_runtime_limit: true,
+            runtime_seconds: def_runtime_seconds(),
+            extra: HashMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IperfServerSettings {
+    #[serde(default = "def_iperf_port")]
+    pub port: u16,
+    #[serde(default = "def_true")]
+    pub enable_runtime_limit: bool,
+    #[serde(default = "def_runtime_seconds")]
+    pub runtime_seconds: u32,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+impl Default for IperfServerSettings {
+    fn default() -> Self {
+        Self {
+            port: def_iperf_port(),
+            enable_runtime_limit: true,
+            runtime_seconds: def_runtime_seconds(),
+            extra: HashMap::new(),
+        }
+    }
+}
+
+/// `servers` 配置段：九类服务器显式建模，未来新增段经 `extra` 原样保留。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ServerSettings {
     #[serde(default)]
@@ -451,6 +578,14 @@ pub struct ServerSettings {
     pub ssh: SshServerSettings,
     #[serde(default)]
     pub telnet: TelnetServerSettings,
+    #[serde(default)]
+    pub nfs: NfsServerSettings,
+    #[serde(default)]
+    pub vnc: VncServerSettings,
+    #[serde(default)]
+    pub cron: CronServerSettings,
+    #[serde(default)]
+    pub iperf: IperfServerSettings,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
 }
