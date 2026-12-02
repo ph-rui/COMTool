@@ -387,7 +387,7 @@ fn encode_step(step: &MacroStep) -> String {
 }
 
 fn escape_name(name: &str) -> String {
-    name.replace('\n', " ").replace('\r', " ")
+    name.replace(['\n', '\r'], " ")
 }
 
 /// 超过 40 字符的警告引用截断为前 40 字符 + `…`（C# `Truncate`）。
@@ -461,18 +461,15 @@ pub fn parse_macros(content: &str) -> MacroFileResult {
             if raw.is_empty() {
                 continue;
             }
-            match decode_step(raw, &name, &mut warnings) {
-                Some(step) => steps.push(step),
-                None => {}
+            if let Some(step) = decode_step(raw, &name, &mut warnings) {
+                steps.push(step);
             }
         }
         if steps.is_empty() {
             warnings.push(format!("Macro \"{name}\": no recognizable steps, skipped."));
             continue;
         }
-        let mut m = Macro::default();
-        m.name = name;
-        m.steps = steps;
+        let m = Macro { name, steps, ..Default::default() };
         // 热键编码未公开：值非 0 只警告，宏仍导入、热键丢弃。
         if let Some(&code) = hotkeys.get(&m.name)
             && code != 0
@@ -557,6 +554,301 @@ fn decode_step(raw: &str, name: &str, warnings: &mut Vec<String>) -> Option<Macr
     }
 }
 
+// ---------------------------------------------------------------------------
+// 录制合成（C# `MacroRecorder`）
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+struct RecordedEvent {
+    time_ms: i64,
+    is_key: bool,
+    value: String,
+}
+
+/// 把连续按键合成为步骤：文本相邻段合并；事件间隔超过阈值插 Sleep
+/// （10 ms 取整、远离零、上限 `max_sleep_ms`）；Key 步骤切断文本段。
+pub struct MacroRecorder {
+    gap_threshold_ms: u32,
+    max_sleep_ms: u32,
+    events: Vec<RecordedEvent>,
+}
+
+impl Default for MacroRecorder {
+    fn default() -> Self {
+        Self::new(1000, 1200)
+    }
+}
+
+impl MacroRecorder {
+    pub fn new(gap_threshold_ms: u32, max_sleep_ms: u32) -> Self {
+        Self {
+            gap_threshold_ms,
+            max_sleep_ms,
+            events: Vec::new(),
+        }
+    }
+
+    /// 录制到的按键文本；控制字符（除 `\t`、`\r`）丢弃。
+    pub fn feed_text(&mut self, text: &str, now_ms: i64) {
+        for ch in text.chars() {
+            if ch.is_control() && ch != '\t' && ch != '\r' {
+                continue;
+            }
+            self.events.push(RecordedEvent {
+                time_ms: now_ms,
+                is_key: false,
+                value: ch.to_string(),
+            });
+        }
+    }
+
+    /// 特殊按键；不在 26 键表内的忽略（与 C# 一致）。
+    pub fn feed_key(&mut self, key: &str, now_ms: i64) {
+        if !MacroKeys::ALL.iter().any(|k| k.eq_ignore_ascii_case(key)) {
+            return;
+        }
+        self.events.push(RecordedEvent {
+            time_ms: now_ms,
+            is_key: true,
+            value: key.to_ascii_uppercase(),
+        });
+    }
+
+    pub fn has_input(&self) -> bool {
+        !self.events.is_empty()
+    }
+
+    fn clamp_gap(&self, ms: i64) -> u32 {
+        let v = (ms as f64 / 10.0).round() as i64 * 10;
+        (v.max(0) as u32).min(self.max_sleep_ms)
+    }
+
+    /// 停止录制，合成步骤列表；无任何输入时返回空（调用方据此放弃保存）。
+    pub fn finish(&mut self, stop_ms: i64) -> Vec<MacroStep> {
+        let mut steps: Vec<MacroStep> = Vec::new();
+        if self.events.is_empty() {
+            return steps;
+        }
+        let mut text_run = String::new();
+        let mut last: Option<i64> = None;
+        for ev in &self.events {
+            if let Some(prev) = last
+                && ev.time_ms - prev > self.gap_threshold_ms as i64
+            {
+                if !text_run.is_empty() {
+                    steps.push(MacroStep::Text { text: std::mem::take(&mut text_run), key_delay_ms: 0 });
+                }
+                steps.push(MacroStep::Sleep { ms: self.clamp_gap(ev.time_ms - prev) });
+            }
+            if ev.is_key {
+                if !text_run.is_empty() {
+                    steps.push(MacroStep::Text { text: std::mem::take(&mut text_run), key_delay_ms: 0 });
+                }
+                steps.push(MacroStep::Key { key: ev.value.clone() });
+            } else {
+                text_run.push_str(&ev.value);
+            }
+            last = Some(ev.time_ms);
+        }
+        if !text_run.is_empty() {
+            steps.push(MacroStep::Text { text: text_run, key_delay_ms: 0 });
+        }
+        // 停止前的尾随间隔同样记录。
+        if let Some(t) = last
+            && stop_ms - t > self.gap_threshold_ms as i64
+        {
+            steps.push(MacroStep::Sleep { ms: self.clamp_gap(stop_ms - t) });
+        }
+        steps
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 回放状态机（C# `MacroRunner` 的逐帧版）
+// ---------------------------------------------------------------------------
+
+/// 回放输出目标：`send_text` 把最终字节交给终端；`capture_output`
+/// 返回当前屏/回滚文本，供 Wait 步骤轮询。
+pub trait MacroSink {
+    fn send_text(&mut self, text: &str);
+    fn capture_output(&self) -> String;
+}
+
+pub const WAIT_POLL_MS: i64 = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MacroRunState {
+    Running,
+    Completed,
+    Cancelled,
+}
+
+/// 一次宏回放；`tick(now_ms, sink)` 由 UI 每帧推进（逻辑毫秒，不真实等待）。
+pub struct MacroRun {
+    pub name: String,
+    steps: Vec<MacroStep>,
+    index: usize,
+    char_index: usize,
+    next_at_ms: i64,
+    wait_started_ms: Option<i64>,
+    last_poll_ms: i64,
+    cancelled: bool,
+}
+
+impl MacroRun {
+    pub fn new(m: &Macro, now_ms: i64) -> Self {
+        let mut run = Self {
+            name: m.name.clone(),
+            steps: m.steps.clone(),
+            index: 0,
+            char_index: 0,
+            next_at_ms: now_ms,
+            wait_started_ms: None,
+            last_poll_ms: now_ms - WAIT_POLL_MS,
+            cancelled: false,
+        };
+        if !run.steps.is_empty() {
+            run.begin_step(now_ms);
+        }
+        run
+    }
+
+    pub fn cancel(&mut self) {
+        self.cancelled = true;
+    }
+
+    pub fn state(&self) -> MacroRunState {
+        if self.cancelled {
+            MacroRunState::Cancelled
+        } else if self.index >= self.steps.len() {
+            MacroRunState::Completed
+        } else {
+            MacroRunState::Running
+        }
+    }
+
+    fn begin_step(&mut self, now_ms: i64) {
+        match &self.steps[self.index] {
+            MacroStep::Text { key_delay_ms, .. } if *key_delay_ms > 0 => {
+                self.char_index = 0;
+                // 首字符立即发送，之后每个字符间隔 delay（C# 同序）。
+                self.next_at_ms = now_ms;
+            }
+            MacroStep::Sleep { ms } if *ms > 0 => {
+                self.next_at_ms = now_ms + *ms as i64;
+            }
+            MacroStep::Wait { pattern, .. } if !pattern.is_empty() => {
+                self.wait_started_ms = Some(now_ms);
+                // 置为 now-50，使首次 tick 立即轮询（C# 进入时先查一次）。
+                self.last_poll_ms = now_ms - WAIT_POLL_MS;
+            }
+            _ => {}
+        }
+    }
+
+    /// 推进当前步骤；返回 true 表示该步骤完成（调用方进入下一步）。
+    fn step_done(&mut self, now_ms: i64, sink: &mut dyn MacroSink) -> bool {
+        let step = self.steps[self.index].clone();
+        match step {
+            MacroStep::Text { text, key_delay_ms } => {
+                if key_delay_ms == 0 || text.is_empty() {
+                    if !text.is_empty() {
+                        sink.send_text(&text);
+                    }
+                    return true;
+                }
+                let chars: Vec<char> = text.chars().collect();
+                while now_ms >= self.next_at_ms && self.char_index < chars.len() {
+                    sink.send_text(&chars[self.char_index].to_string());
+                    self.char_index += 1;
+                    // 与 C# 一致：每个字符后都等一拍，含最后一个。
+                    self.next_at_ms = now_ms + i64::from(key_delay_ms);
+                }
+                self.char_index >= chars.len() && now_ms >= self.next_at_ms
+            }
+            MacroStep::Key { key } => {
+                if let Some(seq) = MacroKeys::sequence(&key) {
+                    sink.send_text(seq);
+                }
+                true
+            }
+            MacroStep::Sleep { .. } => now_ms >= self.next_at_ms,
+            MacroStep::Wait { pattern, timeout_ms } => {
+                if pattern.is_empty() {
+                    return true;
+                }
+                let started = self.wait_started_ms.unwrap_or(now_ms);
+                if now_ms - self.last_poll_ms >= WAIT_POLL_MS {
+                    self.last_poll_ms = now_ms;
+                    let output = sink.capture_output();
+                    if output_matches(&output, &pattern) {
+                        return true;
+                    }
+                    // 超时跳过，不阻塞后续步骤（C# 同语义）。
+                    if now_ms - started >= i64::from(timeout_ms) {
+                        return true;
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    pub fn tick(&mut self, now_ms: i64, sink: &mut dyn MacroSink) -> MacroRunState {
+        if self.cancelled {
+            return MacroRunState::Cancelled;
+        }
+        loop {
+            if self.index >= self.steps.len() {
+                return MacroRunState::Completed;
+            }
+            if self.step_done(now_ms, sink) {
+                self.index += 1;
+                if self.index < self.steps.len() {
+                    self.begin_step(now_ms);
+                }
+            } else {
+                return MacroRunState::Running;
+            }
+        }
+    }
+}
+
+/// Wait 步骤的匹配语义（C# `OutputMatches`，偏离 11）：
+/// 无通配符 → 整段子串包含（大小写不敏感，可跨行）；
+/// 含 `*`/`?` → 按行匹配：非空段按序出现即命中。
+pub fn output_matches(output: &str, pattern: &str) -> bool {
+    if output.is_empty() || pattern.is_empty() {
+        return false;
+    }
+    let pattern_l = pattern.to_lowercase();
+    if !pattern_l.contains('*') && !pattern_l.contains('?') {
+        return output.to_lowercase().contains(&pattern_l);
+    }
+    let segs: Vec<&str> = pattern_l
+        .split(['*', '?'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    for line in output.split_inclusive('\n') {
+        let line_l = line.to_lowercase();
+        let mut pos = 0usize;
+        let mut ok = true;
+        for seg in &segs {
+            match line_l[pos..].find(seg) {
+                Some(i) => pos += i + seg.len(),
+                None => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -624,6 +916,80 @@ mod tests {
         let back = m.to_config();
         assert_eq!(back.id, "id1");
         assert_eq!(back.steps.len(), 1);
+    }
+
+    #[test]
+    fn recording_merges_text_and_splits_on_keys() {
+        let mut r = MacroRecorder::default();
+        r.feed_text("ls", 0);
+        r.feed_text(" -l", 10);
+        r.feed_key("RETURN", 20);
+        r.feed_text("pwd", 30);
+        let steps = r.finish(40);
+        assert_eq!(
+            steps,
+            vec![
+                MacroStep::Text { text: "ls -l".into(), key_delay_ms: 0 },
+                MacroStep::Key { key: "RETURN".into() },
+                MacroStep::Text { text: "pwd".into(), key_delay_ms: 0 },
+            ]
+        );
+    }
+
+    #[test]
+    fn gaps_insert_clamped_sleeps() {
+        let mut r = MacroRecorder::default();
+        r.feed_text("a", 0);
+        r.feed_text("b", 1_004);
+        let steps = r.finish(1_005);
+        assert_eq!(
+            steps,
+            vec![
+                MacroStep::Text { text: "a".into(), key_delay_ms: 0 },
+                MacroStep::Sleep { ms: 1_000 },
+                MacroStep::Text { text: "b".into(), key_delay_ms: 0 },
+            ]
+        );
+    }
+
+    #[test]
+    fn gap_rounding_and_cap() {
+        let mut r = MacroRecorder::default();
+        r.feed_key("RETURN", 0);
+        r.feed_key("TAB", 1_005);
+        r.feed_key("ESC", 6_000);
+        r.feed_key("ESC", 12_000);
+        let steps = r.finish(12_000);
+        assert!(steps.contains(&MacroStep::Sleep { ms: 1_010 }));
+        assert!(steps.contains(&MacroStep::Sleep { ms: 1_200 }));
+    }
+
+    #[test]
+    fn trailing_gap_is_recorded_and_empty_recording_is_empty() {
+        let mut r = MacroRecorder::default();
+        assert!(r.finish(10_000).is_empty());
+
+        r.feed_text("x", 0);
+        let steps = r.finish(2_000);
+        assert_eq!(steps[1], MacroStep::Sleep { ms: 1_200 });
+    }
+
+    #[test]
+    fn control_chars_are_dropped_except_tab_and_cr() {
+        let mut r = MacroRecorder::default();
+        r.feed_text("a\u{0001}b\tc\rd", 0);
+        let steps = r.finish(0);
+        assert_eq!(steps, vec![MacroStep::Text { text: "ab\tc\rd".into(), key_delay_ms: 0 }]);
+    }
+
+    #[test]
+    fn unknown_key_is_ignored() {
+        let mut r = MacroRecorder::default();
+        r.feed_key("NOPE", 0);
+        assert!(!r.has_input(), "未知键不记事件");
+        r.feed_text("x", 5);
+        assert!(r.has_input());
+        assert!(!MacroRecorder::new(1000, 1200).has_input());
     }
 
     #[test]

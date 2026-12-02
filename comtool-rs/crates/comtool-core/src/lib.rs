@@ -16,7 +16,11 @@ pub use cred::{
     store_passwd_enc, store_session_password,
 };
 pub use error::{AppError, Result};
-pub use macros::{MacroConfig, MacroStepDto, migrate_legacy_macros};
+pub use macros::{
+    DEFAULT_MACRO_FILE_NAME, Macro, MacroConfig, MacroFileResult, MacroKeys, MacroRecorder,
+    MacroRun, MacroRunState, MacroSink, MacroStep, MacroStepDto, WAIT_POLL_MS, export_macros,
+    migrate_legacy_macros, output_matches, parse_macros,
+};
 pub use session::{
     TCP_DEFAULT_PORT, TCP_TARGET_DEFAULT_PORT, TcpTarget, clean_tcp_session, clean_telnet_session,
     is_udp_session, natural_cmp, normalize_port_name, normalize_reconnect_interval,
