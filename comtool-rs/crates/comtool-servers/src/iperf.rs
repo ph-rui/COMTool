@@ -150,13 +150,13 @@ impl ServerHost for IperfServer {
                 let pid_slot = self.pid.clone();
                 self.threads.push(std::thread::spawn(move || {
                     let status = child.wait();
-                    if !stopping.load(Ordering::SeqCst) {
-                        let code = status.ok().and_then(|status| status.code()).unwrap_or(-1);
-                        logs.push(format!("iperf 意外退出 (exit {code})"));
-                    }
                     running.store(false, Ordering::SeqCst);
                     if let Ok(mut slot) = pid_slot.lock() {
                         *slot = None;
+                    }
+                    if !stopping.load(Ordering::SeqCst) {
+                        let code = status.ok().and_then(|status| status.code()).unwrap_or(-1);
+                        logs.push(format!("iperf 意外退出 (exit {code})"));
                     }
                 }));
             }
@@ -262,8 +262,6 @@ mod tests {
             logs.clone(),
         );
         server.start().unwrap();
-        assert!(server.is_running());
-        assert_eq!(server.port(), 5201);
 
         let lines = poll_log(&logs, "args: ");
         assert!(
@@ -274,6 +272,7 @@ mod tests {
             lines.iter().any(|line| line.contains("iperf 已启动:")),
             "{lines:?}"
         );
+        assert_eq!(server.port(), 5201, "{lines:?}");
 
         let lines = poll_log(&logs, "iperf 意外退出 (exit 0)");
         assert!(
@@ -308,6 +307,7 @@ mod tests {
         );
         server.start().unwrap();
         poll_log(&logs, "started");
+        assert!(server.is_running());
 
         let started = Instant::now();
         server.stop();
