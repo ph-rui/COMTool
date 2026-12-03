@@ -421,15 +421,32 @@ mod tests {
             "selected face should not be a Bold variant, got {:?}",
             face.weight()
         );
-        if let Some((_, _, bold_index)) = pick_system_face("Microsoft YaHei UI", true) {
-            if bold_index == index {
-                eprintln!(
-                    "WARNING: bold face resolves to same index ({index}); \
-                     Windows font substitution will handle bold at render time"
-                );
+        // index 相同可能来自不同文件（msyh.ttf / msyhbd.ttf），故以 data 指针身份判定是否同一 face。
+        match pick_system_face("Microsoft YaHei UI", true) {
+            Some((_, bold_data, bold_index)) => {
+                let same_face = bold_index == index
+                    && (bold_data as *const [u8]) == (data as *const [u8]);
+                if same_face {
+                    eprintln!(
+                        "WARNING: bold 与 regular 解析到同一 face（file+index {index}）； \
+                         渲染时由 Windows 字体替换兜底粗体"
+                    );
+                } else {
+                    let bf = ttf_parser::Face::parse(bold_data, bold_index).expect("bold 可解析");
+                    assert!(
+                        matches!(
+                            bf.weight(),
+                            ttf_parser::Weight::Bold
+                                | ttf_parser::Weight::ExtraBold
+                                | ttf_parser::Weight::Black
+                        ),
+                        "bold face 应为 Bold 及以上，实际 {:?}",
+                        bf.weight()
+                    );
+                    eprintln!("INFO: 独立的 bold face（index {bold_index}，weight {:?}）", bf.weight());
+                }
             }
-        } else {
-            eprintln!("WARNING: no separate Bold face for Microsoft YaHei UI found");
+            None => eprintln!("WARNING: 未找到独立的 Microsoft YaHei UI Bold face"),
         }
     }
 }
