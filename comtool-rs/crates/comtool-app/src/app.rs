@@ -2894,10 +2894,13 @@ impl ComtoolApp {
         if self.dialog_open {
             let port_options = self.port_options();
             let mut open = true;
+            // C# ConnectionSettingsWindow：380×500、min 360×440、可缩放。
+            // 应用内窗口高度随内容自适应，仅对齐宽度与最小宽度（差异记 report）。
             egui::Window::new("terminal - Connection settings")
                 .collapsible(false)
-                .resizable(false)
-                .min_size(egui::vec2(340.0, 0.0))
+                .resizable(true)
+                .default_width(380.0)
+                .min_size(egui::vec2(360.0, 0.0))
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(&ctx, |ui| {
                     // C# 连接类型是 ComboBox（Serial/SSH/Telnet/TCP）；WP1 只有 Serial/SSH，

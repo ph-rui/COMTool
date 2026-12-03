@@ -224,13 +224,14 @@ pub fn draw_sftp_windows(app: &mut ComtoolApp, ctx: &egui::Context) {
 
 fn draw_viewer(ctx: &egui::Context, v: &mut Viewer) -> bool {
     let id = ViewportId::from_hash_of(format!("sftp_viewer_{}", v.id));
+    // C# SftpImageViewerWindow 900×680 / SftpTextViewerWindow 900×640，标题同 C#。
     let title = match v.kind {
-        ViewerKind::Image => format!("{} — 图像查看", v.name),
-        ViewerKind::Text => format!("{} — 文本查看", v.name),
+        ViewerKind::Image => "Remote Image Viewer".to_string(),
+        ViewerKind::Text => "Remote Text Viewer".to_string(),
     };
     let size = match v.kind {
-        ViewerKind::Image => [720.0, 560.0],
-        ViewerKind::Text => [680.0, 480.0],
+        ViewerKind::Image => [900.0, 680.0],
+        ViewerKind::Text => [900.0, 640.0],
     };
     let builder = ViewportBuilder::default()
         .with_title(title)
@@ -331,12 +332,12 @@ fn trim_decimals(x: f64) -> String {
 }
 
 fn draw_props(ctx: &egui::Context, props: &PropsWindow) -> bool {
+    // C# SftpPropertiesWindow：宽 380、高度随内容、不可缩放，标题「文件属性」。
     let id = ViewportId::from_hash_of("sftp_props");
-    let title = format!("文件属性: {}", props.entry.name);
     let builder = ViewportBuilder::default()
-        .with_title(title)
-        .with_inner_size([420.0, 320.0])
-        .with_resizable(true);
+        .with_title("文件属性")
+        .with_inner_size([380.0, 320.0])
+        .with_resizable(false);
     let mut close = false;
     ctx.show_viewport_immediate(id, builder, |ui, _class| {
         if ui.input(|i| i.viewport().close_requested()) {
@@ -412,15 +413,16 @@ fn draw_props(ctx: &egui::Context, props: &PropsWindow) -> bool {
 
 fn draw_perm(ctx: &egui::Context, perm: &mut PermWindow) -> (bool, bool) {
     let id = ViewportId::from_hash_of("sftp_perm");
+    // C# SftpPermissionsWindow：宽 440、高度随内容、不可缩放，标题「Permissions」。
     let title = if perm.applying {
         "正在修改权限...".to_string()
     } else {
-        format!("Permissions for \"{}\"", perm.entry.name)
+        "Permissions".to_string()
     };
     let builder = ViewportBuilder::default()
         .with_title(title)
-        .with_inner_size([460.0, 420.0])
-        .with_resizable(true);
+        .with_inner_size([440.0, 420.0])
+        .with_resizable(false);
     let mut apply = false;
     let mut close = false;
     ctx.show_viewport_immediate(id, builder, |ui, _class| {
