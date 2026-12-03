@@ -1,6 +1,6 @@
 # COMTool Rust 全量对等路线图（M2–M5）
 
-日期：2026-11-30（更新：2026-12-03）。状态：M1、M2、M3、M4、M5 已交付；M5 的 UI 原生修复与截图验收完成。
+日期：2026-11-30（更新：2026-12-04）。状态：M1、M2、M3、M4、M5 已交付；M5 的 UI 原生修复与截图验收完成。
 上位文档：`docs/superpowers/specs/2026-11-30-comtool-rust-m1-design.md`（M1，已交付）。
 对等基线：C# COMTool v0.01（源码 `avalonia/src/`，参考视频 `/home/zlgmcu/tftp_dir/test.mp4`，139s 录屏）。
 
@@ -158,6 +158,8 @@ M1 已交付串口 + SSH 终端核心（VT 仿真 / 256 色 + truecolor / 回滚
 验收线：本机 `cargo test --workspace` 全绿、`clippy -D warnings` 无告警；VM 构建并逐屏截图；终端清晰度由用户判定。
 
 交付（2026-12-03）：T1–T8 已按计划完成，本机 53 个测试目标、546 项通过，`clippy -D warnings` 无告警；VM debug 构建并部署后完成 7 屏 Rust 截图与 11 屏 C# 参照（临时实例，按 PID 终止，原实例 PID 33400 未触碰）。用户查看 4× 放大对比后判定终端「清晰，验收通过」，未触发 2× 超采样；egui 无 hinting 的上限、服务器管理窗口内部排布、SFTP 工具栏折行等差异已逐条披露，见 `docs/superpowers/plans/2026-12-03-comtool-rust-ui-native-fix-report.md`。
+
+补充（2026-12-04）：T9 关闭上述两项遗留差异——服务器管理窗口按 `ServersManagementWindow.axaml` 对齐左列 305、行高 40、名称列 153/边距 25、22×22 FontAwesome 按钮、欢迎页网络图标与居中底栏；SFTP 工具条的两个文字复选框改为 `f0c1`/`f06e` 图标 toggle，并补齐第二道分隔线，工具条保持单行。本机 53 个测试目标、549 项通过，`clippy -D warnings` 无告警；VM 重新构建并部署（81,943,552 B，2026-12-04 01:17:48），重拍服务器与 SFTP 截图。剩余差异（SFTP 路径行文字按钮、侧栏宽度钳制）保留在报告 §7。
 
 ## 4. 技术路线要点
 
