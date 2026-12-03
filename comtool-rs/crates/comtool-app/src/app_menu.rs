@@ -1,4 +1,4 @@
-//! 标签栏左侧应用菜单（`☰`）与右键标签栏共用的菜单内容。
+//! 标签栏左侧应用菜单（FontAwesome `bars`）与右键标签栏共用的菜单内容。
 //!
 //! 顺序按 spec §3.3：`Light theme`、`Dark theme`、分隔线、`查找`、
 //! 分隔线、`About COMTool`。`查找` 在 WP2 Task 4 接入，之前为禁用占位。
@@ -9,13 +9,20 @@ use crate::app::ComtoolApp;
 use crate::theme::Skin;
 
 /// 标签栏最左侧的菜单按钮。
+///
+/// 用 FontAwesome `bars` 而不是 U+2630：图标字体已随应用注册，
+/// 不依赖系统字体对 `☰` 的回退，字形在各 Windows 版本上一致。
 pub fn menu_button(app: &mut ComtoolApp, ui: &mut egui::Ui) {
-    ui.menu_button("☰", |ui| menu_body(app, ui))
+    let icon = egui::RichText::new("\u{f0c9}").font(egui::FontId::new(
+        14.0,
+        egui::FontFamily::Name(crate::fonts::FA_FAMILY.into()),
+    ));
+    ui.menu_button(icon, |ui| menu_body(app, ui))
         .response
         .on_hover_text("应用菜单");
 }
 
-/// 菜单正文；`☰` 按钮与右键标签栏都调用此函数。
+/// 菜单正文；`bars` 按钮与右键标签栏都调用此函数。
 pub fn menu_body(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     if ui.button("Light theme").clicked() {
         app.set_skin(Skin::Light);
