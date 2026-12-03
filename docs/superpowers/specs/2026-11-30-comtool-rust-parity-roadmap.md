@@ -1,6 +1,6 @@
-# COMTool Rust 全量对等路线图（M2–M4）
+# COMTool Rust 全量对等路线图（M2–M5）
 
-日期：2026-11-30（更新：2026-12-03）。状态：M1、M2、M3、M4 已交付；M4 评审修复与 VM 复验完成。
+日期：2026-11-30（更新：2026-12-03）。状态：M1、M2、M3、M4、M5 已交付；M5 的 UI 原生修复与截图验收完成。
 上位文档：`docs/superpowers/specs/2026-11-30-comtool-rust-m1-design.md`（M1，已交付）。
 对等基线：C# COMTool v0.01（源码 `avalonia/src/`，参考视频 `/home/zlgmcu/tftp_dir/test.mp4`，139s 录屏）。
 
@@ -146,6 +146,18 @@ M1 已交付串口 + SSH 终端核心（VT 仿真 / 256 色 + truecolor / 回滚
 - 高亮：SSH 会话 shell 提示符/关键字着色与 C# 规则一致
 
 交付（2026-12-03）：WP1–WP5 已按计划回填，本机 53 个测试目标、534 项通过，`clippy -D warnings` 无告警；VM 原生构建后复跑验收脚本通过。全分支评审的模态输入、宏定位、关键字大小写、监控停止阻塞等问题已修复（`d201cea`），逐项说明见 `docs/superpowers/plans/2026-12-02-comtool-rust-m4-wp5-report.md` 的「评审修复」节。标签配色已按 C# 主题资源校准（`02d5f7a`），浅色选中渐变以中点纯色近似；WP2 与 WP5 截图已重拍。
+
+### M5：UI 原生修复（字体清晰度 + C# 视觉对齐）
+
+范围：
+1. 显式注册 Microsoft YaHei UI / Consolas / FontAwesome 到 egui，UI 字号阶梯对齐 C# 12px 基准；
+2. 终端字号/字体族接入 `config.json`（含 13.5→14.5 迁移）与 Ctrl+滚轮缩放；
+3. 主窗口尺寸/标题/图标、侧栏/标签条/状态栏/空态、通用控件与 SFTP 工具栏、对话框与独立窗口尺寸对齐 C# 源码数值；
+4. 逐屏 C#/Rust 对照截图与字体 4× 放大对比。
+
+验收线：本机 `cargo test --workspace` 全绿、`clippy -D warnings` 无告警；VM 构建并逐屏截图；终端清晰度由用户判定。
+
+交付（2026-12-03）：T1–T8 已按计划完成，本机 53 个测试目标、546 项通过，`clippy -D warnings` 无告警；VM debug 构建并部署后完成 7 屏 Rust 截图与 11 屏 C# 参照（临时实例，按 PID 终止，原实例 PID 33400 未触碰）。用户查看 4× 放大对比后判定终端「清晰，验收通过」，未触发 2× 超采样；egui 无 hinting 的上限、服务器管理窗口内部排布、SFTP 工具栏折行等差异已逐条披露，见 `docs/superpowers/plans/2026-12-03-comtool-rust-ui-native-fix-report.md`。
 
 ## 4. 技术路线要点
 

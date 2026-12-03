@@ -707,37 +707,37 @@ cd /tmp/opencode/COMTool && git add comtool-rs/crates/comtool-app/ && git commit
 - Consumes: 全部前序任务。
 - Produces: report（每屏 C#/Rust 并排截图 + 数值清单 + 字体 4× 放大对比图）；推送 `origin/feature/rust-port`。
 
-- [ ] **Step 1: 本机全量回归**
+- [x] **Step 1: 本机全量回归**
 
 Run: `export PATH="$HOME/.cargo/bin:$PATH" && cd /tmp/opencode/COMTool/comtool-rs && cargo test --workspace 2>&1 | grep -E "test result" | tail -12 && cargo clippy --workspace --all-targets -- -D warnings 2>&1 | tail -3`
 Expected: 534+ 项全绿、clippy 无告警。
 
-- [ ] **Step 2: VM 同步构建**
+- [x] **Step 2: VM 同步构建**
 
 用既有 `sync_m4wp5.py`（同步 `crates`+`examples` 的 .rs/.toml）+ VM 构建命令（Global Constraints）；注意本次新增资产文件（`assets/fonts/*.ttf`、`assets/logo-256.png`）不在同步范围——同步脚本临时补传这两个文件（`sftp.put`），VM 端 `cargo build -p comtool-app` 成功后再传 release：`cargo build --release -p comtool-app` 并部署到 `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`（沿用既有部署路径）。
 Expected: `rc=0`。
 
-- [ ] **Step 3: VM 上跑 Windows 单测**
+- [x] **Step 3: VM 上跑 Windows 单测**
 
 Run（VM，会话 0 即可）：`cd /d D:\Users\zhangrui\comtool-rs && cargo test -p comtool-term pick_yahei 2>&1 | tail -5`
 Expected: `pick_yahei_ui_faces_on_windows` PASS（Review Focus #1）。
 
-- [ ] **Step 4: 截图验收（会话 1，PrintWindow；C# 参照临时实例 + CopyFromScreen）**
+- [x] **Step 4: 截图验收（会话 1，PrintWindow；C# 参照临时实例 + CopyFromScreen）**
 
 逐屏抓取 Rust 与 C#：空态（850×500 起始窗）、有会话（串口/SSH 两 tab，配置里已有 RK3588/rk3588）、SFTP 面板（SSH 连接后）、服务器管理窗口、宏编辑对话框、About。每屏产并排 PNG + 数值清单（字体族/字号/高宽/间距/颜色 hex，C# 出处）。
 字体 4× 放大对比：UI 12px 中文（侧栏「会话」区）、终端 14.5px 中英混排（`echo 你好，COMTool` 输出行）各裁一块。
 纪律：C# 临时实例跑完按 PID 终止；PID 33400 不动；截图只抓自家窗口区域。
 产出：`/tmp/opencode/vm-rust-artifacts/ui-fix-*.png` + 数值清单。
 
-- [ ] **Step 5: 用户判定清晰度（阻塞点）**
+- [x] **Step 5: 用户判定清晰度（阻塞点）**
 
 把 4× 放大对比图呈给用户。若终端仍判「发虚」→ 触发 spec §4.1-4 超采样子任务（`comtool-term` 光栅化路径 2× 超采样，另立任务）；若接受 → 记录「egui 无 hinting 上限，已如实披露」。
 
-- [ ] **Step 6: 写 report 并更新 roadmap**
+- [x] **Step 6: 写 report 并更新 roadmap**
 
 report 含：变更摘要（按 Task）、截图表（文件名+SHA-256+大小）、数值清单、已知差异（egui 渲染上限、非 Windows 字体回退、P2 登记项）、测试/clippy 结果。roadmap 追加「M5 UI 原生修复」状态行。
 
-- [ ] **Step 7: 推送**
+- [x] **Step 7: 推送**
 
 ```bash
 cd /tmp/opencode/COMTool && git push origin feature/rust-port
