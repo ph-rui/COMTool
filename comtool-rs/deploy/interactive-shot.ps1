@@ -7,13 +7,17 @@
 #   -Settle   seconds to wait after window appears (default 4)
 #   -Title    if set, capture the top-level window with this exact title
 #             (instead of the first window of the launched PID)
+#   -MoveTo   "x,y": move the captured window before the settle delay. Some
+#             egui child viewports open low enough to sit under the taskbar,
+#             which CopyFromScreen would capture over the window edge.
 # Launches comtool-app.exe, finds its window by PID, captures, kills that PID only.
 param(
     [string]$Tag = "shot",
     [string]$EnvVars = "",
     [string]$Cfg = "",
     [int]$Settle = 4,
-    [string]$Title = ""
+    [string]$Title = "",
+    [string]$MoveTo = ""
 )
 
 Add-Type -AssemblyName System.Drawing
@@ -26,6 +30,7 @@ public class W32 {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lp, IntPtr l);
     public delegate bool EnumWindowsProc(IntPtr h, IntPtr l);
     [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
@@ -121,6 +126,16 @@ for ($i = 0; $i -lt 60; $i++) {
 if ($hwnd -ne [IntPtr]::Zero) {
     [void][W32]::ShowWindow($hwnd, 9)
     [void][W32]::SetForegroundWindow($hwnd)
+    if ($MoveTo) {
+        $parts = $MoveTo.Split(',')
+        if ($parts.Length -eq 2) {
+            $mx = [int]$parts[0]
+            $my = [int]$parts[1]
+            # SWP_NOSIZE (0x1) | SWP_NOZORDER (0x4)
+            [void][W32]::SetWindowPos($hwnd, [IntPtr]::Zero, $mx, $my, 0, 0, 5)
+            W ("moved to ${mx},${my}")
+        }
+    }
     Start-Sleep -Seconds $Settle
     $r = New-Object W32+R
     [void][W32]::GetWindowRect($hwnd, [ref]$r)
