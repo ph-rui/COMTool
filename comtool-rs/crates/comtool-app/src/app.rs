@@ -3293,10 +3293,14 @@ impl eframe::App for ComtoolApp {
 }
 
 /// 供 main 构造：加载配置 + 字体。config_path 为 None 时用默认路径。
-pub fn create_app(config_path: Option<std::path::PathBuf>) -> Result<ComtoolApp, String> {
+pub fn create_app(
+    ctx: &egui::Context,
+    config_path: Option<std::path::PathBuf>,
+) -> Result<ComtoolApp, String> {
     let path = config_path.unwrap_or_else(comtool_core::config::config_file);
     let cfg = AppConfig::load(&path).map_err(|e| format!("config load: {e}"))?;
     let fonts = FontSet::load_system().map_err(|e| format!("fonts: {e}"))?;
+    crate::fonts::install_ui_fonts(ctx, &fonts);
     Ok(ComtoolApp::new(cfg, fonts, path))
 }
 

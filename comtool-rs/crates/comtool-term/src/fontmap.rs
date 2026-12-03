@@ -53,6 +53,9 @@ struct Entry {
     face: ttf_parser::Face<'static>,
     font: FontRef<'static>,
     metrics: FontMetrics,
+    /// 原始字体字节（'static 泄漏）与文件内 face index，供 egui 注册（egui_faces）。
+    data: &'static [u8],
+    index: u32,
 }
 
 pub struct FontSet {
@@ -210,6 +213,8 @@ impl FontSet {
                 line_height_px: ascent_px + descent_px,
                 char_width_px,
             },
+            data,
+            index: face_index,
         });
         Ok(())
     }
@@ -270,5 +275,106 @@ impl FontSet {
             .find(|e| e.key.id == key.id)
             .expect("font key not in FontSet")
             .metrics
+    }
+
+    /// 导出每个已加载 face 的字节/文件内索引/字重，供 egui 字体注册
+    /// （UI 与终端用同一份字体源，族名确定性命中）。
+    pub fn egui_faces(&self) -> Vec<EguiFace> {
+        self
+            .entries
+            .iter()
+            .map(|e| EguiFace {
+                name: e.key.name.to_string(),
+                data: e.data,
+                index: e.index,
+                bold: e.face.is_bold(),
+            })
+            .collect()
+    }
+}
+
+/// 供 egui 注册的单个 face（字节泄漏为 'static，与加载路径一致）。
+pub struct EguiFace {
+    pub name: String,
+    pub data: &'static [u8],
+    pub index: u32,
+    pub bold: bool,
+}
+
+/// 在系统字体库中按族名（忽略大小写）+ 字重选一个 face；
+/// 返回显示族名、字节（泄漏 'static）与文件内 face index。找不到返回 None。
+/// bold=true 取 weight >= BOLD(700) 的 face，false 只取 NORMAL(400)。
+pub fn pick_system_face(family: &str, bold: bool) -> Option<(String, &'static [u8], u32)> {
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+    let info = db.faces().find(|info| {
+        info.families
+            .iter()
+            .any(|(fam, _)| fam.eq_ignore_ascii_case(family))
+            && if bold {
+                info.weight >= fontdb::Weight::BOLD
+            } else {
+                info.weight == fontdb::Weight::NORMAL
+            }
+    })?;
+    let (source, index) = db.face_source(info.id)?;
+    let data = match &source {
+        fontdb::Source::File(path) => std::fs::read(path).ok()?,
+        fontdb::Source::Binary(b) => b.as_ref().as_ref().to_vec(),
+        _ => return None,
+    };
+    let name = info
+        .families
+        .iter()
+        .find(|(fam, _)| fam.eq_ignore_ascii_case(family))
+        .map(|(f, _)| f.clone())
+        .unwrap_or_else(|| family.to_string());
+    let static_data: &'static [u8] = Box::leak(data.into_boxed_slice());
+    Some((name, static_data, index))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIXTURE: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../avalonia/src/COMTool.App/Assets/Fonts/NotoSansMonoCJKsc-Regular.otf"
+    );
+
+    fn fixture_fonts() -> Option<FontSet> {
+        let path = std::path::Path::new(FIXTURE);
+        if !path.exists() {
+            return None;
+        }
+        FontSet::load_files(&[path]).ok()
+    }
+
+    #[test]
+    fn egui_faces_expose_bytes_and_index() {
+        let Some(set) = fixture_fonts() else {
+            eprintln!("SKIP: fixture font not found at {FIXTURE}");
+            return;
+        };
+        let faces = set.egui_faces();
+        assert_eq!(faces.len(), set.len());
+        for f in &faces {
+            assert!(!f.data.is_empty());
+            assert!(!f.bold);
+            ttf_parser::Face::parse(f.data, f.index).expect("face 可解析");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pick_yahei_ui_faces_on_windows() {
+        let (name, data, index) =
+            pick_system_face("Microsoft YaHei UI", false).expect("Windows 应有 Microsoft YaHei UI");
+        assert!(name.eq_ignore_ascii_case("Microsoft YaHei UI"));
+        let face = ttf_parser::Face::parse(data, index).expect("可解析");
+        assert!(!face.post_script_name().to_string().contains("Bold"));
+        let (_, _, bold_index) =
+            pick_system_face("Microsoft YaHei UI", true).expect("应有 Bold face");
+        assert_ne!(bold_index, index);
     }
 }

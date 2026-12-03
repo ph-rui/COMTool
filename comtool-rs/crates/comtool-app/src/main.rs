@@ -50,8 +50,8 @@ fn main() {
         "comtool-rs",
         opts,
         Box::new(
-            move |_cc: &eframe::CreationContext| -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>> {
-                app::create_app(config_path.clone())
+            move |cc: &eframe::CreationContext| -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>> {
+                app::create_app(&cc.egui_ctx, config_path.clone())
                     .map(|a| Box::new(a) as Box<dyn eframe::App>)
                     .map_err(|e| Box::new(std::io::Error::other(e))
                         as Box<dyn std::error::Error + Send + Sync>)
