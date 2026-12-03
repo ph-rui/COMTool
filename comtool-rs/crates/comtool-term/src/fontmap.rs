@@ -424,8 +424,9 @@ mod tests {
         // index 相同可能来自不同文件（msyh.ttf / msyhbd.ttf），故以 data 指针身份判定是否同一 face。
         match pick_system_face("Microsoft YaHei UI", true) {
             Some((_, bold_data, bold_index)) => {
-                let same_face = bold_index == index
-                    && (bold_data as *const [u8]) == (data as *const [u8]);
+                // `ptr::eq` 显式比较地址与长度，避免新版 rustc 的
+                // `ambiguous_wide_pointer_comparisons` 告警。
+                let same_face = bold_index == index && std::ptr::eq(bold_data, data);
                 if same_face {
                     eprintln!(
                         "WARNING: bold 与 regular 解析到同一 face（file+index {index}）； \
