@@ -6,12 +6,54 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use egui::{Align, Align2, Color32, FontId, Layout, RichText, Sense, Stroke, StrokeKind, pos2};
+
 use crate::app::ComtoolApp;
 use crate::servers_ui::{ServerKind, ftp_default_username, local_ip};
 
-const ROW_HEIGHT: f32 = 26.0;
 const LABEL_W: f32 = 92.0;
 const FIELD_W: f32 = 300.0;
+
+// ── 左侧服务器列表：数值取自 C# `ServersManagementWindow.axaml` ──
+/// `Grid ColumnDefinitions="305,*"`。
+const LEFT_COL_W: f32 = 305.0;
+/// `Grid Height="40"`。
+const ROW_HEIGHT: f32 = 40.0;
+/// `Grid ColumnDefinitions="153,*"`。
+const NAME_COL_W: f32 = 153.0;
+/// 名称 `TextBlock Margin="25,0,0,0"`。
+const NAME_LEFT: f32 = 25.0;
+/// `Button.ServerButton Width/Height=22`。
+const ROW_BTN: f32 = 22.0;
+/// 按钮 `StackPanel Spacing="10"`。
+const ROW_BTN_GAP: f32 = 10.0;
+/// 底部按钮行：`Margin="0,34,0,33"` + `Height=27`。
+const FOOTER_H: f32 = 94.0;
+const OK_BTN_W: f32 = 70.0;
+const OK_BTN_H: f32 = 27.0;
+
+const GLYPH_PLAY: char = '\u{f04b}';
+const GLYPH_STOP: char = '\u{f28d}';
+const GLYPH_GEAR: char = '\u{f085}';
+const GLYPH_OK: char = '\u{f058}';
+
+const TEXT_RGB: [u8; 3] = [0x1a, 0x1a, 0x1a];
+const PLAY_RGB: [u8; 3] = [0x1e, 0x95, 0xf3];
+const STOP_RGB: [u8; 3] = [0x00, 0x81, 0x81];
+const GEAR_RGB: [u8; 3] = [0x00, 0x78, 0xd7];
+const PLAY_DISABLED_RGB: [u8; 3] = [0x75, 0xb0, 0xdf];
+const STOP_DISABLED_RGB: [u8; 3] = [0xc0, 0xc0, 0xc0];
+const BTN_FACE_RGB: [u8; 3] = [0xe1, 0xe1, 0xe1];
+const BTN_BORDER_RGB: [u8; 3] = [0xa0, 0xa0, 0xa0];
+const DISABLED_FACE_RGB: [u8; 3] = [0xcc, 0xcc, 0xcc];
+const DISABLED_BORDER_RGB: [u8; 3] = [0xbf, 0xbf, 0xbf];
+const GEAR_SELECTED_FACE_RGB: [u8; 3] = [0xff, 0xff, 0xff];
+const GEAR_SELECTED_BORDER_RGB: [u8; 3] = [0x00, 0x78, 0xd4];
+const GEAR_BORDER_RGB: [u8; 3] = [0xad, 0xad, 0xad];
+
+fn rgb(c: [u8; 3]) -> Color32 {
+    Color32::from_rgb(c[0], c[1], c[2])
+}
 
 pub fn draw_servers_window(app: &mut ComtoolApp, ctx: &egui::Context) {
     if !app.servers_open {
@@ -44,7 +86,10 @@ pub fn draw_servers_window(app: &mut ComtoolApp, ctx: &egui::Context) {
         if app.servers.any_running() {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
-        egui::CentralPanel::default().show(ctx, |ui| {
+        // C# 内容区从窗口客户区 (0,0) 开始；去掉 egui 中央面板默认 8px 内边距。
+        let style = ctx.style_of(ctx.theme());
+        let frame = egui::Frame::central_panel(&style).inner_margin(egui::Margin::same(0));
+        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
             draw_body(app, ui);
         });
     });
@@ -56,79 +101,198 @@ pub fn draw_servers_window(app: &mut ComtoolApp, ctx: &egui::Context) {
 }
 
 fn draw_body(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+    let body_h = (ui.available_height() - FOOTER_H).max(120.0);
     ui.horizontal_top(|ui| {
+        // C# 两列直接相邻，不留额外间距。
+        ui.spacing_mut().item_spacing.x = 0.0;
         ui.allocate_ui_with_layout(
-            egui::vec2(200.0, ui.available_height()),
-            egui::Layout::top_down(egui::Align::Min),
+            egui::vec2(LEFT_COL_W, body_h),
+            Layout::top_down(Align::Min),
             |ui| draw_rows(app, ui),
         );
-        ui.separator();
+        // C# `Grid ColumnDefinitions="305,*"` 两列之间没有分隔线。
         ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), ui.available_height()),
-            egui::Layout::top_down(egui::Align::Min),
+            egui::vec2(ui.available_width(), body_h),
+            Layout::top_down(Align::Min),
             |ui| draw_panel(app, ui),
         );
     });
+    draw_confirm_bar(app, ui);
 }
 
 fn draw_rows(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     let now = Instant::now();
-    ui.add_space(2.0);
+    // C# `ItemsControl Margin="0,11,0,0"`，行高 40、行间无额外间距。
+    ui.add_space(11.0);
+    ui.spacing_mut().item_spacing.y = 0.0;
     for kind in ServerKind::ALL {
         let running = app.servers.row(kind).running;
         let countdown = app.servers.countdown(kind, now);
         let selected = app.servers_selected == Some(kind);
 
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            let start = ui
-                .add_enabled(
-                    !running,
-                    egui::Button::new("▶").min_size(egui::vec2(22.0, 20.0)),
-                )
-                .on_hover_text("启动");
-            if start.clicked() {
-                app.servers.start(kind, &app.cfg);
-                app.save_servers_config();
-            }
-            let stop = ui
-                .add_enabled(
-                    running,
-                    egui::Button::new("■").min_size(egui::vec2(22.0, 20.0)),
-                )
-                .on_hover_text("停止");
-            if stop.clicked() {
-                app.servers.stop(kind);
-            }
-            if ui
-                .add(egui::Button::new("⚙").min_size(egui::vec2(22.0, 20.0)))
-                .on_hover_text("设置")
-                .clicked()
-            {
-                app.servers_selected = Some(kind);
-            }
-            if ui
-                .add_sized(
-                    [108.0, ROW_HEIGHT - 6.0],
-                    egui::Button::new(kind.label()).selected(selected),
-                )
-                .clicked()
-            {
-                app.servers_selected = Some(kind);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(seconds) = countdown {
-                    ui.label(egui::RichText::new(format!("({seconds})")).size(11.0));
-                }
-            });
-        });
+        ui.allocate_ui_with_layout(
+            egui::vec2(LEFT_COL_W, ROW_HEIGHT),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                // 行rect 先算好，最后显式推进游标：否则父级按内容高度（22）推进。
+                let row_rect =
+                    egui::Rect::from_min_size(ui.cursor().min, egui::vec2(LEFT_COL_W, ROW_HEIGHT));
+                ui.spacing_mut().item_spacing.x = 0.0;
+                // 名称列：153px 列内左边距 25，纯文本（C# 同，不参与点击）。
+                // `allocate_ui_with_layout` 只按内容推进游标，需占满 153px。
+                ui.allocate_ui_with_layout(
+                    egui::vec2(NAME_COL_W, ROW_HEIGHT),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.add_space(NAME_LEFT);
+                        ui.label(RichText::new(kind.label()).size(12.0).color(rgb(TEXT_RGB)));
+                        let rem = ui.available_size();
+                        if rem.x > 0.5 {
+                            ui.allocate_response(egui::vec2(rem.x, ROW_HEIGHT), Sense::hover());
+                        }
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    egui::vec2(LEFT_COL_W - NAME_COL_W, ROW_HEIGHT),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = ROW_BTN_GAP;
+                        let play = server_row_button(
+                            ui,
+                            GLYPH_PLAY,
+                            if running { PLAY_DISABLED_RGB } else { PLAY_RGB },
+                            if running {
+                                DISABLED_FACE_RGB
+                            } else {
+                                BTN_FACE_RGB
+                            },
+                            if running {
+                                DISABLED_BORDER_RGB
+                            } else {
+                                BTN_BORDER_RGB
+                            },
+                            1.0,
+                            !running,
+                            "启动",
+                        );
+                        if play.clicked() {
+                            app.servers.start(kind, &app.cfg);
+                            app.save_servers_config();
+                        }
+                        let stop = server_row_button(
+                            ui,
+                            GLYPH_STOP,
+                            if running { STOP_RGB } else { STOP_DISABLED_RGB },
+                            if running {
+                                BTN_FACE_RGB
+                            } else {
+                                DISABLED_FACE_RGB
+                            },
+                            if running {
+                                BTN_BORDER_RGB
+                            } else {
+                                DISABLED_BORDER_RGB
+                            },
+                            1.0,
+                            running,
+                            "停止",
+                        );
+                        if stop.clicked() {
+                            app.servers.stop(kind);
+                        }
+                        let gear = server_row_button(
+                            ui,
+                            GLYPH_GEAR,
+                            GEAR_RGB,
+                            if selected {
+                                GEAR_SELECTED_FACE_RGB
+                            } else {
+                                BTN_FACE_RGB
+                            },
+                            if selected {
+                                GEAR_SELECTED_BORDER_RGB
+                            } else {
+                                GEAR_BORDER_RGB
+                            },
+                            if selected { 2.0 } else { 1.0 },
+                            true,
+                            "设置",
+                        );
+                        if gear.clicked() {
+                            app.servers_selected = Some(kind);
+                        }
+                        // 倒计时：C# `HorizontalAlignment=Right Margin="0,0,10,0"`，
+                        // 与 40px 行垂直居中。用 painter 定位，避免嵌套布局偏移。
+                        if let Some(seconds) = countdown {
+                            ui.painter().text(
+                                pos2(row_rect.right() - 10.0, row_rect.center().y),
+                                Align2::RIGHT_CENTER,
+                                format!("({seconds})"),
+                                FontId::proportional(11.0),
+                                rgb(TEXT_RGB),
+                            );
+                        }
+                    },
+                );
+                ui.advance_cursor_after_rect(row_rect);
+            },
+        );
     }
+}
+
+/// 列表行按钮：自绘 22×22，便于精确复现 C# 的禁用面/边与齿轮选中态。
+#[allow(clippy::too_many_arguments)]
+fn server_row_button(
+    ui: &mut egui::Ui,
+    glyph: char,
+    icon: [u8; 3],
+    face: [u8; 3],
+    border: [u8; 3],
+    border_w: f32,
+    enabled: bool,
+    tooltip: &str,
+) -> egui::Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ROW_BTN, ROW_BTN), sense);
+    let face = if enabled && resp.hovered() {
+        let f = rgb(face);
+        Color32::from_rgb(
+            f.r().saturating_add(8),
+            f.g().saturating_add(8),
+            f.b().saturating_add(8),
+        )
+    } else {
+        rgb(face)
+    };
+    ui.painter().rect(
+        rect,
+        2.0,
+        face,
+        Stroke::new(border_w, rgb(border)),
+        StrokeKind::Inside,
+    );
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        glyph.to_string(),
+        FontId::new(10.0, egui::FontFamily::Name(crate::fonts::FA_FAMILY.into())),
+        rgb(icon),
+    );
+    let resp = if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
+    resp.on_hover_text(tooltip)
 }
 
 fn draw_panel(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     let Some(kind) = app.servers_selected else {
         draw_welcome(ui);
-        draw_confirm_bar(app, ui);
         return;
     };
 
@@ -151,32 +315,123 @@ fn draw_panel(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     ui.add_space(6.0);
     ui.label("服务器输出");
     draw_log(app, ui, kind);
-    draw_confirm_bar(app, ui);
 }
 
 fn draw_welcome(ui: &mut egui::Ui) {
-    let height = (ui.available_height() - 44.0).max(120.0);
+    // C# 右列 `Grid RowDefinitions="43,*"`：首行 43px 留白，
+    // 欢迎块在剩余区域垂直居中。
+    ui.add_space(43.0);
+    let height = ui.available_height().max(100.0);
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), height),
-        egui::Layout::top_down(egui::Align::Center),
+        Layout::left_to_right(Align::Center),
         |ui| {
-            ui.add_space(120.0);
-            ui.label(egui::RichText::new("欢迎使用").size(13.0));
-            ui.label(egui::RichText::new("COMTool 网络服务器").size(13.0));
+            ui.spacing_mut().item_spacing.x = 0.0;
+            // `StackPanel Width="292"`，两行 13px 文案居中。
+            ui.allocate_ui_with_layout(
+                egui::vec2(292.0, 40.0),
+                Layout::top_down(Align::Center),
+                |ui| {
+                    ui.label(RichText::new("欢迎使用").size(13.0).color(rgb(TEXT_RGB)));
+                    ui.label(
+                        RichText::new("COMTool 网络服务器")
+                            .size(13.0)
+                            .color(rgb(TEXT_RGB)),
+                    );
+                },
+            );
+            // `Canvas 120x100` 右对齐，右边距 52（外层 Grid 另有 20）。
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width().max(0.0), height),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    ui.add_space(72.0);
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(120.0, 100.0), Sense::hover());
+                    paint_network_icon(ui, rect);
+                },
+            );
         },
     );
 }
 
+/// C# 欢迎页网络图标：5 条 `#d5d9d9` 2.5px 连线 + 1 个 19px 中心圆
+/// `#3f4fa5` + 5 个 14px `#1fc3d8` 圆点。
+fn paint_network_icon(ui: &egui::Ui, rect: egui::Rect) {
+    let p = |x: f32, y: f32| pos2(rect.left() + x, rect.top() + y);
+    let line = Stroke::new(2.5, Color32::from_rgb(0xd5, 0xd9, 0xd9));
+    for (a, b) in [
+        ((60.0, 50.0), (60.0, 25.0)),
+        ((60.0, 50.0), (36.0, 33.0)),
+        ((60.0, 50.0), (81.0, 45.0)),
+        ((60.0, 50.0), (41.0, 73.0)),
+        ((60.0, 50.0), (75.0, 71.0)),
+    ] {
+        ui.painter().line_segment([p(a.0, a.1), p(b.0, b.1)], line);
+    }
+    ui.painter()
+        .circle_filled(p(60.0, 50.0), 9.5, Color32::from_rgb(0x3f, 0x4f, 0xa5));
+    for (x, y) in [
+        (60.0, 25.0),
+        (36.0, 33.0),
+        (81.0, 45.0),
+        (41.0, 73.0),
+        (75.0, 71.0),
+    ] {
+        ui.painter()
+            .circle_filled(p(x, y), 7.0, Color32::from_rgb(0x1f, 0xc3, 0xd8));
+    }
+}
+
 fn draw_confirm_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::BOTTOM), |ui| {
-        if ui
-            .add_sized([88.0, 26.0], egui::Button::new("确定"))
-            .clicked()
-        {
-            app.servers_open = false;
-            app.save_servers_config();
-        }
-    });
+    // C# 底栏：`Margin="0,34,0,33"`，70×27，水平居中，含 f058 勾图标。
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), FOOTER_H),
+        Layout::top_down(Align::Center),
+        |ui| {
+            ui.add_space(34.0);
+            let (rect, resp) =
+                ui.allocate_exact_size(egui::vec2(OK_BTN_W, OK_BTN_H), Sense::click());
+            let face = if resp.hovered() {
+                Color32::from_rgb(0xea, 0xea, 0xea)
+            } else {
+                rgb(BTN_FACE_RGB)
+            };
+            ui.painter().rect(
+                rect,
+                0.0,
+                face,
+                Stroke::new(1.0, rgb(BTN_BORDER_RGB)),
+                StrokeKind::Inside,
+            );
+            let cy = rect.center().y;
+            let icon_w = 11.0;
+            let gap = 6.0;
+            let text_font = FontId::proportional(12.0);
+            let galley = ui
+                .painter()
+                .layout_no_wrap("确定".to_owned(), text_font, rgb(TEXT_RGB));
+            let total = icon_w + gap + galley.size().x;
+            let start = rect.center().x - total / 2.0;
+            ui.painter().text(
+                pos2(start, cy),
+                Align2::LEFT_CENTER,
+                GLYPH_OK.to_string(),
+                FontId::new(11.0, egui::FontFamily::Name(crate::fonts::FA_FAMILY.into())),
+                Color32::from_rgb(0x2e, 0x7d, 0x32),
+            );
+            ui.painter().galley(
+                pos2(start + icon_w + gap, cy - galley.size().y / 2.0),
+                galley,
+                rgb(TEXT_RGB),
+            );
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            if resp.clicked() {
+                app.servers_open = false;
+                app.save_servers_config();
+            }
+        },
+    );
 }
 
 fn draw_root_row(ui: &mut egui::Ui, root: &mut String, browse_title: &str) {
@@ -472,4 +727,40 @@ fn pick_folder(title: &str, current: &str) -> Option<PathBuf> {
 #[cfg(not(windows))]
 fn pick_folder(_title: &str, _current: &str) -> Option<PathBuf> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_row_metrics_match_csharp() {
+        // C# `ServersManagementWindow.axaml`: 305 + 153 + 40 + 22/10 + 70x27 footer.
+        assert_eq!(LEFT_COL_W, 305.0);
+        assert_eq!(ROW_HEIGHT, 40.0);
+        assert_eq!(NAME_COL_W, 153.0);
+        assert_eq!(NAME_LEFT, 25.0);
+        assert_eq!(ROW_BTN, 22.0);
+        assert_eq!(ROW_BTN_GAP, 10.0);
+        assert_eq!(FOOTER_H, 34.0 + OK_BTN_H + 33.0);
+        assert_eq!((OK_BTN_W, OK_BTN_H), (70.0, 27.0));
+    }
+
+    #[test]
+    fn server_row_icons_and_colors_match_csharp() {
+        assert_eq!(GLYPH_PLAY, '\u{f04b}');
+        assert_eq!(GLYPH_STOP, '\u{f28d}');
+        assert_eq!(GLYPH_GEAR, '\u{f085}');
+        assert_eq!(GLYPH_OK, '\u{f058}');
+        assert_eq!(PLAY_RGB, [0x1e, 0x95, 0xf3]);
+        assert_eq!(STOP_RGB, [0x00, 0x81, 0x81]);
+        assert_eq!(GEAR_RGB, [0x00, 0x78, 0xd7]);
+        assert_eq!(PLAY_DISABLED_RGB, [0x75, 0xb0, 0xdf]);
+        assert_eq!(STOP_DISABLED_RGB, [0xc0, 0xc0, 0xc0]);
+        assert_eq!(DISABLED_FACE_RGB, [0xcc, 0xcc, 0xcc]);
+        assert_eq!(DISABLED_BORDER_RGB, [0xbf, 0xbf, 0xbf]);
+        assert_eq!(GEAR_SELECTED_FACE_RGB, [0xff, 0xff, 0xff]);
+        assert_eq!(GEAR_SELECTED_BORDER_RGB, [0x00, 0x78, 0xd4]);
+        assert_eq!(GEAR_BORDER_RGB, [0xad, 0xad, 0xad]);
+    }
 }

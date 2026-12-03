@@ -135,6 +135,43 @@ pub fn sftp_tool_icons() -> Vec<(char, [u8; 3], &'static str)> {
     ]
 }
 
+/// 工具条开关表（C# `SftpPane.axaml`：`f0c1` #00897b、`f06e` #607d8b，27×23）。
+pub fn sftp_toggle_icons() -> Vec<(char, [u8; 3], &'static str)> {
+    vec![
+        ('\u{f0c1}', [0x00, 0x89, 0x7b], "跟随符号链接"),
+        ('\u{f06e}', [0x60, 0x7d, 0x8b], "显示隐藏文件"),
+    ]
+}
+
+/// 工具条开关：checked #cfe3f7、hover #d8e6f5（C# `ToggleButton.SftpTool`）。
+fn sftp_toggle_btn(
+    ui: &mut egui::Ui,
+    glyph: char,
+    color: [u8; 3],
+    checked: bool,
+    tooltip: &str,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(27.0, 23.0), egui::Sense::click());
+    let bg = if checked {
+        Some(egui::Color32::from_rgb(0xcf, 0xe3, 0xf7))
+    } else if resp.hovered() {
+        Some(egui::Color32::from_rgb(0xd8, 0xe6, 0xf5))
+    } else {
+        None
+    };
+    if let Some(bg) = bg {
+        ui.painter().rect_filled(rect, 3.0, bg);
+    }
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        glyph.to_string(),
+        egui::FontId::new(12.0, egui::FontFamily::Name(crate::fonts::FA_FAMILY.into())),
+        egui::Color32::from_rgb(color[0], color[1], color[2]),
+    );
+    resp.on_hover_text(tooltip)
+}
+
 /// 工具条单个图标按钮（27×23）；不可用时图标变灰 #a8a8a8（C# 同）。
 fn sftp_tool_btn(
     ui: &mut egui::Ui,
@@ -252,19 +289,15 @@ fn draw_pane_body(
             acts.push(SftpAct::Perm(e));
         }
         sftp_sep(ui);
-        // 跟随符号链接/显示隐藏文件：C# 为图标 toggle，按 spec 保留复选框，文案对齐 C#。
-        if ui
-            .checkbox(&mut pane.follow_links, "跟随符号链接")
-            .on_hover_text("传输时跟随符号链接（关闭则跳过链接）")
-            .changed()
+        // 跟随符号链接/显示隐藏文件：图标 toggle，与 C# 同（27×23、checked 蓝底）。
+        let toggles = sftp_toggle_icons();
+        if sftp_toggle_btn(ui, toggles[0].0, toggles[0].1, pane.follow_links, toggles[0].2).clicked()
         {
-            // 仅影响后续传输
+            pane.follow_links = !pane.follow_links;
         }
-        if ui
-            .checkbox(&mut pane.show_hidden, "显示隐藏文件")
-            .on_hover_text("显示以 . 开头的隐藏文件")
-            .changed()
+        if sftp_toggle_btn(ui, toggles[1].0, toggles[1].1, pane.show_hidden, toggles[1].2).clicked()
         {
+            pane.show_hidden = !pane.show_hidden;
             pane.apply_entries();
         }
     });
@@ -720,6 +753,21 @@ mod tests {
         assert_eq!(icons[4], ('\u{f044}', [0x19, 0x76, 0xd2], "重命名"));
         assert_eq!(icons[5], ('\u{f014}', [0xc6, 0x28, 0x28], "删除"));
         assert_eq!(icons[6], ('\u{f084}', [0xf5, 0x7c, 0x00], "修改权限"));
+    }
+
+    #[test]
+    fn sftp_toggle_icons_match_csharp() {
+        // C# SftpPane.axaml：跟随链接 f0c1 / 显示隐藏 f06e，均为图标 toggle。
+        let toggles = sftp_toggle_icons();
+        assert_eq!(toggles.len(), 2);
+        assert_eq!(
+            toggles[0],
+            ('\u{f0c1}', [0x00, 0x89, 0x7b], "跟随符号链接")
+        );
+        assert_eq!(
+            toggles[1],
+            ('\u{f06e}', [0x60, 0x7d, 0x8b], "显示隐藏文件")
+        );
     }
 
     #[test]
