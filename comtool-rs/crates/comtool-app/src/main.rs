@@ -12,6 +12,32 @@ use comtool_app::app;
 
 use eframe::egui;
 
+/// C# 基准窗口（MainWindow.axaml:11-19）：默认 850×500、最小 500×320、
+/// 标题 "COMTool v0.01"、图标用 C# logo（同一素材转 256×256 PNG 内嵌）。
+/// C# 同样不持久化窗口几何，每次启动都是该尺寸。
+fn base_viewport() -> egui::ViewportBuilder {
+    let mut b = egui::ViewportBuilder::default()
+        .with_inner_size([850.0, 500.0])
+        .with_min_inner_size([500.0, 320.0])
+        .with_title("COMTool v0.01");
+    if let Some(icon) = window_icon() {
+        b = b.with_icon(icon);
+    }
+    b
+}
+
+/// 解析内嵌 logo；失败时返回 None（退回 egui 默认图标）。
+fn window_icon() -> Option<egui::IconData> {
+    let img = image::load_from_memory(include_bytes!("../assets/logo-256.png")).ok()?;
+    let rgba = img.into_rgba8();
+    let (w, h) = (rgba.width() as u32, rgba.height() as u32);
+    Some(egui::IconData {
+        rgba: rgba.into_raw(),
+        width: w,
+        height: h,
+    })
+}
+
 fn main() {
     if std::env::args().any(|a| a == "--selftest-smoke") {
         std::process::exit(comtool_app::smoke::run());
@@ -41,9 +67,8 @@ fn main() {
         });
     let opts = eframe::NativeOptions {
         renderer,
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 800.0])
-            .with_title("COMTool (Rust)"),
+        viewport: base_viewport(),
+        centered: true,
         ..Default::default()
     };
     let result = eframe::run_native(
@@ -61,5 +86,19 @@ fn main() {
     if let Err(e) = result {
         eprintln!("eframe error: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod viewport_tests {
+    use super::*;
+
+    #[test]
+    fn base_viewport_matches_csharp() {
+        let v = base_viewport();
+        assert_eq!(v.inner_size, Some(egui::emath::Vec2::new(850.0, 500.0)));
+        assert_eq!(v.min_inner_size, Some(egui::emath::Vec2::new(500.0, 320.0)));
+        assert_eq!(v.title.as_deref(), Some("COMTool v0.01"));
+        assert!(v.icon.is_some());
     }
 }

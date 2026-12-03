@@ -193,6 +193,42 @@ fn state_color(state: ConnState) -> egui::Color32 {
     }
 }
 
+/// 轨道宽度与按钮高度（C# `AppStyles.axaml` RailButton：Width=40 Height=44）。
+pub const RAIL_W: f32 = 40.0;
+pub const RAIL_BTN_H: f32 = 44.0;
+/// rail 图标字形与颜色（C# `SessionSidebar.axaml`：FontAwesome、FontSize=16）。
+pub const RAIL_GLYPH_SESSIONS: char = '\u{f005}';
+pub const RAIL_GLYPH_TOOLS: char = '\u{f7d9}';
+pub const RAIL_GLYPH_MACROS: char = '\u{f1d8}';
+pub const RAIL_GLYPH_SFTP: char = '\u{f57d}';
+pub const RAIL_COLOR_SESSIONS: [u8; 3] = [0xf2, 0xb0, 0x1e];
+pub const RAIL_COLOR_TOOLS: [u8; 3] = [0xe8, 0x73, 0x4a];
+pub const RAIL_COLOR_MACROS: [u8; 3] = [0x2f, 0x7e, 0xd8];
+pub const RAIL_COLOR_SFTP: [u8; 3] = [0xff, 0x98, 0x00];
+
+/// rail 按钮：FontAwesome 16px 字形 + 固定类型色，选中/悬停底色由主题给出（C# 同）。
+fn rail_button(
+    ui: &mut egui::Ui,
+    glyph: char,
+    color: [u8; 3],
+    active: bool,
+    rail_bg: egui::Color32,
+    rail_active: egui::Color32,
+) -> egui::Response {
+    let text = egui::RichText::new(glyph.to_string())
+        .font(egui::FontId::new(
+            16.0,
+            egui::FontFamily::Name(crate::fonts::FA_FAMILY.into()),
+        ))
+        .color(egui::Color32::from_rgb(color[0], color[1], color[2]));
+    ui.add_sized(
+        [RAIL_W, RAIL_BTN_H],
+        egui::Button::new(text)
+            .fill(if active { rail_active } else { rail_bg })
+            .stroke(egui::Stroke::NONE),
+    )
+}
+
 /// 侧栏最左 40 px 轨道：会话列表 / 工具页 / 宏页。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum SidebarTab {
@@ -222,74 +258,62 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     panel.show(ui, |ui| {
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(
-                egui::vec2(36.0, ui.available_height()),
+                egui::vec2(RAIL_W, ui.available_height()),
                 egui::Layout::top_down(egui::Align::Center),
                 |ui| {
                     ui.painter().rect_filled(ui.max_rect(), 0.0, rail_bg);
-                    if ui
-                        .add_sized(
-                            [32.0, 28.0],
-                            egui::Button::new(egui::RichText::new("≡").size(18.0))
-                                .fill(if app.sidebar_tab == SidebarTab::Sessions {
-                                    rail_active
-                                } else {
-                                    rail_bg
-                                })
-                                .stroke(egui::Stroke::NONE),
-                        )
-                        .on_hover_text("会话（保存的会话列表）")
-                        .clicked()
+                    if rail_button(
+                        ui,
+                        RAIL_GLYPH_SESSIONS,
+                        RAIL_COLOR_SESSIONS,
+                        app.sidebar_tab == SidebarTab::Sessions,
+                        rail_bg,
+                        rail_active,
+                    )
+                    .on_hover_text("会话（保存的会话列表）")
+                    .clicked()
                     {
                         app.sidebar_tab = SidebarTab::Sessions;
                     }
-                    if ui
-                        .add_sized(
-                            [32.0, 28.0],
-                            egui::Button::new(egui::RichText::new("⚙").size(16.0))
-                                .fill(if app.sidebar_tab == SidebarTab::Tools {
-                                    rail_active
-                                } else {
-                                    rail_bg
-                                })
-                                .stroke(egui::Stroke::NONE),
-                        )
-                        .on_hover_text("工具（网络服务器/扫描仪）")
-                        .clicked()
+                    if rail_button(
+                        ui,
+                        RAIL_GLYPH_TOOLS,
+                        RAIL_COLOR_TOOLS,
+                        app.sidebar_tab == SidebarTab::Tools,
+                        rail_bg,
+                        rail_active,
+                    )
+                    .on_hover_text("工具（网络服务器/扫描仪）")
+                    .clicked()
                     {
                         app.sidebar_tab = SidebarTab::Tools;
                     }
-                    // C# rail 的「SSH browser」图标：只有选中 SSH tab 且已连接时出现。
-                    let sftp_visible = crate::sftp_ui::sftp_rail_visible(app.tabs.get(app.active));
-                    if ui
-                        .add_sized(
-                            [32.0, 28.0],
-                            egui::Button::new(egui::RichText::new("▶").size(13.0))
-                                .fill(if app.sidebar_tab == SidebarTab::Macros {
-                                    rail_active
-                                } else {
-                                    rail_bg
-                                })
-                                .stroke(egui::Stroke::NONE),
-                        )
-                        .on_hover_text("宏（命令一键发送）")
-                        .clicked()
+                    if rail_button(
+                        ui,
+                        RAIL_GLYPH_MACROS,
+                        RAIL_COLOR_MACROS,
+                        app.sidebar_tab == SidebarTab::Macros,
+                        rail_bg,
+                        rail_active,
+                    )
+                    .on_hover_text("宏（命令一键发送）")
+                    .clicked()
                     {
                         app.sidebar_tab = SidebarTab::Macros;
                     }
+                    // C# rail 的「SSH browser」图标：只有选中 SSH tab 且已连接时出现。
+                    let sftp_visible = crate::sftp_ui::sftp_rail_visible(app.tabs.get(app.active));
                     if sftp_visible
-                        && ui
-                            .add_sized(
-                                [32.0, 28.0],
-                                egui::Button::new(egui::RichText::new("SF").size(11.0))
-                                    .fill(if app.sidebar_tab == SidebarTab::SshBrowser {
-                                        rail_active
-                                    } else {
-                                        rail_bg
-                                    })
-                                    .stroke(egui::Stroke::NONE),
-                            )
-                            .on_hover_text("SSH 浏览器（SFTP 文件）")
-                            .clicked()
+                        && rail_button(
+                            ui,
+                            RAIL_GLYPH_SFTP,
+                            RAIL_COLOR_SFTP,
+                            app.sidebar_tab == SidebarTab::SshBrowser,
+                            rail_bg,
+                            rail_active,
+                        )
+                        .on_hover_text("SSH 浏览器（SFTP 文件）")
+                        .clicked()
                     {
                         app.sidebar_tab = SidebarTab::SshBrowser;
                     }
@@ -759,5 +783,20 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(macro_row_text(&plain), ("plain".into(), None));
+    }
+
+    #[test]
+    fn rail_icons_and_geometry_match_csharp() {
+        // 字形/颜色/几何均出自 C# SessionSidebar.axaml + AppStyles.axaml（spec §3.2）
+        assert_eq!(RAIL_GLYPH_SESSIONS, '\u{f005}');
+        assert_eq!(RAIL_GLYPH_TOOLS, '\u{f7d9}');
+        assert_eq!(RAIL_GLYPH_MACROS, '\u{f1d8}');
+        assert_eq!(RAIL_GLYPH_SFTP, '\u{f57d}');
+        assert_eq!(RAIL_COLOR_SESSIONS, [0xf2, 0xb0, 0x1e]);
+        assert_eq!(RAIL_COLOR_TOOLS, [0xe8, 0x73, 0x4a]);
+        assert_eq!(RAIL_COLOR_MACROS, [0x2f, 0x7e, 0xd8]);
+        assert_eq!(RAIL_COLOR_SFTP, [0xff, 0x98, 0x00]);
+        assert_eq!(RAIL_W, 40.0);
+        assert_eq!(RAIL_BTN_H, 44.0);
     }
 }

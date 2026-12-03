@@ -1,2 +1,4 @@
 /target
 **/*.png
+# 例外：随版本管理的 UI 资产（窗口图标）
+!crates/comtool-app/assets/logo-256.png
