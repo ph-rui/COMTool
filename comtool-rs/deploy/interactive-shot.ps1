@@ -1,7 +1,20 @@
-# Interactive-session screenshot with diagnostics (run via scheduled task in user console session).
-# ASCII-only file (PS 5.1 reads BOM-less .ps1 as CP936; non-ASCII can corrupt parsing).
-# Only comtool-app.exe is killed; COMTool.App.exe (user C# TUI) is never touched.
-param([string]$Tag = "diag")
+# Interactive-session screenshot for UI-fix acceptance (session 1).
+# ASCII-only (PS 5.1 reads BOM-less .ps1 as CP936).
+# Params (all optional):
+#   -Tag      output/log name suffix (default: shot)
+#   -EnvVars  ';'-separated KEY=VALUE pairs exported before launch
+#   -Cfg      config.json path to pass via --config (empty = app default)
+#   -Settle   seconds to wait after window appears (default 4)
+#   -Title    if set, capture the top-level window with this exact title
+#             (instead of the first window of the launched PID)
+# Launches comtool-app.exe, finds its window by PID, captures, kills that PID only.
+param(
+    [string]$Tag = "shot",
+    [string]$EnvVars = "",
+    [string]$Cfg = "",
+    [int]$Settle = 4,
+    [string]$Title = ""
+)
 
 Add-Type -AssemblyName System.Drawing
 Add-Type @'
@@ -9,7 +22,6 @@ using System;
 using System.Text;
 using System.Runtime.InteropServices;
 public class W32 {
-    [DllImport("user32.dll")] public static extern IntPtr FindWindow(string c, string n);
     [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Rt, B; }
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
@@ -19,11 +31,24 @@ public class W32 {
     [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    public static IntPtr ByTitleContains(string sub) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((h, l) => {
+            uint p; GetWindowThreadProcessId(h, out p);
+            if (!IsWindowVisible(h)) return true;
+            var sb = new StringBuilder(256);
+            GetWindowText(h, sb, 256);
+            if (sb.Length > 0 && sb.ToString().IndexOf(sub, StringComparison.OrdinalIgnoreCase) >= 0) {
+                found = h; return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
     public static IntPtr ByPid(uint pid) {
         IntPtr found = IntPtr.Zero;
         EnumWindows((h, l) => {
-            uint p;
-            GetWindowThreadProcessId(h, out p);
+            uint p; GetWindowThreadProcessId(h, out p);
             if (p == pid && IsWindowVisible(h)) {
                 var sb = new StringBuilder(256);
                 GetWindowText(h, sb, 256);
@@ -33,111 +58,88 @@ public class W32 {
         }, IntPtr.Zero);
         return found;
     }
-    public static System.Collections.Generic.List<string> All() {
-        var list = new System.Collections.Generic.List<string>();
-        EnumWindows((h, l) => {
-            var sb = new StringBuilder(256);
-            GetWindowText(h, sb, 256);
-            if (sb.Length > 0) {
-                uint pid;
-                GetWindowThreadProcessId(h, out pid);
-                list.Add((IsWindowVisible(h) ? "V " : "H ") + "pid=" + pid + " " + sb.ToString());
-            }
-            return true;
-        }, IntPtr.Zero);
-        return list;
-    }
 }
 '@
-$log = "D:\Users\zhangrui\vm-rust-shot-interactive.log"
+$log = "D:\Users\zhangrui\shot-$Tag.log"
 Remove-Item $log -ErrorAction SilentlyContinue
 function W($m) { [System.IO.File]::AppendAllText($log, "$m`n", (New-Object System.Text.UTF8Encoding $false)) }
+try {
+    W ("start tag=$Tag env='$EnvVars' cfg='$Cfg' settle=$Settle")
+} catch {
+    # fallback to %TEMP% if the log dir is not writable
+    $log = $env:TEMP + "\shot-$Tag.log"
+    function W($m) { [System.IO.File]::AppendAllText($log, "$m`n", (New-Object System.Text.UTF8Encoding $false)) }
+    W ("start(tag=$Tag) err=$($_.Exception.Message)")
+}
 
 $appdir = "C:\Users\zhangrui\COMTool-Rust"
 $exe = Join-Path $appdir "comtool-app.exe"
 Set-Location $appdir
-taskkill /f /im comtool-app.exe 2>$null | Out-Null
-Start-Sleep -Seconds 1
 Remove-Item Env:EFRAME_SCREENSHOT_TO -ErrorAction SilentlyContinue
-
-function Sample-Proc([int]$id) {
-    try {
-        $p = Get-Process -Id $id -ErrorAction Stop
-        return ("cpu=" + [math]::Round($p.CPU, 2) + "s threads=" + $p.Threads.Count + " ws=" + [math]::Round($p.WorkingSet64 / 1MB, 1) + "MB")
-    } catch { return "process gone" }
+# Remove demo/render env from previous runs, then apply requested ones
+foreach ($k in "COMTOOL_RS_DEMO_OPEN","COMTOOL_RS_DEMO_ABOUT","COMTOOL_RS_DEMO_MACRO_EDIT","COMTOOL_RS_DEMO_SFTP","COMTOOL_RS_DEMO_SERVERS","COMTOOL_RS_RENDERER") {
+    Remove-Item "Env:$k" -ErrorAction SilentlyContinue
+}
+$env:COMTOOL_RS_RENDERER = "wgpu"
+if ($EnvVars) {
+    foreach ($kv in ($EnvVars -split ';')) {
+        $eq = $kv.IndexOf('=')
+        if ($eq -gt 0) {
+            $k = $kv.Substring(0, $eq)
+            $v = $kv.Substring($eq + 1)
+            Set-Item "Env:$k" $v
+            W ("set env $k = $v")
+        }
+    }
 }
 
-W ("session id=" + (Get-Process -Id $PID).SessionId + " user=" + $env:USERNAME + " tag=" + $Tag)
-$env:COMTOOL_RS_RENDERER = "wgpu"
-$env:COMTOOL_RS_DEMO_OPEN = "local"
-$cfg = "D:\Users\zhangrui\comtool-rs\shot-local-config.json"
-Remove-Item $cfg -ErrorAction SilentlyContinue
+# PS 5.1: -ArgumentList with an empty array throws a parameter-validation
+# error, so use splatting and only add ArgumentList when needed.
+# NOTE: keep this file ASCII-only (PS 5.1 reads BOM-less .ps1 as CP936).
+$sp = @{
+    FilePath = $exe
+    WorkingDirectory = $appdir
+    PassThru = $true
+    RedirectStandardOutput = "$appdir\app-stdout.log"
+    RedirectStandardError = "$appdir\app-stderr.log"
+}
+if ($Cfg) {
+    # Keep $Cfg: the app reads it at startup; the driver re-uploads it fresh each run.
+    $sp.ArgumentList = @("--config", $Cfg)
+}
 Remove-Item "$appdir\app-stdout.log","$appdir\app-stderr.log" -ErrorAction SilentlyContinue
-$proc = Start-Process -FilePath $exe -ArgumentList @("--config", $cfg) -WorkingDirectory $appdir -PassThru `
-    -RedirectStandardOutput "$appdir\app-stdout.log" -RedirectStandardError "$appdir\app-stderr.log"
-W ("launched pid=" + $proc.Id + " renderer=wgpu open=local cfg=" + $cfg)
+$proc = Start-Process @sp
+W ("session=" + (Get-Process -Id $PID).SessionId + " tag=$Tag pid=" + $proc.Id)
 
 $hwnd = [IntPtr]::Zero
-for ($i = 0; $i -lt 45; $i++) {
-    Start-Sleep -Seconds 2
-    $hwnd = [W32]::ByPid($proc.Id)
-    if ($hwnd -ne [IntPtr]::Zero) {
-        W ("window found by pid at t=" + (($i + 1) * 2) + "s")
-        break
-    }
-    if ($proc.HasExited) {
-        W ("app exited code=" + $proc.ExitCode + " at t=" + (($i + 1) * 2) + "s")
-        break
-    }
-    if ($i -eq 4)  { W ("t=10s " + (Sample-Proc $proc.Id)) }
-    if ($i -eq 14) {
-        W ("t=30s " + (Sample-Proc $proc.Id))
-        $win = [WEnum]::All()
-        W ("windows at t=30s: count=" + $win.Count)
-        $win | Select-Object -First 25 | ForEach-Object { W $_ }
-    }
-    if ($i -eq 29) {
-        W ("t=60s " + (Sample-Proc $proc.Id))
-        $win = [WEnum]::All()
-        W ("windows at t=60s: count=" + $win.Count)
-        $win | Select-Object -First 25 | ForEach-Object { W $_ }
-    }
+for ($i = 0; $i -lt 60; $i++) {
+    Start-Sleep -Seconds 1
+    if ($Title) { $hwnd = [W32]::ByTitleContains($Title) } else { $hwnd = [W32]::ByPid($proc.Id) }
+    if ($hwnd -ne [IntPtr]::Zero) { W ("window found t=$($i+1)s title='$Title'"); break }
+    if ($proc.HasExited) { W ("app exited code=" + $proc.ExitCode + " t=$($i+1)s"); break }
 }
-
 if ($hwnd -ne [IntPtr]::Zero) {
     [void][W32]::ShowWindow($hwnd, 9)
     [void][W32]::SetForegroundWindow($hwnd)
-    Start-Sleep -Seconds 4
+    Start-Sleep -Seconds $Settle
     $r = New-Object W32+R
     [void][W32]::GetWindowRect($hwnd, [ref]$r)
-    $w = $r.Rt - $r.L
-    $h = $r.B - $r.T
+    $w = $r.Rt - $r.L; $h = $r.B - $r.T
     $bmp = New-Object System.Drawing.Bitmap($w, $h)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.CopyFromScreen($r.L, $r.T, 0, 0, (New-Object System.Drawing.Size($w, $h)))
     $g.Dispose()
-    $out = Join-Path $appdir "comtool-rust-shot.png"
+    $out = "D:\Users\zhangrui\shot-$Tag.png"
+    Remove-Item $out -ErrorAction SilentlyContinue
     $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
     $bmp.Dispose()
-    W ("SHOT-OK-INTERACTIVE {0}x{1} -> {2}" -f $w, $h, $out)
-    Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-    exit 0
+    W ("SHOT-OK ${w}x${h} -> $out")
+} else {
+    W "SHOT-FAIL no-window"
 }
-
-if (-not $proc.HasExited) {
-    W ("final state: " + (Sample-Proc $proc.Id))
-    $win = [WEnum]::All()
-    W ("all windows: count=" + $win.Count)
-    $win | Select-Object -First 30 | ForEach-Object { W $_ }
-    Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-}
+Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
 if (Test-Path "$appdir\app-stderr.log") {
-    W "--- app-stderr ---"
-    Get-Content "$appdir\app-stderr.log" -TotalCount 60 | ForEach-Object { W $_ }
+    Get-Content "$appdir\app-stderr.log" -TotalCount 20 | ForEach-Object { W ("stderr: $_") }
 }
-if (Test-Path "$appdir\app-stdout.log") {
-    W "--- app-stdout ---"
-    Get-Content "$appdir\app-stdout.log" -TotalCount 20 | ForEach-Object { W $_ }
-}
-W "SHOT-FAIL-INTERACTIVE-2"
-exit 2
+W "DONE"
+exit 0
