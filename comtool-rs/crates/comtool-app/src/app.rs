@@ -3121,7 +3121,7 @@ impl ComtoolApp {
                     let open_btn = egui::Button::new(
                         egui::RichText::new("OPEN").color(egui::Color32::WHITE),
                     )
-                    .fill(self.theme.accent);
+                    .fill(self.theme.open_btn);
                     if ui
                         .add_sized([ui.available_width(), 28.0], open_btn)
                         .clicked()
@@ -3421,20 +3421,29 @@ pub fn show_empty_add_button(app: &mut ComtoolApp, ui: &mut egui::Ui) {
 
 fn new_session_button(ui: &mut egui::Ui, app: &mut ComtoolApp, size: f32, radius: u8, glyph_size: f32) {
     // 加号用 FontAwesome f067 字形（C# 同款，白色）。
-    let btn = egui::Button::new(
-        egui::RichText::new("\u{f067}")
-            .font(egui::FontId::new(
-                glyph_size,
-                egui::FontFamily::Name(crate::fonts::FA_FAMILY.into()),
-            ))
-            .color(egui::Color32::WHITE),
-    )
-    .fill(app.theme.accent)
-    .corner_radius(radius)
-    .stroke(egui::Stroke::NONE)
-    .min_size(egui::vec2(size, size));
-    egui::menu::MenuButton::from_button(btn).ui(ui, |ui| {
-        new_session_menu_items(app, ui);
+    // C# EmptyAddButton/SidebarAddButton：常态 AccentBrush、hover AccentHoverBrush。
+    // 0.37 的 Button.fill() 不区分状态，用 scope 覆盖各状态 weak_bg_fill 实现 hover 变色。
+    ui.scope(|ui| {
+        {
+            let v = ui.visuals_mut();
+            v.widgets.inactive.weak_bg_fill = app.theme.accent;
+            v.widgets.hovered.weak_bg_fill = app.theme.accent_hover;
+            v.widgets.active.weak_bg_fill = app.theme.accent_hover;
+        }
+        let btn = egui::Button::new(
+            egui::RichText::new("\u{f067}")
+                .font(egui::FontId::new(
+                    glyph_size,
+                    egui::FontFamily::Name(crate::fonts::FA_FAMILY.into()),
+                ))
+                .color(egui::Color32::WHITE),
+        )
+        .corner_radius(radius)
+        .stroke(egui::Stroke::NONE)
+        .min_size(egui::vec2(size, size));
+        egui::menu::MenuButton::from_button(btn).ui(ui, |ui| {
+            new_session_menu_items(app, ui);
+        });
     });
 }
 

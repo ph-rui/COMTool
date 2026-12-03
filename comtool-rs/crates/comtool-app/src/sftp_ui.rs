@@ -112,6 +112,66 @@ pub fn draw_sftp_pane(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     }
 }
 
+/// SFTP 工具条图标表（C# `SftpPane.axaml`：FontAwesome 12px 类型色；
+/// 按钮 27×23、透明底、hover #d8e6f5、disabled 图标 #a8a8a8）。
+pub fn sftp_tool_icons() -> Vec<(char, [u8; 3], &'static str)> {
+    vec![
+        ('\u{f021}', [0x2e, 0x7d, 0x32], "刷新当前目录"),
+        ('\u{f019}', [0x19, 0x76, 0xd2], "下载到本地"),
+        ('\u{f093}', [0x19, 0x76, 0xd2], "上传到当前文件夹"),
+        ('\u{f07b}', [0xf9, 0xa8, 0x25], "新建文件夹"),
+        ('\u{f044}', [0x19, 0x76, 0xd2], "重命名"),
+        ('\u{f014}', [0xc6, 0x28, 0x28], "删除"),
+        ('\u{f084}', [0xf5, 0x7c, 0x00], "修改权限"),
+    ]
+}
+
+/// 工具条单个图标按钮（27×23）；不可用时图标变灰 #a8a8a8（C# 同）。
+fn sftp_tool_btn(
+    ui: &mut egui::Ui,
+    glyph: char,
+    color: [u8; 3],
+    enabled: bool,
+    tooltip: &str,
+) -> egui::Response {
+    let (rect, resp0) = ui.allocate_exact_size(egui::vec2(27.0, 23.0), egui::Sense::hover());
+    let resp = if enabled {
+        resp0.interact(egui::Sense::click())
+    } else {
+        resp0
+    };
+    if resp.hovered() && enabled {
+        ui.painter()
+            .rect_filled(rect, 3.0, egui::Color32::from_rgb(0xd8, 0xe6, 0xf5));
+    }
+    let icon_color = if enabled {
+        egui::Color32::from_rgb(color[0], color[1], color[2])
+    } else {
+        egui::Color32::from_rgb(0xa8, 0xa8, 0xa8)
+    };
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        glyph.to_string(),
+        egui::FontId::new(12.0, egui::FontFamily::Name(crate::fonts::FA_FAMILY.into())),
+        icon_color,
+    );
+    resp.on_hover_text(tooltip)
+}
+
+/// 工具条分隔线（C#：1×15 #d4d4d4）。
+fn sftp_sep(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(7.0, 15.0), egui::Sense::hover());
+    let x = rect.center().x;
+    ui.painter().line_segment(
+        [
+            egui::pos2(x, rect.center().y - 7.0),
+            egui::pos2(x, rect.center().y + 7.0),
+        ],
+        egui::Stroke::new(1.0, egui::Color32::from_rgb(0xd4, 0xd4, 0xd4)),
+    );
+}
+
 fn draw_pane_body(
     pane: &mut SftpPane,
     ui: &mut egui::Ui,
@@ -119,39 +179,24 @@ fn draw_pane_body(
 ) -> Vec<SftpAct> {
     let mut acts: Vec<SftpAct> = Vec::new();
 
-    // ── 工具条（C# 图标行 → 文本按钮，tooltip 对齐 C# 中文提示）──
+    // ── 工具条（C# SftpPane.axaml 同款：纯图标行 + 分隔线 + 两个开关）──
     ui.horizontal_wrapped(|ui| {
-        ui.set_height(26.0);
+        ui.set_height(23.0);
         let ready = pane.is_ready();
-        if ui
-            .add_enabled(ready && !pane.transferring, egui::Button::new("刷新"))
-            .on_hover_text("刷新当前文件夹列表")
-            .clicked()
+        if sftp_tool_btn(ui, '\u{f021}', [0x2e, 0x7d, 0x32], ready && !pane.transferring, "刷新当前目录").clicked()
         {
             pane.refresh();
         }
-        if ui
-            .add_enabled(
-                ready && !pane.transferring && pane.selected.is_some(),
-                egui::Button::new("下载"),
-            )
-            .on_hover_text("下载选中条目到本地目录")
-            .clicked()
+        if sftp_tool_btn(ui, '\u{f019}', [0x19, 0x76, 0xd2], ready && !pane.transferring && pane.selected.is_some(), "下载到本地").clicked()
         {
             acts.push(download_target_request());
         }
-        if ui
-            .add_enabled(ready && !pane.transferring, egui::Button::new("上传"))
-            .on_hover_text("上传到当前文件夹")
-            .clicked()
+        if sftp_tool_btn(ui, '\u{f093}', [0x19, 0x76, 0xd2], ready && !pane.transferring, "上传到当前文件夹").clicked()
         {
             acts.push(SftpAct::UploadFiles(vec![])); // 空 = 触发文件选择流程
         }
-        ui.separator();
-        if ui
-            .add_enabled(ready, egui::Button::new("新建文件夹"))
-            .on_hover_text("在当前文件夹新建文件夹")
-            .clicked()
+        sftp_sep(ui);
+        if sftp_tool_btn(ui, '\u{f07b}', [0xf9, 0xa8, 0x25], ready, "新建文件夹").clicked()
         {
             pane.prompt = Some(crate::sftp_pane::Prompt {
                 mode: PromptMode::NewFolder,
@@ -161,13 +206,7 @@ fn draw_pane_body(
                 text: String::new(),
             });
         }
-        if ui
-            .add_enabled(
-                ready && pane.selected.is_some(),
-                egui::Button::new("重命名"),
-            )
-            .on_hover_text("重命名选中条目")
-            .clicked()
+        if sftp_tool_btn(ui, '\u{f044}', [0x19, 0x76, 0xd2], ready && pane.selected.is_some(), "重命名").clicked()
             && let Some(e) = pane.selected_entry().cloned()
         {
             pane.prompt = Some(crate::sftp_pane::Prompt {
@@ -178,22 +217,18 @@ fn draw_pane_body(
                 text: e.name,
             });
         }
-        let del_label = if pane.delete_armed {
-            "确认删除?"
+        // 删除：二次确认（armed）时图标转红 #c00000（C# SftpTool.Armed 同）。
+        let del_color: [u8; 3] = if pane.delete_armed {
+            [0xc0, 0x00, 0x00]
+        } else {
+            [0xc6, 0x28, 0x28]
+        };
+        if sftp_tool_btn(ui, '\u{f014}', del_color, ready && pane.selected.is_some(), if pane.delete_armed {
+            "再次点击确认删除（目录含内容一并删除）"
         } else {
             "删除"
-        };
-        if ui
-            .add_enabled(
-                ready && pane.selected.is_some(),
-                egui::Button::new(del_label),
-            )
-            .on_hover_text(if pane.delete_armed {
-                "再次点击确认删除（目录含内容一并删除）"
-            } else {
-                "删除选中条目"
-            })
-            .clicked()
+        })
+        .clicked()
         {
             if pane.delete_armed {
                 pane.delete_armed = false;
@@ -202,24 +237,22 @@ fn draw_pane_body(
                 pane.delete_armed = true;
             }
         }
-        if ui
-            .add_enabled(ready && pane.selected.is_some(), egui::Button::new("权限"))
-            .on_hover_text("修改权限")
-            .clicked()
+        if sftp_tool_btn(ui, '\u{f084}', [0xf5, 0x7c, 0x00], ready && pane.selected.is_some(), "修改权限").clicked()
             && let Some(e) = pane.selected_entry().cloned()
         {
             acts.push(SftpAct::Perm(e));
         }
-        ui.separator();
+        sftp_sep(ui);
+        // 跟随符号链接/显示隐藏文件：C# 为图标 toggle，按 spec 保留复选框，文案对齐 C#。
         if ui
-            .checkbox(&mut pane.follow_links, "跟随链接")
+            .checkbox(&mut pane.follow_links, "跟随符号链接")
             .on_hover_text("传输时跟随符号链接（关闭则跳过链接）")
             .changed()
         {
             // 仅影响后续传输
         }
         if ui
-            .checkbox(&mut pane.show_hidden, "隐藏文件")
+            .checkbox(&mut pane.show_hidden, "显示隐藏文件")
             .on_hover_text("显示以 . 开头的隐藏文件")
             .changed()
         {
@@ -663,6 +696,20 @@ mod tests {
         tab.status = ConnStatus::Open;
         assert!(sftp_rail_visible(Some(&tab)));
         assert!(!sftp_rail_visible(None));
+    }
+
+    #[test]
+    fn sftp_tool_icons_match_csharp() {
+        // C# SftpPane.axaml 工具栏：字形 / 类型色 / tooltip（含分隔线位置）
+        let icons = sftp_tool_icons();
+        assert_eq!(icons.len(), 7);
+        assert_eq!(icons[0], ('\u{f021}', [0x2e, 0x7d, 0x32], "刷新当前目录"));
+        assert_eq!(icons[1], ('\u{f019}', [0x19, 0x76, 0xd2], "下载到本地"));
+        assert_eq!(icons[2], ('\u{f093}', [0x19, 0x76, 0xd2], "上传到当前文件夹"));
+        assert_eq!(icons[3], ('\u{f07b}', [0xf9, 0xa8, 0x25], "新建文件夹"));
+        assert_eq!(icons[4], ('\u{f044}', [0x19, 0x76, 0xd2], "重命名"));
+        assert_eq!(icons[5], ('\u{f014}', [0xc6, 0x28, 0x28], "删除"));
+        assert_eq!(icons[6], ('\u{f084}', [0xf5, 0x7c, 0x00], "修改权限"));
     }
 
     #[test]

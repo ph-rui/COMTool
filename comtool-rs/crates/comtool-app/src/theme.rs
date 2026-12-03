@@ -41,6 +41,10 @@ pub struct Theme {
     pub mon_seg_border: Color32,
     pub mon_seg_hot: Color32,
     pub accent: Color32,
+    // C# `AccentHoverBrush`（ThemeLight #1a7fd4 / ThemeDark #0772ca）。
+    pub accent_hover: Color32,
+    // C# ConnectionSettingsWindow OPEN 按钮两主题均硬编码 #0f88eb。
+    pub open_btn: Color32,
     pub danger: Color32,
     pub selection: Color32,
     pub search_hit: Color32,
@@ -51,6 +55,11 @@ pub struct Theme {
     pub link_text: Color32,
     pub warn_bg: Color32,
     pub warn_border: Color32,
+    // 通用按钮基样（C# 浅色实测：填充 #e6e6e6、边 #b4b4b4、hover #dcdcdc；
+    // 深色按 C# 深色调色板推导，Task 8 深色截图后最终校准）。
+    pub btn_bg: Color32,
+    pub btn_border: Color32,
+    pub btn_hover: Color32,
 }
 
 const fn rgb(v: u32) -> Color32 {
@@ -87,7 +96,11 @@ impl Theme {
                 mon_seg_bg: rgb(0xffffff),
                 mon_seg_border: rgb(0xd0d0d0),
                 mon_seg_hot: rgb(0xd84a2f),
-                accent: rgb(0x0f88eb),
+                // C# ThemeLight.axaml `AccentBrush` / `AccentHoverBrush`。
+                accent: rgb(0x1e95f4),
+                accent_hover: rgb(0x1a7fd4),
+                // C# ConnectionSettingsWindow OPEN 按钮硬编码 #0f88eb。
+                open_btn: rgb(0x0f88eb),
                 danger: rgb(0xd13438),
                 selection: Color32::from_rgba_unmultiplied(70, 120, 255, 90),
                 search_hit: rgb(0xfff3b0),
@@ -98,6 +111,10 @@ impl Theme {
                 link_text: rgb(0x2b579a),
                 warn_bg: rgb(0xfff4ce),
                 warn_border: rgb(0xd8b45a),
+                // C# 浅色默认按钮（calib 截图实测）
+                btn_bg: rgb(0xe6e6e6),
+                btn_border: rgb(0xb4b4b4),
+                btn_hover: rgb(0xdcdcdc),
             },
             Skin::Dark => Self {
                 window_bg: rgb(0x212121),
@@ -122,7 +139,10 @@ impl Theme {
                 mon_seg_bg: rgb(0x2b2b2b),
                 mon_seg_border: rgb(0x3a3a3a),
                 mon_seg_hot: rgb(0xff6b6b),
+                // C# ThemeDark.axaml `AccentBrush` / `AccentHoverBrush`。
                 accent: rgb(0x0f88eb),
+                accent_hover: rgb(0x0772ca),
+                open_btn: rgb(0x0f88eb),
                 danger: rgb(0xff6b6b),
                 selection: Color32::from_rgba_unmultiplied(70, 120, 255, 120),
                 search_hit: rgb(0x5c4b00),
@@ -133,6 +153,10 @@ impl Theme {
                 link_text: rgb(0x8ab4f8),
                 warn_bg: rgb(0x4a3a12),
                 warn_border: rgb(0x8a6d2f),
+                // C# 深色调色板推导（面板比底色浅一档、边框 #404040、hover #3a3a3a）
+                btn_bg: rgb(0x2d2d2d),
+                btn_border: rgb(0x404040),
+                btn_hover: rgb(0x3a3a3a),
             },
         }
     }
@@ -162,6 +186,17 @@ impl Theme {
         v.widgets.noninteractive.bg_fill = self.panel_bg;
         v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, self.border);
         v.selection.bg_fill = self.selection;
+        // 通用按钮基样（C#：浅色实测 填充 #e6e6e6/边 #b4b4b4/hover #dcdcdc；
+        // 0.37 默认按钮取 widgets.<state>.weak_bg_fill + corner_radius + bg_stroke）。
+        let cr3 = egui::CornerRadius::same(3);
+        for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
+            w.corner_radius = cr3;
+            w.bg_stroke = egui::Stroke::new(1.0, self.btn_border);
+            w.fg_stroke = egui::Stroke::new(1.0, self.window_text);
+        }
+        v.widgets.inactive.weak_bg_fill = self.btn_bg;
+        v.widgets.hovered.weak_bg_fill = self.btn_hover;
+        v.widgets.active.weak_bg_fill = self.btn_hover;
         v
     }
 }
@@ -208,6 +243,15 @@ mod tests {
             egui::Color32::from_rgb(0x1f, 0x1f, 0x1f)
         );
         assert_eq!(light.tab_sel_fg, egui::Color32::from_rgb(0xff, 0xff, 0xff));
+        // C# 浅色默认按钮（calib-del.png 实测）
+        assert_eq!(light.tab_strip_line, egui::Color32::from_rgb(0x8b, 0x99, 0xa8));
+        assert_eq!(light.btn_bg, egui::Color32::from_rgb(0xe6, 0xe6, 0xe6));
+        assert_eq!(light.btn_border, egui::Color32::from_rgb(0xb4, 0xb4, 0xb4));
+        assert_eq!(light.btn_hover, egui::Color32::from_rgb(0xdc, 0xdc, 0xdc));
+        // C# ThemeLight.axaml / ConnectionSettingsWindow.axaml
+        assert_eq!(light.accent, egui::Color32::from_rgb(0x1e, 0x95, 0xf4));
+        assert_eq!(light.accent_hover, egui::Color32::from_rgb(0x1a, 0x7f, 0xd4));
+        assert_eq!(light.open_btn, egui::Color32::from_rgb(0x0f, 0x88, 0xeb));
 
         let dark = Theme::for_skin(Skin::Dark);
         assert_eq!(dark.window_bg, egui::Color32::from_rgb(0x21, 0x21, 0x21));
@@ -227,6 +271,11 @@ mod tests {
             egui::Color32::from_rgb(0x0f, 0x88, 0xeb)
         );
         assert_eq!(dark.tab_sel_fg, egui::Color32::from_rgb(0xff, 0xff, 0xff));
+        assert_eq!(dark.tab_strip_line, egui::Color32::from_rgb(0x3a, 0x3a, 0x3a));
+        // C# ThemeDark.axaml / ConnectionSettingsWindow.axaml
+        assert_eq!(dark.accent, egui::Color32::from_rgb(0x0f, 0x88, 0xeb));
+        assert_eq!(dark.accent_hover, egui::Color32::from_rgb(0x07, 0x72, 0xca));
+        assert_eq!(dark.open_btn, egui::Color32::from_rgb(0x0f, 0x88, 0xeb));
     }
 
     #[test]
