@@ -2687,6 +2687,19 @@ impl ComtoolApp {
                 }
                 self.sidebar_tab = SidebarTab::SshBrowser;
             }
+            // COMTOOL_RS_DEMO_ABOUT=1：首帧打开关于对话框（截图验收用）。
+            if std::env::var("COMTOOL_RS_DEMO_ABOUT").is_ok() {
+                self.about_open = true;
+            }
+            // COMTOOL_RS_DEMO_MACRO_EDIT=<索引>：首帧打开对应宏的编辑窗（截图验收用；
+            // 配置需已有至少一个宏）。
+            if let Some(idx) = std::env::var("COMTOOL_RS_DEMO_MACRO_EDIT")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                && idx < self.macros.len()
+            {
+                self.request_edit(idx);
+            }
         }
 
         let has_tab = !self.tabs.is_empty();

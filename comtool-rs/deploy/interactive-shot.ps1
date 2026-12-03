@@ -1,4 +1,4 @@
-# T10: interactive-session screenshot with diagnostics (run via scheduled task in user console session).
+# Interactive-session screenshot with diagnostics (run via scheduled task in user console session).
 # ASCII-only file (PS 5.1 reads BOM-less .ps1 as CP936; non-ASCII can corrupt parsing).
 # Only comtool-app.exe is killed; COMTool.App.exe (user C# TUI) is never touched.
 param([string]$Tag = "diag")
@@ -14,13 +14,25 @@ public class W32 {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
-}
-public class WEnum {
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lp, IntPtr l);
     public delegate bool EnumWindowsProc(IntPtr h, IntPtr l);
     [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    public static IntPtr ByPid(uint pid) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((h, l) => {
+            uint p;
+            GetWindowThreadProcessId(h, out p);
+            if (p == pid && IsWindowVisible(h)) {
+                var sb = new StringBuilder(256);
+                GetWindowText(h, sb, 256);
+                if (sb.Length > 0) { found = h; return false; }
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
     public static System.Collections.Generic.List<string> All() {
         var list = new System.Collections.Generic.List<string>();
         EnumWindows((h, l) => {
@@ -57,17 +69,20 @@ function Sample-Proc([int]$id) {
 
 W ("session id=" + (Get-Process -Id $PID).SessionId + " user=" + $env:USERNAME + " tag=" + $Tag)
 $env:COMTOOL_RS_RENDERER = "wgpu"
+$env:COMTOOL_RS_DEMO_OPEN = "local"
+$cfg = "D:\Users\zhangrui\comtool-rs\shot-local-config.json"
+Remove-Item $cfg -ErrorAction SilentlyContinue
 Remove-Item "$appdir\app-stdout.log","$appdir\app-stderr.log" -ErrorAction SilentlyContinue
-$proc = Start-Process -FilePath $exe -WorkingDirectory $appdir -PassThru `
+$proc = Start-Process -FilePath $exe -ArgumentList @("--config", $cfg) -WorkingDirectory $appdir -PassThru `
     -RedirectStandardOutput "$appdir\app-stdout.log" -RedirectStandardError "$appdir\app-stderr.log"
-W ("launched pid=" + $proc.Id + " renderer=wgpu")
+W ("launched pid=" + $proc.Id + " renderer=wgpu open=local cfg=" + $cfg)
 
 $hwnd = [IntPtr]::Zero
 for ($i = 0; $i -lt 45; $i++) {
     Start-Sleep -Seconds 2
-    $hwnd = [W32]::FindWindow($null, "COMTool (Rust)")
+    $hwnd = [W32]::ByPid($proc.Id)
     if ($hwnd -ne [IntPtr]::Zero) {
-        W ("window found at t=" + (($i + 1) * 2) + "s")
+        W ("window found by pid at t=" + (($i + 1) * 2) + "s")
         break
     }
     if ($proc.HasExited) {
