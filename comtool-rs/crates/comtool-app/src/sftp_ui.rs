@@ -74,6 +74,15 @@ pub fn fallback_sidebar_tab(current: SidebarTab, can_show: bool) -> SidebarTab {
     }
 }
 
+/// 路径输入框宽度：占满路径行剩余空间并给「前往」按钮留位。
+///
+/// 不能用 `desired_width(f32::INFINITY)`：egui 侧栏会按内容最小宽度增长，
+/// 无限宽输入框把 SFTP 面板撑到 `max_size`（720px），终端被挤成窄条
+/// （C# 侧栏宽度由 `sessionSidebar` / `DefaultBrowserSidebarWidth` 固定）。
+fn path_input_width(available: f32) -> f32 {
+    (available - 60.0).max(80.0)
+}
+
 /// 定宽列：egui 0.37 的 `allocate_ui_with_layout` 只按实际使用量推进
 /// 游标（文档注明），需要把剩余宽度也占住，否则下一列紧贴上一列文字。
 fn fixed_col(ui: &mut egui::Ui, w: f32, add: impl FnOnce(&mut egui::Ui)) {
@@ -306,7 +315,8 @@ fn draw_pane_body(
                 pane.go_home();
             }
             let mut input = path.clone();
-            let resp = ui.add(egui::TextEdit::singleline(&mut input).desired_width(f32::INFINITY));
+            let input_w = path_input_width(ui.available_width());
+            let resp = ui.add(egui::TextEdit::singleline(&mut input).desired_width(input_w));
             if (ui.button("前往").clicked()
                 || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))))
                 && !input.trim().is_empty()
@@ -710,6 +720,16 @@ mod tests {
         assert_eq!(icons[4], ('\u{f044}', [0x19, 0x76, 0xd2], "重命名"));
         assert_eq!(icons[5], ('\u{f014}', [0xc6, 0x28, 0x28], "删除"));
         assert_eq!(icons[6], ('\u{f084}', [0xf5, 0x7c, 0x00], "修改权限"));
+    }
+
+    #[test]
+    fn path_input_width_never_unbounded() {
+        // 无限宽会把侧栏撑到 max_size；宽度必须随可用空间收缩。
+        assert_eq!(path_input_width(400.0), 340.0);
+        assert_eq!(path_input_width(1000.0), 940.0);
+        // 窄窗口保底 80px，路径行其余按钮照常排布。
+        assert_eq!(path_input_width(100.0), 80.0);
+        assert_eq!(path_input_width(20.0), 80.0);
     }
 
     #[test]
