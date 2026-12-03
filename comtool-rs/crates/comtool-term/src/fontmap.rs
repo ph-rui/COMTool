@@ -58,6 +58,26 @@ struct Entry {
     index: u32,
 }
 
+/// 在给定字号下计算度量（px）：ascent/descent/行高/字宽。
+/// 字号缩放是纯算术，无需重新解析字体（set_size 依赖此函数）。
+fn compute_metrics(face: &ttf_parser::Face<'static>, size: f32) -> FontMetrics {
+    let upm = face.units_per_em() as f32;
+    let ascent_px = (face.ascender() as f32 / upm) * size;
+    let descent_px = (face.descender() as f32 / upm).abs() * size;
+    let zero_gid = face.glyph_index('0');
+    let char_width_px = zero_gid
+        .and_then(|g| face.glyph_hor_advance(g))
+        .map(|adv| (adv as f32 / upm) * size)
+        .unwrap_or(size * 0.6);
+    FontMetrics {
+        size_px: size,
+        ascent_px,
+        descent_px,
+        line_height_px: ascent_px + descent_px,
+        char_width_px,
+    }
+}
+
 pub struct FontSet {
     entries: Vec<Entry>,
     next_id: u64,
@@ -100,9 +120,14 @@ impl FontSet {
         Ok(set)
     }
 
-    /// 从系统字体库加载：主字体按 PRIMARY_FAMILIES 优先级，CJK 按 CJK_FAMILIES。
+    /// 从系统字体库加载（默认字号）：主字体按 PRIMARY_FAMILIES 优先级，CJK 按 CJK_FAMILIES。
     /// 找不到主字体时回退到任意等宽字体；两者皆无 → Err。
     pub fn load_system() -> Result<Self, String> {
+        Self::load_system_size(DEFAULT_SIZE_PX)
+    }
+
+    /// 按指定字号加载系统字体；度量按该字号缓存，供从 config 恢复终端字号。
+    pub fn load_system_size(size: f32) -> Result<Self, String> {
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
 
@@ -128,7 +153,7 @@ impl FontSet {
         match pick(PRIMARY_FAMILIES) {
             Some((info, name)) => {
                 let static_name: &'static str = Box::leak(name.clone().into_boxed_str());
-                set.load_face_info(&db, &info, static_name)?;
+                set.load_face_info(&db, &info, static_name, size)?;
             }
             None => {
                 return Err("load_system: no monospace primary font found".into());
@@ -138,10 +163,25 @@ impl FontSet {
             let static_name: &'static str = Box::leak(name.into_boxed_str());
             // 主字体本身含 CJK 时（如 Noto CJK 同时被选为主），跳过重复加载
             if !set.entries.iter().any(|e| e.key.name == static_name) {
-                let _ = set.load_face_info(&db, &info, static_name);
+                let _ = set.load_face_info(&db, &info, static_name, size);
             }
         }
         Ok(set)
+    }
+
+    /// 当前字号（px），取主 face 度量；空集合返回默认值。
+    pub fn size_px(&self) -> f32 {
+        self.entries
+            .first()
+            .map(|e| e.metrics.size_px)
+            .unwrap_or(DEFAULT_SIZE_PX)
+    }
+
+    /// 按新字号重算全部 face 度量（advance/ascender 纯算术，无需重新解析字体）。
+    pub fn set_size(&mut self, size: f32) {
+        for e in self.entries.iter_mut() {
+            e.metrics = compute_metrics(&e.face, size);
+        }
     }
 
     fn load_face_info(
@@ -149,16 +189,17 @@ impl FontSet {
         db: &fontdb::Database,
         info: &fontdb::FaceInfo,
         name: &'static str,
+        size: f32,
     ) -> Result<(), String> {
         let (source, index) = db.face_source(info.id).ok_or("face_source: no source")?;
         match &source {
             fontdb::Source::File(path) => {
                 let data =
                     std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-                self.load_from_data_index(data, name, index)
+                self.load_from_data_index(data, name, index, size)
             }
             fontdb::Source::Binary(b) => {
-                self.load_from_data_index(b.as_ref().as_ref().to_vec(), name, index)
+                self.load_from_data_index(b.as_ref().as_ref().to_vec(), name, index, size)
             }
             _ => Err("fontdb source: shared file mapping unsupported".into()),
         }
@@ -171,7 +212,7 @@ impl FontSet {
         primary: bool,
     ) -> Result<(), String> {
         let _ = primary;
-        self.load_from_data_index(data, name, 0)
+        self.load_from_data_index(data, name, 0, DEFAULT_SIZE_PX)
     }
 
     fn load_from_data_index(
@@ -179,6 +220,7 @@ impl FontSet {
         data: Vec<u8>,
         name: &'static str,
         face_index: u32,
+        size: f32,
     ) -> Result<(), String> {
         // 字体字节泄漏为 'static：进程启动一次性加载，Face 与 FontRef 共享同一份
         let data: &'static [u8] = Box::leak(data.into_boxed_slice());
@@ -187,15 +229,7 @@ impl FontSet {
         let font = FontRef::try_from_slice_and_index(data, face_index)
             .map_err(|e| format!("fontref {name}: {e:?}"))?;
 
-        let upm = face.units_per_em() as f32;
-        let size = DEFAULT_SIZE_PX;
-        let ascent_px = (face.ascender() as f32 / upm) * size;
-        let descent_px = (face.descender() as f32 / upm).abs() * size;
-        let zero_gid = face.glyph_index('0');
-        let char_width_px = zero_gid
-            .and_then(|g| face.glyph_hor_advance(g))
-            .map(|adv| (adv as f32 / upm) * size)
-            .unwrap_or(size * 0.6);
+        let metrics = compute_metrics(&face, size);
 
         let key = FontKey {
             id: self.next_id,
@@ -206,13 +240,7 @@ impl FontSet {
             key,
             face,
             font,
-            metrics: FontMetrics {
-                size_px: size,
-                ascent_px,
-                descent_px,
-                line_height_px: ascent_px + descent_px,
-                char_width_px,
-            },
+            metrics,
             data,
             index: face_index,
         });
@@ -363,6 +391,18 @@ mod tests {
             assert!(!f.bold);
             ttf_parser::Face::parse(f.data, f.index).expect("face 可解析");
         }
+    }
+
+    #[test]
+    fn set_size_scales_metrics() {
+        let Some(mut set) = fixture_fonts() else {
+            eprintln!("SKIP: fixture font not found at {FIXTURE}");
+            return;
+        };
+        let before = set.metrics(set.primary()).char_width_px;
+        set.set_size(29.0); // 2×14.5
+        assert!((set.size_px() - 29.0).abs() < 1e-6);
+        assert!((set.metrics(set.primary()).char_width_px - before * 29.0 / 14.5).abs() < 1e-2);
     }
 
     #[cfg(windows)]

@@ -3299,7 +3299,9 @@ pub fn create_app(
 ) -> Result<ComtoolApp, String> {
     let path = config_path.unwrap_or_else(comtool_core::config::config_file);
     let cfg = AppConfig::load(&path).map_err(|e| format!("config load: {e}"))?;
-    let fonts = FontSet::load_system().map_err(|e| format!("fonts: {e}"))?;
+    // 按 config 中的 terminal.fontSize 加载字体度量（Ctrl+滚轮缩放后持久化的字号）。
+    let fonts = FontSet::load_system_size(cfg.terminal.font_size as f32)
+        .map_err(|e| format!("fonts: {e}"))?;
     crate::fonts::install_ui_fonts(ctx, &fonts);
     Ok(ComtoolApp::new(cfg, fonts, path))
 }

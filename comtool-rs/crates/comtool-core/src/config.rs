@@ -39,6 +39,17 @@ fn def_conn_id() -> String {
 fn def_syntax_highlight() -> String {
     "default".into()
 }
+/// C# `TerminalConfig.DefaultFontSize`（r42 起 13.5 → 14.5）。
+fn def_terminal_font_size() -> f64 {
+    14.5
+}
+fn def_terminal_font_family() -> String {
+    "Consolas".into()
+}
+/// C# `TerminalConfig.FontSizeRevision` 默认 1（<2 触发一次性迁移）。
+fn def_terminal_font_size_revision() -> u32 {
+    1
+}
 fn def_baudrate() -> u32 {
     115200
 }
@@ -226,6 +237,18 @@ impl Default for RemoteMonitorConfig {
 pub struct TerminalConfig {
     #[serde(rename = "syntaxHighlight", default = "def_syntax_highlight")]
     pub syntax_highlight: String,
+    /// C# `terminal.fontSize`（px）；r42 默认 14.5。
+    #[serde(rename = "fontSize", default = "def_terminal_font_size")]
+    pub font_size: f64,
+    /// C# `terminal.fontFamily`；Ctrl+滚轮不改此值（C# 同）。
+    #[serde(rename = "fontFamily", default = "def_terminal_font_family")]
+    pub font_family: String,
+    /// C# `terminal.fontSizeRevision`；<2 时 load 触发一次性迁移并落盘。
+    #[serde(
+        rename = "fontSizeRevision",
+        default = "def_terminal_font_size_revision"
+    )]
+    pub font_size_revision: u32,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
 }
@@ -234,6 +257,9 @@ impl Default for TerminalConfig {
     fn default() -> Self {
         Self {
             syntax_highlight: def_syntax_highlight(),
+            font_size: def_terminal_font_size(),
+            font_family: def_terminal_font_family(),
+            font_size_revision: def_terminal_font_size_revision(),
             extra: HashMap::new(),
         }
     }
@@ -777,6 +803,18 @@ impl AppConfig {
         crate::session::normalize_tcp_sessions(&mut cfg);
         // 旧版宏（text + appendEnter）迁移为 steps，仅内存生效。
         crate::macros::migrate_legacy_macros(&mut cfg);
+        // C# r42 一次性迁移（ComtoolConfig.cs:126-137）：revision<2 时必然置
+        // revision=2 并落盘；若 fontSize==13.5 旧默认，则升到 14.5。
+        if cfg.terminal.font_size_revision < 2 {
+            if (cfg.terminal.font_size - 13.5).abs() < 1e-9 {
+                cfg.terminal.font_size = 14.5;
+            }
+            cfg.terminal.font_size_revision = 2;
+            // 落盘失败不阻断启动（只读文件系统），内存态已迁移。
+            if let Err(e) = cfg.save(path) {
+                eprintln!("config migration save: {e}");
+            }
+        }
         Ok(cfg)
     }
 
@@ -818,4 +856,70 @@ pub fn config_dir() -> std::path::PathBuf {
 
 pub fn config_file() -> std::path::PathBuf {
     config_dir().join("config.json")
+}
+
+#[cfg(test)]
+mod terminal_config_tests {
+    use super::*;
+
+    #[test]
+    fn terminal_config_defaults_from_empty_json() {
+        // 空 JSON 触发 serde default 函数
+        let cfg = serde_json::from_str::<AppConfig>("{}").unwrap();
+        assert!((cfg.terminal.font_size - 14.5).abs() < 1e-9);
+        assert_eq!(cfg.terminal.font_family, "Consolas");
+        assert_eq!(cfg.terminal.font_size_revision, 1);
+    }
+
+    #[test]
+    fn terminal_font_size_migration_matches_csharp() {
+        // C# 规则（ComtoolConfig.cs:126-137）：
+        // revision<2 时必然 revision=2 并落盘；若 fontSize==13.5，则升到 14.5。
+        let dir = std::env::temp_dir().join(format!(
+            "comtool-cfg-mig-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("config.json");
+
+        // 13.5 + revision 1 → 14.5 + revision 2，load 后直接落盘
+        std::fs::write(
+            &p,
+            r#"{"terminal":{"fontSize":13.5,"fontFamily":"Consolas","fontSizeRevision":1,"implicitCrInLf":true}}"#,
+        )
+        .unwrap();
+        let cfg = AppConfig::load(&p).unwrap();
+        assert!((cfg.terminal.font_size - 14.5).abs() < 1e-9);
+        assert_eq!(cfg.terminal.font_size_revision, 2);
+        let raw = std::fs::read_to_string(&p).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v["terminal"]["fontSize"], 14.5);
+        assert_eq!(v["terminal"]["fontSizeRevision"], 2);
+        assert_eq!(v["terminal"]["fontFamily"], "Consolas");
+        assert_eq!(v["terminal"]["implicitCrInLf"], true);
+
+        // 已迁移的 13.5 不再改（revision=2）
+        std::fs::write(&p, r#"{"terminal":{"fontSize":13.5,"fontSizeRevision":2}}"#)
+            .unwrap();
+        let cfg2 = AppConfig::load(&p).unwrap();
+        assert!((cfg2.terminal.font_size - 13.5).abs() < 1e-9);
+        assert_eq!(cfg2.terminal.font_size_revision, 2);
+
+        // revision<2 但字号不是 13.5：字号不变，revision 仍要升到 2 并落盘
+        std::fs::write(&p, r#"{"terminal":{"fontSize":16.0,"fontSizeRevision":1}}"#)
+            .unwrap();
+        let cfg3 = AppConfig::load(&p).unwrap();
+        assert!((cfg3.terminal.font_size - 16.0).abs() < 1e-9);
+        assert_eq!(cfg3.terminal.font_size_revision, 2);
+        let raw3 = std::fs::read_to_string(&p).unwrap();
+        let v3: serde_json::Value = serde_json::from_str(&raw3).unwrap();
+        assert_eq!(v3["terminal"]["fontSize"], 16.0);
+        assert_eq!(v3["terminal"]["fontSizeRevision"], 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
