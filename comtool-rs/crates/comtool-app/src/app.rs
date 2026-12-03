@@ -40,6 +40,37 @@ const FIELD_W: f32 = 200.0;
 const DEFAULT_COLS: u16 = 119;
 const DEFAULT_ROWS: u16 = 37;
 
+// ── 主窗口布局常量（C# 基准：MainWindow.axaml / AppStyles.axaml，spec 2026-12-03 §3.2）──
+/// 标签条高度（C# Grid RowDefinitions="36,…"）。
+pub const TAB_BAR_H: f32 = 36.0;
+/// 单个标签最小宽度（C# TabItemBorder MinWidth=112）。
+pub const TAB_MIN_W: f32 = 112.0;
+/// 标签右侧间隔（C# TabItem Margin Right=2）。
+pub const TAB_RIGHT_MARGIN: f32 = 2.0;
+/// 标签内边距 左14 / 右8（C# TabItemBorder Padding="14,0,8,0"）。
+pub const TAB_PAD_L: f32 = 14.0;
+pub const TAB_PAD_R: f32 = 8.0;
+/// 状态栏高度（C# MainWindow.axaml:330）。
+pub const STATUS_H: f32 = 34.0;
+/// 中央区左内边距（C# ContentArea Margin="32,0,0,0"）。
+pub const CONTENT_MARGIN_L: f32 = 32.0;
+/// 终端区与状态栏之间间隙（C# 同）。
+pub const CONTENT_GAP_BOTTOM: f32 = 6.0;
+/// 空态「+」按钮边长与圆角（C# EmptyAddButton 28×28 / CornerRadius 5）。
+pub const EMPTY_BTN_SIZE: f32 = 28.0;
+pub const EMPTY_BTN_RADIUS: f32 = 5.0;
+
+/// 标签类型图标（C# `MainViewModel.cs:137-166` KindIconGlyph，选中态不变色）。
+pub fn tab_kind_icon(kind: Option<SessionKind>) -> (char, egui::Color32) {
+    match kind {
+        Some(SessionKind::Ssh) => ('\u{f084}', egui::Color32::from_rgb(0xf0, 0xb4, 0x29)),
+        Some(SessionKind::Serial) => ('\u{f1e6}', egui::Color32::from_rgb(0x43, 0xa0, 0x47)),
+        Some(SessionKind::Telnet) => ('\u{f120}', egui::Color32::from_rgb(0x00, 0x89, 0x7b)),
+        Some(SessionKind::Tcp) => ('\u{f0ac}', egui::Color32::from_rgb(0xf5, 0x7c, 0x00)),
+        None => ('\u{f108}', egui::Color32::from_rgb(0x60, 0x7d, 0x8b)), // C# `_ =>` Local
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum DialogMode {
     #[default]
@@ -1278,6 +1309,7 @@ impl ComtoolApp {
             self.highlight_scheme,
         );
         tab.session_id = Some(comtool_core::normalize_port_name(&port));
+        tab.kind = Some(SessionKind::Serial);
         self.tabs.push(tab);
         match open_serial(&s.serial) {
             Ok(conn) => {
@@ -1325,6 +1357,7 @@ impl ComtoolApp {
             self.highlight_scheme,
         );
         tab.session_id = Some(s.key.clone());
+        tab.kind = Some(SessionKind::Ssh);
         // 远程监控开关随会话配置恢复（M4-WP1）。
         tab.monitor_enabled = s.monitor;
         tab.ssh_browser_auto_opened = false;
@@ -1361,6 +1394,7 @@ impl ComtoolApp {
             self.highlight_scheme,
         );
         tab.session_id = Some(s.key.clone());
+        tab.kind = Some(SessionKind::Telnet);
         self.tabs.push(tab);
         match open_telnet(&TelnetOpenOptions {
             host: s.host.clone(),
@@ -1414,6 +1448,7 @@ impl ComtoolApp {
             self.highlight_scheme,
         );
         tab.session_id = Some(s.key.clone());
+        tab.kind = Some(SessionKind::Tcp);
         self.tabs.push(tab);
 
         let result: Result<Box<dyn Conn>, String> = if is_server {
@@ -2639,51 +2674,33 @@ impl ComtoolApp {
             }
         }
 
-        // ── 顶部 tab 条 ──
+        let has_tab = !self.tabs.is_empty();
+
+        // ── 左侧会话栏（C# BodyGrid 第 0 列：整高，贯穿标签条/状态栏行）──
+        crate::sidebar::draw_sidebar(self, ui);
+
+        // ── 顶部 tab 条（C# TabHost：内容列内、高 36、下沿 1px 分隔线）──
         let mut close_idx: Option<usize> = None;
         let mut zmodem_cancel = false;
         // C# `TabBarBackgroundBrush`：深色标签条比窗口底色浅一档（#2b2b2b）。
-        let tab_frame = egui::Frame::side_top_panel(ui.style()).fill(self.theme.tab_bar_bg);
+        // 内容列左内边距 32px（C# ContentArea Margin="32,0,0,0"）。
+        let tab_frame = egui::Frame::side_top_panel(ui.style())
+            .fill(self.theme.tab_bar_bg)
+            .inner_margin(egui::Margin {
+                left: CONTENT_MARGIN_L as i8,
+                right: 0,
+                top: 0,
+                bottom: 0,
+            });
         egui::Panel::top("comtool_tabs")
             .frame(tab_frame)
+            .exact_size(TAB_BAR_H)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = TAB_RIGHT_MARGIN;
                     crate::app_menu::menu_button(self, ui);
-                    for (i, tab) in self.tabs.iter().enumerate() {
-                        let selected = i == self.active;
-                        let label = egui::RichText::new(&tab.title).small().color(if selected {
-                            self.theme.tab_sel_fg
-                        } else {
-                            self.theme.window_text
-                        });
-                        let (tab_bg, tab_border) = if selected {
-                            (self.theme.tab_sel_bg, self.theme.tab_sel_border)
-                        } else {
-                            (self.theme.tab_unsel_bg, self.theme.tab_unsel_border)
-                        };
-                        if ui
-                            .add(
-                                egui::Button::new(label)
-                                    .fill(tab_bg)
-                                    .stroke(egui::Stroke::new(1.0, tab_border)),
-                            )
-                            .on_hover_text(format!("{} ({:?})", tab.title, tab.status))
-                            .clicked()
-                        {
-                            self.active = i;
-                        }
-                        let close_id = format!("close_{}", tab.id);
-                        ui.push_id(close_id, |ui| {
-                            if ui
-                                .add_sized(
-                                    [16.0, 16.0],
-                                    egui::Button::new(egui::RichText::new("×").size(11.0)),
-                                )
-                                .clicked()
-                            {
-                                close_idx = Some(i);
-                            }
-                        });
+                    for i in 0..self.tabs.len() {
+                        draw_tab_item(self, ui, i, &mut close_idx);
                     }
                     // M2-WP1：新建入口移至侧栏头部「＋」（C# 对齐），tab 条只留 tab + Zmodem 进度。
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2724,18 +2741,36 @@ impl ComtoolApp {
             tab.cancel_zmodem();
         }
 
-        // ── 底部状态栏（横贯整窗，位于侧栏与中央区之下）──
-        egui::Panel::bottom("comtool_status_bar").show(ui, |ui| {
-            crate::monitor_ui::draw_status_bar(self, ui);
-        });
-
-        // ── 左侧会话栏 ──
-        crate::sidebar::draw_sidebar(self, ui);
-
-        // ── 中央终端 ──
-        let has_tab = !self.tabs.is_empty();
+        // ── 底部状态栏（C# StatusBar：34px 高，位于内容列内；无 tab 时 C# 整块隐藏）──
         if has_tab {
-            egui::CentralPanel::default().show(ui, |ui| {
+            // 0.37 无 side_bottom_panel 构造器；用无样式 Frame + 自设填充与内边距。
+            let status_frame = egui::Frame::default()
+                .fill(self.theme.status_bg)
+                .inner_margin(egui::Margin {
+                    left: CONTENT_MARGIN_L as i8,
+                    right: 0,
+                    top: 0,
+                    bottom: 0,
+                });
+            egui::Panel::bottom("comtool_status_bar")
+                .frame(status_frame)
+                .exact_size(STATUS_H)
+                .show(ui, |ui| {
+                    crate::monitor_ui::draw_status_bar(self, ui);
+                });
+        }
+
+        // ── 中央区（C# ContentArea 左内边距 32px；终端与状态栏间 6px 间隙）──
+        let central_frame = egui::Frame::central_panel(ui.style()).inner_margin(egui::Margin {
+            left: CONTENT_MARGIN_L as i8,
+            right: 0,
+            top: 0,
+            bottom: if has_tab { CONTENT_GAP_BOTTOM as i8 } else { 0 },
+        });
+        if has_tab {
+            egui::CentralPanel::default()
+                .frame(central_frame)
+                .show(ui, |ui| {
                 draw_tcp_client_bar(self, ui);
                 crate::macro_ui::draw_recording_banner(self, ui);
                 let input_enabled = !self.keyboard_captured();
@@ -2775,15 +2810,23 @@ impl ComtoolApp {
                 crate::find_ui::draw_find_bar(self, ui);
             });
         } else {
-            egui::CentralPanel::default().show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(60.0);
-                    ui.label("Select a session from the left");
-                    ui.label("or click + to add a session");
-                    ui.add_space(8.0);
-                    show_new_session_menu(self, ui);
+            egui::CentralPanel::default()
+                .frame(central_frame)
+                .show(ui, |ui| {
+                    // 空态（C# EmptyState）：两行 12px 文案 + 28×28 accent「＋」按钮（圆角 5）。
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(20.0);
+                        ui.label(
+                            egui::RichText::new("Select a session from the left").size(12.0),
+                        );
+                        ui.add_space(7.0);
+                        ui.label(
+                            egui::RichText::new("or click + to add a session").size(12.0),
+                        );
+                        ui.add_space(7.0);
+                        show_empty_add_button(self, ui);
+                    });
                 });
-            });
         }
 
         // ── 服务器管理窗口（独立顶层 viewport；关闭不停止服务）──
@@ -3232,42 +3275,204 @@ fn draw_tcp_client_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
 /// 新建会话菜单（侧栏头部与空状态共用，避免两处菜单分叉）。
 /// 类型顺序对齐 C# Connection 下拉：Serial / SSH / Telnet / TCP；Local terminal
 /// 无对话框，直接开本地终端。
-pub fn show_new_session_menu(app: &mut ComtoolApp, ui: &mut egui::Ui) {
-    ui.menu_button("+", |ui| {
-        if ui.button("Serial").clicked() {
-            app.dialog = NewTabDialog::default();
-            app.dialog.mode = DialogMode::Serial;
-            app.dialog_open = true;
-            ui.close();
-        }
-        if ui.button("SSH").clicked() {
-            app.dialog = NewTabDialog::default();
-            app.dialog.mode = DialogMode::Ssh;
-            app.dialog_open = true;
-            ui.close();
-        }
-        if ui.button("Telnet").clicked() {
-            app.dialog = NewTabDialog::default();
-            app.dialog.mode = DialogMode::Telnet;
-            app.dialog.telnet_port = "23".into();
-            app.dialog_open = true;
-            ui.close();
-        }
-        if ui.button("TCP").clicked() {
-            app.dialog = NewTabDialog::default();
-            app.dialog.mode = DialogMode::Tcp;
-            app.dialog.tcp_mode = "client".into();
-            app.dialog.tcp_target = "127.0.0.1:2345".into();
-            app.dialog.tcp_port = "2345".into();
-            app.dialog.tcp_interval = "1.0".into();
-            app.dialog_open = true;
-            ui.close();
-        }
-        if ui.button("Local terminal").clicked() {
-            app.open_local_terminal();
-            ui.close();
-        }
+/// 标题超宽截断加省略号（C# TabTitle 的 TextTrimming="CharacterEllipsis"）。
+fn truncate_title(ctx: &egui::Context, text: &str, font_id: &egui::FontId, max_w: f32) -> String {
+    let full = ctx.fonts_mut(|f| {
+        f.layout_no_wrap(
+            text.to_string(),
+            font_id.clone(),
+            egui::Color32::WHITE,
+        )
     });
+    if full.rect.width() <= max_w {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    for c in text.chars() {
+        let candidate = format!("{out}{c}\u{2026}");
+        let g = ctx.fonts_mut(|f| {
+            f.layout_no_wrap(
+                candidate.clone(),
+                font_id.clone(),
+                egui::Color32::WHITE,
+            )
+        });
+        if g.rect.width() > max_w {
+            break;
+        }
+        out.push(c);
+    }
+    format!("{out}\u{2026}")
+}
+
+/// 画单个标签（C# `AppStyles.axaml` TabItemBorder/TabKindIcon/TabTitle/TabCloseButton）：
+/// 高 36、MinWidth 112、内边距左 14/右 8、右边距 2、圆角 4,4,0,0；
+/// 类型图标 13px（类型色恒定，选中不变色，C# r48）；标题 12px；
+/// 关闭钮 16×16、✕ 10px、hover 底 #d9d9d9（选中 tab 上 #5a5a5a）。
+fn draw_tab_item(
+    app: &mut ComtoolApp,
+    ui: &mut egui::Ui,
+    i: usize,
+    close_idx: &mut Option<usize>,
+) {
+    let tab = &app.tabs[i];
+    let selected = i == app.active;
+    let (tab_bg, tab_border) = if selected {
+        (app.theme.tab_sel_bg, app.theme.tab_sel_border)
+    } else {
+        (app.theme.tab_unsel_bg, app.theme.tab_unsel_border)
+    };
+    let title_color = if selected {
+        app.theme.tab_sel_fg
+    } else {
+        app.theme.window_text
+    };
+    let (icon_ch, icon_color) = tab_kind_icon(tab.kind);
+
+    let fa_id = egui::FontId::new(
+        13.0,
+        egui::FontFamily::Name(crate::fonts::FA_FAMILY.into()),
+    );
+    let title_id = egui::FontId::new(12.0, egui::FontFamily::Proportional);
+    let icon_w = ui
+        .ctx()
+        .fonts_mut(|f| f.layout_no_wrap(icon_ch.to_string(), fa_id.clone(), icon_color).rect.width());
+    let max_title_w = 110.0;
+    let title = truncate_title(ui.ctx(), &tab.title, &title_id, max_title_w);
+    let title_w = ui
+        .ctx()
+        .fonts_mut(|f| f.layout_no_wrap(title.clone(), title_id.clone(), title_color).rect.width());
+
+    // C# TabItemBorder：Height 36、MinWidth 112、Padding 14,0,8,0、Margin 0,0,2,0。
+    let content_w = TAB_PAD_L + icon_w + 4.0 + title_w + 6.0 + 16.0 + TAB_PAD_R;
+    let w = TAB_MIN_W.max(content_w).min(240.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, TAB_BAR_H), egui::Sense::click());
+    let rounding = egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 };
+    ui.painter().rect(
+        rect,
+        rounding,
+        tab_bg,
+        egui::Stroke::new(1.0, tab_border),
+        egui::StrokeKind::Inside,
+    );
+
+    let cy = rect.center().y;
+    // 类型图标 13px：颜色随类型，不随选中态变化。
+    ui.painter().text(
+        egui::pos2(rect.left() + TAB_PAD_L, cy),
+        egui::Align2::LEFT_CENTER,
+        icon_ch.to_string(),
+        fa_id,
+        icon_color,
+    );
+    // 标题 12px。
+    ui.painter().text(
+        egui::pos2(rect.left() + TAB_PAD_L + icon_w + 4.0, cy),
+        egui::Align2::LEFT_CENTER,
+        title,
+        title_id,
+        title_color,
+    );
+
+    // 关闭钮：16×16，距标签右缘 8px（C# TabCloseButton）。
+    let close_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - TAB_PAD_R - 8.0, cy),
+        egui::vec2(16.0, 16.0),
+    );
+    let close_resp = ui.interact(
+        close_rect,
+        ui.make_persistent_id(format!("close_tab_{}", tab.id)),
+        egui::Sense::click(),
+    );
+    if close_resp.hovered() {
+        let hover_c = if selected {
+            egui::Color32::from_rgb(0x5a, 0x5a, 0x5a)
+        } else {
+            egui::Color32::from_rgb(0xd9, 0xd9, 0xd9)
+        };
+        ui.painter().rect_filled(close_rect, 3.0, hover_c);
+    }
+    ui.painter().text(
+        close_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "×",
+        egui::FontId::new(10.0, egui::FontFamily::Proportional),
+        title_color,
+    );
+
+    if close_resp.clicked() {
+        *close_idx = Some(i);
+    } else if resp.clicked() {
+        app.active = i;
+    }
+    resp.on_hover_text(format!("{} ({:?})", tab.title, tab.status));
+}
+
+/// 「＋」新建会话按钮（accent 底白字，C# SidebarAddButton 24×24 圆角 4 /
+/// 空态 EmptyAddButton 28×28 圆角 5）+ 类型菜单。
+pub fn show_new_session_menu(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+    new_session_button(ui, app, 24.0, 4, 13.0);
+}
+
+/// 空态的「＋」按钮（C# `EmptyAddButton`：28×28、accent 底、白字、圆角 5）。
+pub fn show_empty_add_button(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+    new_session_button(ui, app, EMPTY_BTN_SIZE, EMPTY_BTN_RADIUS as u8, 14.0);
+}
+
+fn new_session_button(ui: &mut egui::Ui, app: &mut ComtoolApp, size: f32, radius: u8, glyph_size: f32) {
+    // 加号用 FontAwesome f067 字形（C# 同款，白色）。
+    let btn = egui::Button::new(
+        egui::RichText::new("\u{f067}")
+            .font(egui::FontId::new(
+                glyph_size,
+                egui::FontFamily::Name(crate::fonts::FA_FAMILY.into()),
+            ))
+            .color(egui::Color32::WHITE),
+    )
+    .fill(app.theme.accent)
+    .corner_radius(radius)
+    .stroke(egui::Stroke::NONE)
+    .min_size(egui::vec2(size, size));
+    egui::menu::MenuButton::from_button(btn).ui(ui, |ui| {
+        new_session_menu_items(app, ui);
+    });
+}
+
+/// 新建会话菜单条目（C# 空态/侧栏 MenuFlyout 同款：Serial/SSH/Telnet/TCP/Local terminal）。
+pub fn new_session_menu_items(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+    if ui.button("Serial").clicked() {
+        app.dialog = NewTabDialog::default();
+        app.dialog.mode = DialogMode::Serial;
+        app.dialog_open = true;
+        ui.close();
+    }
+    if ui.button("SSH").clicked() {
+        app.dialog = NewTabDialog::default();
+        app.dialog.mode = DialogMode::Ssh;
+        app.dialog_open = true;
+        ui.close();
+    }
+    if ui.button("Telnet").clicked() {
+        app.dialog = NewTabDialog::default();
+        app.dialog.mode = DialogMode::Telnet;
+        app.dialog.telnet_port = "23".into();
+        app.dialog_open = true;
+        ui.close();
+    }
+    if ui.button("TCP").clicked() {
+        app.dialog = NewTabDialog::default();
+        app.dialog.mode = DialogMode::Tcp;
+        app.dialog.tcp_mode = "client".into();
+        app.dialog.tcp_target = "127.0.0.1:2345".into();
+        app.dialog.tcp_port = "2345".into();
+        app.dialog.tcp_interval = "1.0".into();
+        app.dialog_open = true;
+        ui.close();
+    }
+    if ui.button("Local terminal").clicked() {
+        app.open_local_terminal();
+        ui.close();
+    }
 }
 
 /// 调试钩子里的服务器类型名（大小写不敏感）。
@@ -3338,6 +3543,52 @@ mod tests {
         let cfg = AppConfig::load(&path).unwrap();
         let fonts = comtool_term::FontSet::load_system().expect("字体加载失败");
         (ComtoolApp::new(cfg, fonts, path.clone()), path)
+    }
+
+    #[test]
+    fn layout_constants_match_csharp() {
+        // 数值出处见常量定义处注释（C# MainWindow.axaml / AppStyles.axaml，spec §3.2）
+        assert_eq!(TAB_BAR_H, 36.0);
+        assert_eq!(TAB_MIN_W, 112.0);
+        assert_eq!(TAB_RIGHT_MARGIN, 2.0);
+        assert_eq!(TAB_PAD_L, 14.0);
+        assert_eq!(TAB_PAD_R, 8.0);
+        assert_eq!(STATUS_H, 34.0);
+        assert_eq!(CONTENT_MARGIN_L, 32.0);
+        assert_eq!(CONTENT_GAP_BOTTOM, 6.0);
+        assert_eq!(EMPTY_BTN_SIZE, 28.0);
+        assert_eq!(EMPTY_BTN_RADIUS, 5.0);
+    }
+
+    #[test]
+    fn tab_kind_icons_match_csharp() {
+        use crate::sidebar::SessionKind;
+        // 字形/颜色出处：C# MainViewModel.cs KindIconGlyph / KindIconBrush
+        assert_eq!(tab_kind_icon(Some(SessionKind::Ssh)).0, '\u{f084}');
+        assert_eq!(tab_kind_icon(Some(SessionKind::Serial)).0, '\u{f1e6}');
+        assert_eq!(tab_kind_icon(Some(SessionKind::Telnet)).0, '\u{f120}');
+        assert_eq!(tab_kind_icon(Some(SessionKind::Tcp)).0, '\u{f0ac}');
+        assert_eq!(tab_kind_icon(None).0, '\u{f108}'); // 本地终端 = C# Local
+        assert_eq!(
+            tab_kind_icon(Some(SessionKind::Ssh)).1,
+            egui::Color32::from_rgb(0xf0, 0xb4, 0x29)
+        );
+        assert_eq!(
+            tab_kind_icon(Some(SessionKind::Serial)).1,
+            egui::Color32::from_rgb(0x43, 0xa0, 0x47)
+        );
+        assert_eq!(
+            tab_kind_icon(Some(SessionKind::Telnet)).1,
+            egui::Color32::from_rgb(0x00, 0x89, 0x7b)
+        );
+        assert_eq!(
+            tab_kind_icon(Some(SessionKind::Tcp)).1,
+            egui::Color32::from_rgb(0xf5, 0x7c, 0x00)
+        );
+        assert_eq!(
+            tab_kind_icon(None).1,
+            egui::Color32::from_rgb(0x60, 0x7d, 0x8b)
+        );
     }
 
     #[test]

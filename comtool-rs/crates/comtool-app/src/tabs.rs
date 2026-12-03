@@ -10,6 +10,7 @@ use comtool_conn::{Conn, ConnStatus};
 use comtool_term::{CjkOffset, HighlightScheme, Key, Modifiers, Term, key_to_bytes};
 use comtool_zmodem::TransferResult;
 
+use crate::sidebar::SessionKind;
 use crate::sftp_pane::SftpPane;
 use crate::zmodem_tab::TabZmodem;
 
@@ -58,6 +59,8 @@ pub struct Tab {
     /// 所属会话 id（M2-WP1）：串口 = 归一 port（小写），SSH = `user@host:port` key；
     /// 本地空 tab 为 None。侧栏状态映射 / 移除会话连带关 tab 都按此字段。
     pub session_id: Option<String>,
+    /// 会话类型（C# `SessionItem.Kind`），供标签条类型图标；本地终端 = None（C# `Local`）。
+    pub kind: Option<SessionKind>,
     /// 终端仿真核心（grid + 光标 + 历史）。
     pub term: Term,
     /// CJK ink 居中偏移缓存。
@@ -95,6 +98,7 @@ impl Tab {
             id,
             title: title.to_string(),
             session_id: None,
+            kind: None,
             term,
             off: CjkOffset::new(),
             sel: None,

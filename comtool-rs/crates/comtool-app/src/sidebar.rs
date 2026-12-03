@@ -340,7 +340,20 @@ fn draw_sessions(app: &mut ComtoolApp, ui: &mut egui::Ui, sections: &[SidebarSec
     });
     ui.separator();
     for sec in sections {
-        ui.strong(&sec.title);
+        // 节标题：11px Bold、高 26、左内边距 8（C# `AppStyles.axaml` SectionHeader）。
+        ui.horizontal(|ui| {
+            ui.set_min_height(26.0);
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new(&sec.title)
+                    .size(11.0)
+                    .color(app.theme.section_text)
+                    .font(egui::FontId::new(
+                        11.0,
+                        egui::FontFamily::Name(crate::fonts::UI_BOLD_FAMILY.into()),
+                    )),
+            );
+        });
         for row in &sec.rows {
             let (kind, id, title, sub, state) = (
                 row.kind,
@@ -350,17 +363,26 @@ fn draw_sessions(app: &mut ComtoolApp, ui: &mut egui::Ui, sections: &[SidebarSec
                 row.state,
             );
             let detail = title.clone();
+            // 会话行：最小高 28（C# Grid MinHeight=28）；名称 12px SemiBold、详情 10px。
             let row_resp = ui
                 .horizontal(|ui| {
+                    ui.set_min_height(28.0);
                     let (dot, _) =
                         ui.allocate_exact_size(egui::vec2(10.0, 16.0), egui::Sense::hover());
                     ui.painter()
                         .circle_filled(dot.center(), 3.5, state_color(state));
                     ui.add_space(4.0);
                     ui.vertical(|ui| {
-                        ui.label(&title);
+                        ui.label(
+                            egui::RichText::new(&title)
+                                .size(12.0)
+                                .font(egui::FontId::new(
+                                    12.0,
+                                    egui::FontFamily::Name(crate::fonts::UI_BOLD_FAMILY.into()),
+                                )),
+                        );
                         if let Some(sub) = &sub {
-                            ui.label(egui::RichText::new(sub).small().weak());
+                            ui.label(egui::RichText::new(sub).size(10.0).weak());
                         }
                     });
                 })

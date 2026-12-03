@@ -34,6 +34,8 @@ pub struct Theme {
     pub tab_sel_bg: Color32,
     pub tab_sel_border: Color32,
     pub tab_sel_fg: Color32,
+    // C# `TabStripLineBrush`：标签条下沿 1px 分隔线。
+    pub tab_strip_line: Color32,
     pub status_bg: Color32,
     pub mon_seg_bg: Color32,
     pub mon_seg_border: Color32,
@@ -79,6 +81,8 @@ impl Theme {
                 tab_sel_border: rgb(0x1f1f1f),
                 // C# `Border.TabItemBorder.selected TextBlock.TabTitle` 为 White。
                 tab_sel_fg: rgb(0xffffff),
+                // C# `TabStripLineBrush`（ThemeLight.axaml）。
+                tab_strip_line: rgb(0x8b99a8),
                 status_bg: rgb(0xf0f0f0),
                 mon_seg_bg: rgb(0xffffff),
                 mon_seg_border: rgb(0xd0d0d0),
@@ -112,6 +116,8 @@ impl Theme {
                 tab_sel_bg: rgb(0x0f88eb),
                 tab_sel_border: rgb(0x0f88eb),
                 tab_sel_fg: rgb(0xffffff),
+                // C# `TabStripLineBrush`（ThemeDark.axaml）。
+                tab_strip_line: rgb(0x3a3a3a),
                 status_bg: rgb(0x212121),
                 mon_seg_bg: rgb(0x2b2b2b),
                 mon_seg_border: rgb(0x3a3a3a),
