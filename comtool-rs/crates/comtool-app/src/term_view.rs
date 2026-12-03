@@ -162,6 +162,7 @@ pub struct Highlights<'a> {
     pub current: egui::Color32,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw_term(
     ctx: &egui::Context,
     ui: &mut egui::Ui,
@@ -170,6 +171,7 @@ pub fn draw_term(
     input_enabled: bool,
     highlights: &Highlights<'_>,
     mut record: Option<&mut MacroRecorder>,
+    zoom: &mut Option<i32>,
 ) {
     let m = raster_metrics(fonts);
 
@@ -224,14 +226,24 @@ pub fn draw_term(
                     }
                 }
                 egui::Event::MouseWheel { delta, unit, .. } => {
-                    let lines = if unit == egui::MouseWheelUnit::Line {
-                        delta.y
+                    // Ctrl+滚轮：终端字号 ±1（C# AdjustTerminalFontSize：按 deltaY 符号
+                    // ±1、钳制 [8,48]、全局生效、立即写 config），本帧内不滚动。
+                    if mods_now.ctrl {
+                        if delta.y > 0.0 {
+                            *zoom = Some(1);
+                        } else if delta.y < 0.0 {
+                            *zoom = Some(-1);
+                        }
                     } else {
-                        delta.y / m.char_h * 3.0
-                    };
-                    let n = lines.round() as i32;
-                    if n != 0 {
-                        tab.term.scroll(n);
+                        let lines = if unit == egui::MouseWheelUnit::Line {
+                            delta.y
+                        } else {
+                            delta.y / m.char_h * 3.0
+                        };
+                        let n = lines.round() as i32;
+                        if n != 0 {
+                            tab.term.scroll(n);
+                        }
                     }
                 }
                 egui::Event::Copy => {

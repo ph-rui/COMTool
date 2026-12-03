@@ -536,6 +536,21 @@ impl ComtoolApp {
         }
     }
 
+    /// Ctrl+滚轮终端字号：±1px、钳制 [8, 48]（C# `AdjustTerminalFontSize`）。
+    /// 全局 FontSet 立即生效（所有终端 tab 共用同一度量），回写 config 并立即保存。
+    /// 返回 false 表示已到边界、字号未变。
+    pub fn zoom_terminal_font(&mut self, step: i32) -> bool {
+        let cur = self.fonts.size_px();
+        let next = (cur + step as f32).clamp(8.0, 48.0);
+        if (next - cur).abs() < 1e-6 {
+            return false;
+        }
+        self.fonts.set_size(next);
+        self.cfg.terminal.font_size = next as f64;
+        self.save_config();
+        true
+    }
+
     /// 切换明暗主题：立即生效并写盘（C# `OnLightThemeClick` / `OnDarkThemeClick`）。
     pub fn set_skin(&mut self, skin: crate::theme::Skin) {
         self.cfg.skin = match skin {
@@ -2774,6 +2789,8 @@ impl ComtoolApp {
                 draw_tcp_client_bar(self, ui);
                 crate::macro_ui::draw_recording_banner(self, ui);
                 let input_enabled = !self.keyboard_captured();
+                // Ctrl+滚轮字号缩放（C# TerminalFontSize 8–48、±1、全局、写 config）
+                let mut term_zoom: Option<i32> = None;
                 if let Some(tab) = self.tabs.get_mut(self.active) {
                     if self.find.tab_id != Some(tab.id) {
                         self.find.tab_id = Some(tab.id);
@@ -2805,7 +2822,11 @@ impl ComtoolApp {
                         input_enabled,
                         &hl,
                         record,
+                        &mut term_zoom,
                     );
+                }
+                if let Some(step) = term_zoom {
+                    self.zoom_terminal_font(step);
                 }
                 crate::find_ui::draw_find_bar(self, ui);
             });
@@ -3601,6 +3622,37 @@ mod tests {
             tab_kind_icon(None).1,
             egui::Color32::from_rgb(0x60, 0x7d, 0x8b)
         );
+    }
+
+    #[test]
+    fn zoom_terminal_font_clamps_and_persists() {
+        let (mut app, _p) = test_app();
+        app.new_tab_plain("local");
+        let n_tabs = app.tabs.len();
+        let base = app.fonts.size_px();
+        // 步进 +1 并写回 config
+        assert!(app.zoom_terminal_font(1));
+        assert!((app.fonts.size_px() - (base + 1.0)).abs() < 1e-6);
+        assert!((app.cfg.terminal.font_size - (base + 1.0) as f64).abs() < 1e-9);
+        // 钳制上界 48
+        for _ in 0..60 {
+            app.zoom_terminal_font(1);
+        }
+        assert!((app.fonts.size_px() - 48.0).abs() < 1e-6);
+        assert!(!app.zoom_terminal_font(1), "已到上界应返回 false");
+        // 钳制下界 8
+        for _ in 0..80 {
+            app.zoom_terminal_font(-1);
+        }
+        assert!((app.fonts.size_px() - 8.0).abs() < 1e-6);
+        assert!(!app.zoom_terminal_font(-1), "已到下界应返回 false");
+        // 配置已落盘为 8
+        let raw = std::fs::read_to_string(&app.cfg_path).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v["terminal"]["fontSize"].as_f64(), Some(8.0));
+        // tab 数量与连接状态不受缩放影响（本地 tab 未建立连接）
+        assert_eq!(app.tabs.len(), n_tabs);
+        assert!(app.tabs.iter().all(|t| !matches!(t.status, ConnStatus::Open)));
     }
 
     #[test]
