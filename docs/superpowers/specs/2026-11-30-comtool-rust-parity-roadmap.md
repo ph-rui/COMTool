@@ -163,6 +163,8 @@ M1 已交付串口 + SSH 终端核心（VT 仿真 / 256 色 + truecolor / 回滚
 
 补充（2026-12-04，T10）：SFTP 路径行按 `SftpPane.axaml` 改为橙色地球 `f57d` + 11px 路径输入 + 18×21 `f078` 菜单（上级目录/主目录），移除文字按钮；侧栏宽度改按 C# `BrowserSidebarWidth()` 的 `limit=max(300, W-260)` 计算下限与上限。本机 53 个测试目标、551 项通过，`clippy -D warnings` 无告警；VM 重新构建并部署（81,961,472 B，2026-12-04 08:58:55），重拍 SFTP 截图与对照图。报告 §7 余项为标题栏、字体 hinting、C# 参照尺寸、串口过滤、非 Windows 字体、Windows-only 构建告警与 debug 部署。
 
+补充（2026-12-04，T11）：SFTP 列表按 `SftpPane.axaml` 补齐 18px 类型图标列（目录 `f114` `#d99820`、文件 `f016` `#6d6d6d`、链接 `f0c1` `#2b579a`）、18px 行高与 6px 内边距、权限列 54、`#f2f2f2` 行底、`#f7f7f7` 列头与 18px 上级行；工具条补 `#f4f4f4` 底与 1px `#d4d4d4` 下边框；`display_name` 改为仅符号链接追加 `@`；侧栏去掉 egui 默认 8px 水平内边距与 rail 分隔条。本机 53 个测试目标、553 项通过，`clippy -D warnings` 无告警；VM 重新构建并部署（81,966,080 B，2026-12-04 11:10:06），重拍 SFTP、双 tab 截图与对照图。
+
 ## 4. 技术路线要点
 
 ### 4.1 Crate 架构扩展
@@ -227,4 +229,4 @@ comtool-rs/crates/
 
 每里程碑独立走：细化 spec → 实施计划（writing-plans）→ TDD 实施 → VM 构建 + 自检 + 实机验收 → 提交推送。
 
-M1 已交付（feature/rust-port @ d78405a，T10 VM 构建/自检通过，VDI 渲染验证转用户实机确认）。**M2 为下一启动里程碑。**
+M1 已交付（feature/rust-port @ d78405a，T11 VM 构建/自检通过，VDI 渲染验证转用户实机确认）。**M2 为下一启动里程碑。**
