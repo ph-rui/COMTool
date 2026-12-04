@@ -68,6 +68,37 @@ pub const CONTENT_GAP_BOTTOM: f32 = 6.0;
 /// 空态「+」按钮边长与圆角（C# EmptyAddButton 28×28 / CornerRadius 5）。
 pub const EMPTY_BTN_SIZE: f32 = 28.0;
 pub const EMPTY_BTN_RADIUS: f32 = 5.0;
+/// BodyGrid 右/下外边距（C# `Margin="0,0,10,10"`）。
+pub const BODY_MARGIN_RIGHT: f32 = 10.0;
+pub const BODY_MARGIN_BOTTOM: f32 = 10.0;
+/// 侧栏与内容之间的 GridSplitter 宽度（C# `ColumnDefinitions="260,3,*"`）。
+pub const SPLITTER_W: f32 = 3.0;
+/// 侧栏宽度夹取区间（C# `ClampSidebarWidth`：260–360）。
+pub const SIDEBAR_MIN_W: f32 = 260.0;
+pub const SIDEBAR_MAX_W: f32 = 360.0;
+/// 空态固定行合计：20+6+20+6+32（C# `RowDefinitions="*,20,6,20,6,32,2*"`）。
+const EMPTY_FIXED_H: f32 = 84.0;
+
+/// 空态水平对齐修正。内容列 x=295、宽 733，居中后文案与按钮左沿落在
+/// 579.5 / 647.5；Avalonia 取整向下（579 / 647），egui 取整向上（580 / 648）。
+/// 行矩形整体左移 0.5px，使第一行文案与「+」按钮与 C# 重合；第二行因
+/// egui 字形步进少 1px，落在 C# 左侧 1px，仍在 ±1px 容差内。
+const EMPTY_ALIGN_NUDGE_X: f32 = -0.5;
+
+/// 空态三行（两行文案 + 按钮行）在内容区中的矩形。C# 用
+/// `*,20,6,20,6,32,2*` 三份星号行（1:2），外边距上 3；这里用同一算式。
+pub fn empty_state_rows(area: egui::Rect) -> [egui::Rect; 3] {
+    let top = area.top() + 3.0;
+    let usable = (area.height() - 3.0).max(EMPTY_FIXED_H);
+    let star = (usable - EMPTY_FIXED_H) / 3.0;
+    let row = |offset: f32, h: f32| {
+        egui::Rect::from_min_size(
+            egui::pos2(area.left() + EMPTY_ALIGN_NUDGE_X, top + star + offset),
+            egui::vec2(area.width(), h),
+        )
+    };
+    [row(0.0, 20.0), row(26.0, 20.0), row(52.0, 32.0)]
+}
 
 /// 串口下拉显示文本（C# `SerialPortInfo.DisplayText`：`Device  DisplayLabel`；
 /// DisplayLabel 去掉末尾 `(COMxx)`，`SerialPortCatalog.cs:40-56`）。
@@ -352,6 +383,14 @@ pub struct ComtoolApp {
     pub servers_demo_start: Vec<ServerKind>,
     /// 当前界面主题；终端 ANSI 调色板不受影响。
     pub theme: crate::theme::Theme,
+    /// 窗口是否置顶（标题栏 pin，C# `Topmost`）。
+    pub pinned: bool,
+    /// 侧栏宽度（C# `_sidebarWidth`，260–360，持久化到 `sessionSidebar.width`）。
+    pub sidebar_width: f32,
+    /// 分隔条拖拽起点宽度；None = 未拖拽。
+    splitter_drag_start: Option<f32>,
+    /// 标题栏 logo 纹理（懒加载；窗口图标另由 eframe 设置）。
+    pub(crate) logo_texture: Option<egui::TextureHandle>,
     /// 已应用到 egui 上下文的皮肤；变化时重设 `Visuals`。
     applied_skin: Option<crate::theme::Skin>,
     /// 关于窗口是否打开（WP2 Task 5 绘制）。
@@ -451,6 +490,10 @@ impl ComtoolApp {
         let theme = crate::theme::Theme::for_skin(crate::theme::normalize_skin(&cfg.skin));
         let highlight_scheme = HighlightScheme::from_name(&cfg.terminal.syntax_highlight);
         let macros: Vec<Macro> = cfg.macros.iter().map(Macro::from_config).collect();
+        let sidebar_width = cfg
+            .session_sidebar
+            .width
+            .clamp(SIDEBAR_MIN_W as u32, SIDEBAR_MAX_W as u32) as f32;
         let mut app = ComtoolApp {
             cfg,
             fonts,
@@ -469,6 +512,10 @@ impl ComtoolApp {
             servers: ServerManager::new(),
             servers_demo_start: Vec::new(),
             theme,
+            pinned: false,
+            sidebar_width,
+            splitter_drag_start: None,
+            logo_texture: None,
             applied_skin: None,
             about_open: false,
             find: crate::find_ui::FindState::default(),
@@ -2744,8 +2791,60 @@ impl ComtoolApp {
 
         let has_tab = !self.tabs.is_empty();
 
+        // ── 自绘标题栏（C# RootGrid 第 0 行，35px）──
+        // 无边框窗口的边缘缩放先于所有面板处理，热区只在窗口最外 5px。
+        crate::titlebar::handle_window_edges(&ctx, ui.max_rect());
+        crate::titlebar::draw_titlebar(self, ui);
+
+        // ── BodyGrid 外边距：右/下各 10px（C# `Margin="0,0,10,10"`）──
+        let margin_frame = egui::Frame::default().fill(self.theme.window_bg);
+        egui::Panel::right("comtool_right_margin")
+            .frame(margin_frame)
+            .show_separator_line(false)
+            .exact_size(BODY_MARGIN_RIGHT)
+            .show(ui, |_| {});
+        egui::Panel::bottom("comtool_bottom_margin")
+            .frame(margin_frame)
+            .show_separator_line(false)
+            .exact_size(BODY_MARGIN_BOTTOM)
+            .show(ui, |_| {});
+
         // ── 左侧会话栏（C# BodyGrid 第 0 列：整高，贯穿标签条/状态栏行）──
         crate::sidebar::draw_sidebar(self, ui);
+
+        // ── 3px GridSplitter（C# 第 1 列；可拖拽调整侧栏宽度 260–360）──
+        let splitter_frame = egui::Frame::default().fill(self.theme.window_bg);
+        egui::Panel::left("comtool_sidebar_splitter")
+            .frame(splitter_frame)
+            .show_separator_line(false)
+            .exact_size(SPLITTER_W)
+            .show(ui, |ui| {
+                let grip = ui
+                    .interact(
+                        ui.max_rect(),
+                        ui.scope_id().with("sidebar_splitter_grip"),
+                        egui::Sense::drag(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+                if grip.drag_started() {
+                    self.splitter_drag_start = Some(self.sidebar_width);
+                }
+                if grip.dragged()
+                    && let Some(start) = self.splitter_drag_start
+                    && self.sidebar_tab != SidebarTab::SshBrowser
+                {
+                    self.sidebar_width = (start + grip.drag_delta().x)
+                        .clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
+                }
+                if grip.drag_stopped()
+                    && let Some(start) = self.splitter_drag_start.take()
+                    && start != self.sidebar_width
+                    && self.sidebar_tab != SidebarTab::SshBrowser
+                {
+                    self.cfg.session_sidebar.width = self.sidebar_width.round() as u32;
+                    self.save_config();
+                }
+            });
 
         // C# `ApplySidebarMode`：SSH 浏览器（SFTP）页时 `ContentArea.Margin`
         // 清零，其余页左内边距 32px（`MainWindow.axaml.cs:4156`）。侧栏页
@@ -2753,32 +2852,36 @@ impl ComtoolApp {
         let content_left = content_left_margin(self.sidebar_tab);
 
         // ── 顶部 tab 条（C# TabHost：内容列内、高 36、下沿 1px 分隔线）──
+        // C# `TabHost.IsVisible="{Binding HasTabs}"`：无标签时整条隐藏，
+        // 连汉堡菜单按钮也不存在。
         let mut close_idx: Option<usize> = None;
-        // C# `TabBarBackgroundBrush`：深色标签条比窗口底色浅一档（#2b2b2b）。
-        let tab_frame = egui::Frame::side_top_panel(ui.style())
-            .fill(self.theme.tab_bar_bg)
-            .inner_margin(egui::Margin {
-                left: content_left as i8,
-                right: 0,
-                top: 0,
-                bottom: 0,
-            });
-        egui::Panel::top("comtool_tabs")
-            .frame(tab_frame)
-            .exact_size(TAB_BAR_H)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = TAB_RIGHT_MARGIN;
-                    crate::app_menu::menu_button(self, ui);
-                    for i in 0..self.tabs.len() {
-                        draw_tab_item(self, ui, i, &mut close_idx);
-                    }
-                    // M2-WP1：新建入口移至侧栏头部「＋」（C# 对齐），tab 条只留 tab。
-                    // ZMODEM 进度在状态栏右列绘制（C# `MainWindow.axaml:548-576`）。
+        if has_tab {
+            // C# `TabBarBackgroundBrush`：深色标签条比窗口底色浅一档（#2b2b2b）。
+            let tab_frame = egui::Frame::side_top_panel(ui.style())
+                .fill(self.theme.tab_bar_bg)
+                .inner_margin(egui::Margin {
+                    left: content_left as i8,
+                    right: 0,
+                    top: 0,
+                    bottom: 0,
                 });
-            })
-            .response
-            .context_menu(|ui| crate::app_menu::menu_body(self, ui));
+            egui::Panel::top("comtool_tabs")
+                .frame(tab_frame)
+                .exact_size(TAB_BAR_H)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = TAB_RIGHT_MARGIN;
+                        crate::app_menu::menu_button(self, ui);
+                        for i in 0..self.tabs.len() {
+                            draw_tab_item(self, ui, i, &mut close_idx);
+                        }
+                        // M2-WP1：新建入口移至侧栏头部「＋」（C# 对齐），tab 条只留 tab。
+                        // ZMODEM 进度在状态栏右列绘制（C# `MainWindow.axaml:548-576`）。
+                    });
+                })
+                .response
+                .context_menu(|ui| crate::app_menu::menu_body(self, ui));
+        }
         if let Some(i) = close_idx {
             self.close_tab(i);
         }
@@ -2861,19 +2964,33 @@ impl ComtoolApp {
             egui::CentralPanel::default()
                 .frame(central_frame)
                 .show(ui, |ui| {
-                    // 空态（C# EmptyState）：两行 12px 文案 + 28×28 accent「＋」按钮（圆角 5）。
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(20.0);
-                        ui.label(
-                            egui::RichText::new("Select a session from the left").size(12.0),
+                    // 空态（C# `EmptyState`）：`*,20,6,20,6,32,2*` 三份星号行
+                    // （1:2）把两行 12px 文案放在内容区上 1/3，28×28 accent
+                    // 「＋」按钮在中线下方；无标签时没有标签条，内容区从 y=35 起。
+                    let rows = empty_state_rows(ui.max_rect());
+                    let color = self.theme.window_text;
+                    for (row, text) in [
+                        (rows[0], "Select a session from the left"),
+                        (rows[1], "or click + to add a session"),
+                    ] {
+                        ui.put(
+                            row,
+                            egui::Label::new(
+                                egui::RichText::new(text).size(12.0).color(color),
+                            )
+                            .selectable(false),
                         );
-                        ui.add_space(7.0);
-                        ui.label(
-                            egui::RichText::new("or click + to add a session").size(12.0),
-                        );
-                        ui.add_space(7.0);
-                        show_empty_add_button(self, ui);
-                    });
+                    }
+                    let btn = egui::Rect::from_center_size(
+                        rows[2].center(),
+                        egui::vec2(EMPTY_BTN_SIZE, EMPTY_BTN_SIZE),
+                    );
+                    ui.scope_builder(
+                        egui::UiBuilder::new().max_rect(btn).layout(
+                            egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                        ),
+                        |ui| show_empty_add_button(self, ui),
+                    );
                 });
         }
 
@@ -3618,6 +3735,31 @@ mod tests {
         assert_eq!(CONTENT_GAP_BOTTOM, 6.0);
         assert_eq!(EMPTY_BTN_SIZE, 28.0);
         assert_eq!(EMPTY_BTN_RADIUS, 5.0);
+        assert_eq!(BODY_MARGIN_RIGHT, 10.0);
+        assert_eq!(BODY_MARGIN_BOTTOM, 10.0);
+        assert_eq!(SPLITTER_W, 3.0);
+        assert_eq!(SIDEBAR_MIN_W, 260.0);
+        assert_eq!(SIDEBAR_MAX_W, 360.0);
+    }
+
+    #[test]
+    fn empty_state_rows_match_csharp_grid() {
+        // 1038×730 窗口：内容列 x=295、宽 733；标题栏 35、下边距 10 → 高 685。
+        let area = egui::Rect::from_min_size(
+            egui::pos2(295.0, 35.0),
+            egui::vec2(733.0, 685.0),
+        );
+        let rows = empty_state_rows(area);
+        let star = (685.0 - 3.0 - 84.0) / 3.0;
+        assert!((rows[0].top() - (38.0 + star)).abs() < 0.01);
+        assert!((rows[1].top() - (64.0 + star)).abs() < 0.01);
+        assert!((rows[2].top() - (90.0 + star)).abs() < 0.01);
+        assert!((rows[0].height() - 20.0).abs() < 0.01);
+        assert!((rows[1].height() - 20.0).abs() < 0.01);
+        assert!((rows[2].height() - 32.0).abs() < 0.01);
+        // 28px 按钮在 32px 行内居中 → 上沿 291.33（C# 实测 291）。
+        let btn_top = rows[2].center().y - EMPTY_BTN_SIZE / 2.0;
+        assert!((btn_top - 291.333).abs() < 0.01);
     }
 
     #[test]

@@ -32,6 +32,9 @@ using System.Runtime.InteropServices;
 public class W32 {
     [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Rt, B; }
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out R r);
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref P p);
+    [StructLayout(LayoutKind.Sequential)] public struct P { public int X, Y; }
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
@@ -163,23 +166,56 @@ for ($i = 0; $i -lt 60; $i++) {
 if ($hwnd -ne [IntPtr]::Zero) {
     [void][W32]::ShowWindow($hwnd, 9)
     [void][W32]::SetForegroundWindow($hwnd)
+    # -MoveTo / -Size describe the CLIENT area, not the window rect. A borderless
+    # winit window still reports a 1px extended frame on the left/top, so sizing
+    # and sampling by GetWindowRect would shift the captured content by 1px.
+    $wr0 = New-Object W32+R
+    $cr0 = New-Object W32+R
+    [void][W32]::GetWindowRect($hwnd, [ref]$wr0)
+    [void][W32]::GetClientRect($hwnd, [ref]$cr0)
+    $frameW = ($wr0.Rt - $wr0.L) - ($cr0.Rt - $cr0.L)
+    $frameH = ($wr0.B - $wr0.T) - ($cr0.B - $cr0.T)
+    W ("frame dx=$frameW dy=$frameH client-offset=" + $cr0.L + "," + $cr0.T)
+    $wantX = $null; $wantY = $null; $wantW = $null; $wantH = $null
     if ($MoveTo) {
         $parts = $MoveTo.Split(',')
-        if ($parts.Length -eq 2) {
-            $mx = [int]$parts[0]
-            $my = [int]$parts[1]
-            # SWP_NOSIZE (0x1) | SWP_NOZORDER (0x4)
-            [void][W32]::SetWindowPos($hwnd, [IntPtr]::Zero, $mx, $my, 0, 0, 5)
-            W ("moved to ${mx},${my}")
-        }
+        if ($parts.Length -eq 2) { $wantX = [int]$parts[0]; $wantY = [int]$parts[1] }
     }
     if ($Size) {
         $parts = $Size.Split(',')
-        if ($parts.Length -eq 2) {
-            # SWP_NOMOVE (0x2) | SWP_NOZORDER (0x4)
-            [void][W32]::SetWindowPos($hwnd, [IntPtr]::Zero, 0, 0, [int]$parts[0], [int]$parts[1], 6)
-            W ("sized to $Size")
+        if ($parts.Length -eq 2) { $wantW = [int]$parts[0]; $wantH = [int]$parts[1] }
+    }
+    if ($null -ne $wantX -or $null -ne $wantW) {
+        $flags = 0x0
+        $sx = 0; $sy = 0; $sw = 0; $sh = 0
+        if ($null -ne $wantX) {
+            $sx = $wantX - $cr0.L
+            $sy = $wantY - $cr0.T
+        } else {
+            $sx = $wr0.L; $sy = $wr0.T
+            $flags = $flags -bor 0x2  # SWP_NOMOVE
         }
+        if ($null -ne $wantW) {
+            $sw = $wantW + $frameW
+            $sh = $wantH + $frameH
+        } else {
+            $sw = $wr0.Rt - $wr0.L; $sh = $wr0.B - $wr0.T
+            $flags = $flags -bor 0x1  # SWP_NOSIZE
+        }
+        $flags = $flags -bor 0x4      # SWP_NOZORDER
+        [void][W32]::SetWindowPos($hwnd, [IntPtr]::Zero, $sx, $sy, $sw, $sh, $flags)
+        W ("client target pos=" + $wantX + "," + $wantY + " size=" + $wantW + "x" + $wantH + " -> win " + $sx + "," + $sy + " " + $sw + "x" + $sh)
+        Start-Sleep -Milliseconds 300
+        function LogRects($label) {
+            $wr1 = New-Object W32+R
+            $cr1 = New-Object W32+R
+            $pt1 = New-Object W32+P
+            [void][W32]::GetWindowRect($hwnd, [ref]$wr1)
+            [void][W32]::GetClientRect($hwnd, [ref]$cr1)
+            [void][W32]::ClientToScreen($hwnd, [ref]$pt1)
+            W ($label + ": win=" + $wr1.L + "," + $wr1.T + " " + ($wr1.Rt - $wr1.L) + "x" + ($wr1.B - $wr1.T) + " client=" + ($cr1.Rt - $cr1.L) + "x" + ($cr1.B - $cr1.T) + " origin=" + $pt1.X + "," + $pt1.Y)
+        }
+        LogRects "after"
     }
     # SetForegroundWindow can fail while another app owns the foreground lock;
     # temporarily make our window topmost so CopyFromScreen never captures an
@@ -211,13 +247,27 @@ if ($hwnd -ne [IntPtr]::Zero) {
         W ("find query: $Find")
     }
     Start-Sleep -Seconds $Settle
-    $r = New-Object W32+R
-    [void][W32]::GetWindowRect($hwnd, [ref]$r)
-    $w = $r.Rt - $r.L; $h = $r.B - $r.T
+    # Capture the CLIENT area only: the borderless window's 1px extended frame
+    # is not part of the app surface and must not appear in acceptance images.
+    $cr = New-Object W32+R
+    [void][W32]::GetClientRect($hwnd, [ref]$cr)
+    $org = New-Object W32+P
+    [void][W32]::ClientToScreen($hwnd, [ref]$org)
+    $w = $cr.Rt - $cr.L; $h = $cr.B - $cr.T
+    # winit keeps the drop shadow of borderless windows by shifting the client
+    # area down 1px in WM_NCCALCSIZE (top+=1, bottom+=1), so the last client row
+    # falls outside the window rect and cannot be sampled from the screen. Grab
+    # h-1 rows and repeat the last row; that row is inside BodyGrid's 10px
+    # bottom margin and is a single solid color, so the padded row is identical.
     $bmp = New-Object System.Drawing.Bitmap($w, $h)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.CopyFromScreen($r.L, $r.T, 0, 0, (New-Object System.Drawing.Size($w, $h)))
+    $g.CopyFromScreen($org.X, $org.Y, 0, 0, (New-Object System.Drawing.Size($w, ($h - 1))))
     $g.Dispose()
+    $lastRow = $bmp.Clone((New-Object System.Drawing.Rectangle(0, ($h - 2), $w, 1)), $bmp.PixelFormat)
+    $g2 = [System.Drawing.Graphics]::FromImage($bmp)
+    $g2.DrawImageUnscaled($lastRow, 0, ($h - 1))
+    $g2.Dispose()
+    $lastRow.Dispose()
     # HWND_NOTOPMOST=-2, SWP_NOSIZE|SWP_NOMOVE=3.
     [void][W32]::SetWindowPos($hwnd, [IntPtr](-2), 0, 0, 0, 0, 3)
     $out = "D:\Users\zhangrui\shot-$Tag.png"

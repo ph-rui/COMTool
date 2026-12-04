@@ -98,6 +98,10 @@ fn def_cron_expression() -> String {
 fn def_true() -> bool {
     true
 }
+/// C# `SessionSidebarConfig.Width` 默认 260，夹取区间 260–360。
+fn def_sidebar_width() -> u32 {
+    260
+}
 fn def_runtime_seconds() -> u32 {
     3600
 }
@@ -729,6 +733,29 @@ impl Default for PortScanSettings {
     }
 }
 
+/// C# `SessionSidebarConfig`：侧栏可见性与宽度（`config.json` 的
+/// `sessionSidebar`）。Rust 当前只使用宽度做分隔条拖拽；`visible` 与未知
+/// 字段原样保留，保证与 C# 双向兼容。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionSidebarConfig {
+    #[serde(rename = "visible", default = "def_true")]
+    pub visible: bool,
+    #[serde(rename = "width", default = "def_sidebar_width")]
+    pub width: u32,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+impl Default for SessionSidebarConfig {
+    fn default() -> Self {
+        Self {
+            visible: true,
+            width: def_sidebar_width(),
+            extra: HashMap::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(rename = "version", default = "def_version")]
@@ -760,6 +787,8 @@ pub struct AppConfig {
     pub macros: Vec<crate::macros::MacroConfig>,
     #[serde(rename = "portScan", default)]
     pub port_scan: PortScanSettings,
+    #[serde(rename = "sessionSidebar", default)]
+    pub session_sidebar: SessionSidebarConfig,
     #[serde(default)]
     pub servers: ServerSettings,
     /// 其余未知顶层字段原样保留（C# JsonExtensionData 对等语义）。
@@ -784,6 +813,7 @@ impl Default for AppConfig {
             terminal: TerminalConfig::default(),
             macros: Vec::new(),
             port_scan: PortScanSettings::default(),
+            session_sidebar: SessionSidebarConfig::default(),
             servers: ServerSettings::default(),
             extra: HashMap::new(),
         }

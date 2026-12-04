@@ -34,6 +34,9 @@ fn load_fixture_fields() {
     assert_eq!(cfg.servers.http.port, 80);
     assert_eq!(cfg.servers.tftp.port, 69);
     assert_eq!(cfg.servers.ftp.port, 21);
+    // C# `SessionSidebarConfig`：fixture 为收缩态、360px。
+    assert!(!cfg.session_sidebar.visible);
+    assert_eq!(cfg.session_sidebar.width, 360);
 }
 
 #[test]
@@ -46,7 +49,6 @@ fn unknown_top_level_fields_preserved() {
         "currItem",
         "serialSessionsMigrated",
         "sshSessionsMigrated",
-        "sessionSidebar",
         "window",
         "items",
         "recentSessions",
@@ -65,6 +67,7 @@ fn unknown_top_level_fields_preserved() {
         "remoteMonitor",
         "terminal",
         "macros",
+        "sessionSidebar",
     ] {
         assert!(!cfg.extra.contains_key(key), "已显式建模: {key}");
     }
@@ -112,6 +115,8 @@ fn minimal_config_defaults() {
     assert_eq!(cfg.conn_id, "serial");
     assert!(cfg.serial_sessions.is_empty());
     assert!(cfg.ssh_sessions.is_empty());
+    assert!(cfg.session_sidebar.visible);
+    assert_eq!(cfg.session_sidebar.width, 260);
     let _ = std::fs::remove_file(&path);
 }
 

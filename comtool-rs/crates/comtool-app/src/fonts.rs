@@ -14,8 +14,14 @@ pub const UI_BOLD_FAMILY: &str = "Microsoft YaHei UI Bold";
 pub const MONO_FAMILY: &str = "Consolas";
 /// 图标字族（FontAwesome 6 Free Solid，OFL-1.1）。
 pub const FA_FAMILY: &str = "FontAwesome";
+/// 标题栏窗口按钮字族（Material Design Icons 6，Apache-2.0）。
+pub const MDI_FAMILY: &str = "Material Design Icons";
+/// 标题栏 pin 字族（Phosphor 1.3，MIT）。
+pub const PH_FAMILY: &str = "Phosphor";
 
 const FA_BYTES: &[u8] = include_bytes!("../assets/fonts/fontawesome6-solid.ttf");
+const MDI_BYTES: &[u8] = include_bytes!("../assets/fonts/materialdesignicons6.ttf");
+const PH_BYTES: &[u8] = include_bytes!("../assets/fonts/phosphor.ttf");
 
 /// 把一个 face 按 `name` 注册进 epaint 字体表：字节表 + 显式 Name 族。
 fn insert_font(
@@ -40,6 +46,10 @@ pub fn install_ui_fonts(ctx: &egui::Context, fonts: &comtool_term::FontSet) {
 
     // 1) FontAwesome（所有平台；图标字族，独立 family，不进 Proportional）
     insert_font(&mut defs, FA_FAMILY, FA_BYTES, 0);
+    // 标题栏按钮与 pin：与 C# `IconMaterialDesign` / `IconPhosphor` 同一字体文件，
+    // 字形码位才能逐像素一致。
+    insert_font(&mut defs, MDI_FAMILY, MDI_BYTES, 0);
+    insert_font(&mut defs, PH_FAMILY, PH_BYTES, 0);
 
     // 2) Windows：YaHei UI regular/bold、Consolas
     #[cfg(windows)]

@@ -13,13 +13,17 @@ use comtool_app::app;
 use eframe::egui;
 
 /// C# 基准窗口（MainWindow.axaml:11-19）：默认 850×500、最小 500×320、
-/// 标题 "COMTool v0.01"、图标用 C# logo（同一素材转 256×256 PNG 内嵌）。
-/// C# 同样不持久化窗口几何，每次启动都是该尺寸。
+/// 标题 "COMTool v0.01"、图标用 C# logo。
+///
+/// `WindowDecorations="None"`：C# 自绘 35px 标题栏，因此这里也关闭系统标题栏，
+/// 由 `titlebar` 模块绘制同结构标题栏。C# 同样不持久化窗口几何，每次启动
+/// 都是该尺寸。
 fn base_viewport() -> egui::ViewportBuilder {
     let mut b = egui::ViewportBuilder::default()
         .with_inner_size([850.0, 500.0])
         .with_min_inner_size([500.0, 320.0])
-        .with_title("COMTool v0.01");
+        .with_title("COMTool v0.01")
+        .with_decorations(false);
     if let Some(icon) = window_icon() {
         b = b.with_icon(icon);
     }
@@ -28,7 +32,7 @@ fn base_viewport() -> egui::ViewportBuilder {
 
 /// 解析内嵌 logo；失败时返回 None（退回 egui 默认图标）。
 fn window_icon() -> Option<egui::IconData> {
-    let img = image::load_from_memory(include_bytes!("../assets/logo-256.png")).ok()?;
+    let img = image::load_from_memory(include_bytes!("../assets/logo.png")).ok()?;
     let rgba = img.into_rgba8();
     let (w, h) = (rgba.width() as u32, rgba.height() as u32);
     Some(egui::IconData {
@@ -99,6 +103,7 @@ mod viewport_tests {
         assert_eq!(v.inner_size, Some(egui::emath::Vec2::new(850.0, 500.0)));
         assert_eq!(v.min_inner_size, Some(egui::emath::Vec2::new(500.0, 320.0)));
         assert_eq!(v.title.as_deref(), Some("COMTool v0.01"));
+        assert_eq!(v.decorations, Some(false));
         assert!(v.icon.is_some());
     }
 }

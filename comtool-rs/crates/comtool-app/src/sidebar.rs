@@ -214,19 +214,43 @@ fn rail_button(
     active: bool,
     rail_bg: egui::Color32,
     rail_active: egui::Color32,
+    border: egui::Color32,
 ) -> egui::Response {
-    let text = egui::RichText::new(glyph.to_string())
-        .font(egui::FontId::new(
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(RAIL_W, RAIL_BTN_H),
+        egui::Sense::click(),
+    );
+    // C# `Button.RailButton`：透明底（露出 rail 底色），hover/active 白底；
+    // 非 active 按钮下沿 1px `SidebarBorderBrush`，active 的 BorderThickness=0。
+    if active || resp.hovered() {
+        ui.painter().rect_filled(rect, 0.0, rail_active);
+    } else {
+        ui.painter().rect_filled(rect, 0.0, rail_bg);
+    }
+    // C# 按钮内容垂直居中；FontAwesome 字形的字面框比 em 框略低，
+    // 按 1038×730 截图实测统一上移 1.5px。
+    ui.painter().text(
+        rect.center() - egui::vec2(0.0, 1.5),
+        egui::Align2::CENTER_CENTER,
+        glyph.to_string(),
+        egui::FontId::new(
             16.0,
             egui::FontFamily::Name(crate::fonts::FA_FAMILY.into()),
-        ))
-        .color(egui::Color32::from_rgb(color[0], color[1], color[2]));
-    ui.add_sized(
-        [RAIL_W, RAIL_BTN_H],
-        egui::Button::new(text)
-            .fill(if active { rail_active } else { rail_bg })
-            .stroke(egui::Stroke::NONE),
-    )
+        ),
+        egui::Color32::from_rgb(color[0], color[1], color[2]),
+    );
+    if !active {
+        // 1px 下边框只占最后一行；线段抗锯齿会摊到两行。
+        ui.painter().rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(rect.left(), rect.bottom() - 1.0),
+                egui::pos2(rect.right(), rect.bottom()),
+            ),
+            0.0,
+            border,
+        );
+    }
+    resp
 }
 
 /// 侧栏最左 40 px 轨道：会话列表 / 工具页 / 宏页。
@@ -253,6 +277,8 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     let sections = build_sections(&app.cfg, &app.ports, &tab_states);
     let rail_bg = app.theme.rail_bg;
     let rail_active = app.theme.rail_active;
+    let rail_border = app.theme.border;
+    let sidebar_w = app.sidebar_width;
     // SSH 浏览器页与会话页各用一份 Panel 状态：宽度互相独立（C# 同）。
     // C# `MainWindow.axaml:95` 的 460 是含 rail 的整列宽，且 `SessionSidebar`
     // 无面板内边距，只有顶部 5px 外边距；去掉 egui 默认 8px 水平内边距，
@@ -281,7 +307,7 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
         egui::Panel::left("comtool_sidebar")
             .frame(frame)
             .show_separator_line(false)
-            .default_size(260.0)
+            .exact_size(sidebar_w)
     };
     panel.show(ui, |ui| {
         // C# 侧栏文本全部是 TextBlock：不可选中、指针经过会话行时为手形
@@ -293,6 +319,9 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
             // 分隔条和外加间距；这里不给两者之间留 item_spacing，内容区
             // 才与 C# 一样宽（420px）。
             ui.spacing_mut().item_spacing.x = 0.0;
+            // C# rail 按钮 44px 高且上下紧贴（无 StackPanel 间距），下沿自带
+            // 1px 分隔线；egui 默认 item_spacing.y 会把它们拉开。
+            ui.spacing_mut().item_spacing.y = 0.0;
             ui.allocate_ui_with_layout(
                 egui::vec2(RAIL_W, ui.available_height()),
                 egui::Layout::top_down(egui::Align::Center),
@@ -305,6 +334,7 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                         app.sidebar_tab == SidebarTab::Sessions,
                         rail_bg,
                         rail_active,
+                        rail_border,
                     )
                     .on_hover_text("会话（保存的会话列表）")
                     .clicked()
@@ -318,6 +348,7 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                         app.sidebar_tab == SidebarTab::Tools,
                         rail_bg,
                         rail_active,
+                        rail_border,
                     )
                     .on_hover_text("工具（网络服务器/扫描仪）")
                     .clicked()
@@ -331,6 +362,7 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                         app.sidebar_tab == SidebarTab::Macros,
                         rail_bg,
                         rail_active,
+                        rail_border,
                     )
                     .on_hover_text("宏（命令一键发送）")
                     .clicked()
@@ -347,6 +379,7 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                             app.sidebar_tab == SidebarTab::SshBrowser,
                             rail_bg,
                             rail_active,
+                            rail_border,
                         )
                         .on_hover_text("SSH 浏览器（SFTP 文件）")
                         .clicked()
@@ -383,7 +416,7 @@ fn draw_sessions(app: &mut ComtoolApp, ui: &mut egui::Ui, sections: &[SidebarSec
     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
     // C# 侧栏头部（`SessionSidebar.axaml:61-140`）：28px 行，左 8 / 右 6 / 上下 2；
     // 会话页显示 15px 人员图标（#5b8fd6）、14px 标题与右侧 24×24 新建按钮。
-    ui.add_space(4.0);
+    // 面板顶部 5px 外边距之后直接是 28px 头部行，不再额外留白。
     let (header, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), 28.0),
         egui::Sense::hover(),

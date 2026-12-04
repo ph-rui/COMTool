@@ -23,5 +23,6 @@ pub mod sidebar;
 pub mod smoke;
 pub mod tabs;
 pub mod term_view;
+pub mod titlebar;
 pub mod zmodem_dialog;
 pub mod zmodem_tab;

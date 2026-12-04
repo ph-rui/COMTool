@@ -24,6 +24,14 @@ pub struct Theme {
     pub border: Color32,
     pub titlebar_bg: Color32,
     pub titlebar_fg: Color32,
+    /// C# `TitleBarBorderBrush`：标题栏下沿 1px 分隔线。
+    pub titlebar_border: Color32,
+    /// C# `TitleBarHoverBrush`：标题栏按钮/pin 悬停底色。
+    pub titlebar_hover: Color32,
+    /// C# `MinimizeHoverBrush` / `MaximizeHoverBrush` / `CloseHoverBrush`。
+    pub minimize_hover: Color32,
+    pub maximize_hover: Color32,
+    pub close_hover: Color32,
     pub rail_bg: Color32,
     pub rail_active: Color32,
     pub panel_bg: Color32,
@@ -91,6 +99,11 @@ impl Theme {
                 border: rgb(0xb4b4b4),
                 titlebar_bg: rgb(0xffffff),
                 titlebar_fg: rgb(0x000000),
+                titlebar_border: rgb(0xb4b4b4),
+                titlebar_hover: rgb(0xe5e5e5),
+                minimize_hover: rgb(0xe5e5e5),
+                maximize_hover: rgb(0xe5e5e5),
+                close_hover: rgb(0xe81123),
                 rail_bg: rgb(0xe6e6e6),
                 // C# `SidebarRailActiveBrush`（ThemeLight.axaml）。
                 rail_active: rgb(0xffffff),
@@ -147,6 +160,11 @@ impl Theme {
                 border: rgb(0x3a3a3a),
                 titlebar_bg: rgb(0x212121),
                 titlebar_fg: rgb(0xffffff),
+                titlebar_border: rgb(0x3a3a3a),
+                titlebar_hover: rgb(0x273b4e),
+                minimize_hover: rgb(0x2ba13e),
+                maximize_hover: rgb(0xcf9001),
+                close_hover: rgb(0xdf2f25),
                 rail_bg: rgb(0x262626),
                 // C# `SidebarRailActiveBrush`（ThemeDark.axaml）。
                 rail_active: rgb(0x3a3a3a),
@@ -259,6 +277,21 @@ mod tests {
         assert_eq!(light.window_bg, egui::Color32::from_rgb(0xff, 0xff, 0xff));
         assert_eq!(light.window_text, egui::Color32::from_rgb(0x1c, 0x1c, 0x1c));
         assert_eq!(light.border, egui::Color32::from_rgb(0xb4, 0xb4, 0xb4));
+        // C# ThemeLight.axaml 标题栏资源
+        assert_eq!(
+            light.titlebar_border,
+            egui::Color32::from_rgb(0xb4, 0xb4, 0xb4)
+        );
+        assert_eq!(light.titlebar_hover, egui::Color32::from_rgb(0xe5, 0xe5, 0xe5));
+        assert_eq!(
+            light.minimize_hover,
+            egui::Color32::from_rgb(0xe5, 0xe5, 0xe5)
+        );
+        assert_eq!(
+            light.maximize_hover,
+            egui::Color32::from_rgb(0xe5, 0xe5, 0xe5)
+        );
+        assert_eq!(light.close_hover, egui::Color32::from_rgb(0xe8, 0x11, 0x23));
         assert_eq!(light.status_bg, egui::Color32::from_rgb(0xf0, 0xf0, 0xf0));
         assert_eq!(light.rail_bg, egui::Color32::from_rgb(0xe6, 0xe6, 0xe6));
 
@@ -309,6 +342,12 @@ mod tests {
         assert_eq!(dark.window_bg, egui::Color32::from_rgb(0x21, 0x21, 0x21));
         assert_eq!(dark.window_text, egui::Color32::from_rgb(0xbc, 0xbc, 0xbd));
         assert_eq!(dark.border, egui::Color32::from_rgb(0x3a, 0x3a, 0x3a));
+        // C# ThemeDark.axaml 标题栏资源
+        assert_eq!(dark.titlebar_border, egui::Color32::from_rgb(0x3a, 0x3a, 0x3a));
+        assert_eq!(dark.titlebar_hover, egui::Color32::from_rgb(0x27, 0x3b, 0x4e));
+        assert_eq!(dark.minimize_hover, egui::Color32::from_rgb(0x2b, 0xa1, 0x3e));
+        assert_eq!(dark.maximize_hover, egui::Color32::from_rgb(0xcf, 0x90, 0x01));
+        assert_eq!(dark.close_hover, egui::Color32::from_rgb(0xdf, 0x2f, 0x25));
         assert_eq!(dark.status_bg, egui::Color32::from_rgb(0x21, 0x21, 0x21));
         assert_eq!(dark.rail_bg, egui::Color32::from_rgb(0x26, 0x26, 0x26));
         assert_eq!(dark.tab_bar_bg, egui::Color32::from_rgb(0x2b, 0x2b, 0x2b));
