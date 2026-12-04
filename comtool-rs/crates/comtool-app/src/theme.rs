@@ -54,6 +54,12 @@ pub struct Theme {
     pub row_sel_text: Color32,
     // SFTP 列表行底色（C# 默认 ListBoxItem 背景，浅色实测 #f2f2f2）。
     pub sftp_row_bg: Color32,
+    // 侧栏卡片底色（C# `SidebarListBackgroundBrush`）。
+    pub card_bg: Color32,
+    // 列表行悬停底色（C# `TitleBarHoverBrush`）。
+    pub hover_bg: Color32,
+    // 禁用控件文字色（C# 禁用按钮实测 #b4b4b4；深色取同一相对亮度）。
+    pub disabled_text: Color32,
     pub link_text: Color32,
     pub warn_bg: Color32,
     pub warn_border: Color32,
@@ -111,6 +117,9 @@ impl Theme {
                 row_sel_border: rgb(0x60a5fa),
                 row_sel_text: rgb(0x1d4ed8),
                 sftp_row_bg: rgb(0xf2f2f2),
+                card_bg: rgb(0xffffff),
+                hover_bg: rgb(0xe5e5e5),
+                disabled_text: rgb(0xb4b4b4),
                 link_text: rgb(0x2b579a),
                 warn_bg: rgb(0xfff4ce),
                 warn_border: rgb(0xd8b45a),
@@ -154,6 +163,9 @@ impl Theme {
                 row_sel_border: rgb(0x2f6fb0),
                 row_sel_text: rgb(0x8ab4f8),
                 sftp_row_bg: rgb(0x2b2b2b),
+                card_bg: rgb(0x2b2b2b),
+                hover_bg: rgb(0x273b4e),
+                disabled_text: rgb(0x6f6f6f),
                 link_text: rgb(0x8ab4f8),
                 warn_bg: rgb(0x4a3a12),
                 warn_border: rgb(0x8a6d2f),
@@ -252,6 +264,13 @@ mod tests {
         assert_eq!(light.btn_bg, egui::Color32::from_rgb(0xe6, 0xe6, 0xe6));
         assert_eq!(light.btn_border, egui::Color32::from_rgb(0xb4, 0xb4, 0xb4));
         assert_eq!(light.btn_hover, egui::Color32::from_rgb(0xdc, 0xdc, 0xdc));
+        // C# ThemeLight.axaml `SidebarListBackgroundBrush` / `TitleBarHoverBrush`
+        assert_eq!(light.card_bg, egui::Color32::from_rgb(0xff, 0xff, 0xff));
+        assert_eq!(light.hover_bg, egui::Color32::from_rgb(0xe5, 0xe5, 0xe5));
+        assert_eq!(
+            light.disabled_text,
+            egui::Color32::from_rgb(0xb4, 0xb4, 0xb4)
+        );
         // C# ThemeLight.axaml / ConnectionSettingsWindow.axaml
         assert_eq!(light.accent, egui::Color32::from_rgb(0x1e, 0x95, 0xf4));
         assert_eq!(light.accent_hover, egui::Color32::from_rgb(0x1a, 0x7f, 0xd4));
@@ -276,6 +295,13 @@ mod tests {
         );
         assert_eq!(dark.tab_sel_fg, egui::Color32::from_rgb(0xff, 0xff, 0xff));
         assert_eq!(dark.tab_strip_line, egui::Color32::from_rgb(0x3a, 0x3a, 0x3a));
+        // C# ThemeDark.axaml `SidebarListBackgroundBrush` / `TitleBarHoverBrush`
+        assert_eq!(dark.card_bg, egui::Color32::from_rgb(0x2b, 0x2b, 0x2b));
+        assert_eq!(dark.hover_bg, egui::Color32::from_rgb(0x27, 0x3b, 0x4e));
+        assert_eq!(
+            dark.disabled_text,
+            egui::Color32::from_rgb(0x6f, 0x6f, 0x6f)
+        );
         // C# ThemeDark.axaml / ConnectionSettingsWindow.axaml
         assert_eq!(dark.accent, egui::Color32::from_rgb(0x0f, 0x88, 0xeb));
         assert_eq!(dark.accent_hover, egui::Color32::from_rgb(0x07, 0x72, 0xca));

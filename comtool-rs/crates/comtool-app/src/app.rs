@@ -2677,6 +2677,15 @@ impl ComtoolApp {
                     }
                 }
             }
+            // COMTOOL_RS_DEMO_SIDEBAR=tools|macros|sessions：首帧切换侧栏页
+            // （截图验收用；SFTP 钩子优先）。
+            if let Ok(value) = std::env::var("COMTOOL_RS_DEMO_SIDEBAR") {
+                self.sidebar_tab = match value.trim().to_ascii_lowercase().as_str() {
+                    "tools" => SidebarTab::Tools,
+                    "macros" => SidebarTab::Macros,
+                    _ => SidebarTab::Sessions,
+                };
+            }
             // COMTOOL_RS_DEMO_SFTP=1：切到 SSH 浏览器轨道页并解析 SFTP 验收动作。
             if std::env::var("COMTOOL_RS_DEMO_SFTP").is_ok() && self.sftp_demo.is_none() {
                 self.sftp_demo = Self::parse_sftp_demo();

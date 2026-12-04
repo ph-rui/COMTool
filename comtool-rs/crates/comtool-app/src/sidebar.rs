@@ -447,28 +447,125 @@ fn draw_sessions(app: &mut ComtoolApp, ui: &mut egui::Ui, sections: &[SidebarSec
     }
 }
 
-fn draw_tools(app: &mut ComtoolApp, ui: &mut egui::Ui) {
-    ui.heading("工具");
-    ui.separator();
-    if ui
-        .add_sized([140.0, 26.0], egui::Button::new("网络服务器"))
-        .clicked()
-    {
-        app.servers_open = true;
-    }
-    if ui
-        .add_sized([140.0, 26.0], egui::Button::new("网络扫描仪"))
-        .clicked()
-    {
-        app.open_network_scan_window();
-    }
-    if ui
-        .add_sized([140.0, 26.0], egui::Button::new("端口扫描仪"))
-        .clicked()
-    {
-        app.open_port_scan_window();
-    }
+const TOOL_ROWS: [(char, [u8; 3], &str); 3] = [
+    ('\u{f013}', [0x00, 0x89, 0x7b], "网络服务器"),
+    ('\u{f7c0}', [0x5e, 0x35, 0xb1], "网络扫描仪"),
+    ('\u{f1eb}', [0x21, 0x96, 0xf3], "端口扫描仪"),
+];
+
+/// 侧栏页标题：C# `Grid RowDefinitions="28,5,*"` 的第 0 行，标题 14 px、
+/// 左边距 8（`SessionSidebar.axaml:68-100`），行下留 5 px 再进正文。
+fn sidebar_title(app: &ComtoolApp, ui: &mut egui::Ui, title: &str) {
+    // C# 标题在 28 px 行内再留 2 px 上下外边距；自定义标题栏比原生标题栏矮
+    // 4 px，这里补 4 px 让标题与卡片相对窗口的纵向位置一致。
+    ui.add_space(4.0);
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::hover());
+    ui.painter().text(
+        egui::pos2(rect.left() + 14.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        title,
+        egui::FontId::proportional(14.0),
+        app.theme.window_text,
+    );
+    ui.add_space(5.0);
 }
+
+/// 正文区：C# 工具/宏面板 `Margin="4,0,2,0"`（`SessionSidebar.axaml:217,256`）。
+fn sidebar_body_rect(ui: &mut egui::Ui) -> egui::Rect {
+    let avail = ui.available_rect_before_wrap();
+    egui::Rect::from_min_max(
+        egui::pos2(avail.left() + 4.0, avail.top()),
+        egui::pos2(avail.right() - 2.0, avail.bottom()),
+    )
+}
+
+/// 侧栏卡片：1 px 边框、3 px 圆角、2 px 内边距，背景取
+/// `SidebarListBackgroundBrush`（`SessionSidebar.axaml` 三处 Border 同款）。
+fn sidebar_card<R>(
+    ui: &mut egui::Ui,
+    fill: egui::Color32,
+    border: egui::Color32,
+    height: f32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let avail = ui.available_rect_before_wrap();
+    let rect = egui::Rect::from_min_size(avail.min, egui::vec2(avail.width(), height));
+    ui.allocate_rect(rect, egui::Sense::hover());
+    ui.painter().rect(
+        rect,
+        3.0,
+        fill,
+        egui::Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+    let inner = rect.shrink(3.0);
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    child.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+    add(&mut child)
+}
+
+fn draw_tools(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+    sidebar_title(app, ui, "Tools");
+    let body = sidebar_body_rect(ui);
+    ui.allocate_rect(body, egui::Sense::hover());
+    let mut body_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(body)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    body_ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+    let card_h = body_ui.available_height();
+    sidebar_card(
+        &mut body_ui,
+        app.theme.card_bg,
+        app.theme.border,
+        card_h,
+        |ui| {
+            let width = ui.available_width();
+            for (idx, (glyph, color, name)) in TOOL_ROWS.iter().enumerate() {
+                let (rect, resp) = ui.allocate_exact_size(
+                    egui::vec2(width, 32.0),
+                    egui::Sense::click(),
+                );
+                if resp.hovered() {
+                    ui.painter().rect_filled(rect, 2.0, app.theme.hover_bg);
+                }
+                let p = ui.painter();
+                p.text(
+                    egui::pos2(rect.left() + 10.0 + 9.0, rect.center().y),
+                    egui::Align2::CENTER_CENTER,
+                    glyph.to_string(),
+                    egui::FontId::new(
+                        14.0,
+                        egui::FontFamily::Name(crate::fonts::FA_FAMILY.into()),
+                    ),
+                    egui::Color32::from_rgb(color[0], color[1], color[2]),
+                );
+                p.text(
+                    egui::pos2(rect.left() + 10.0 + 18.0 + 8.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    *name,
+                    egui::FontId::proportional(13.0),
+                    app.theme.window_text,
+                );
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    match idx {
+                        0 => app.servers_open = true,
+                        1 => app.open_network_scan_window(),
+                        _ => app.open_port_scan_window(),
+                    }
+                }
+            }
+        },
+    );
+}
+
 
 /// 宏行展示文本：(名称, 热键)。
 pub fn macro_row_text(m: &comtool_core::macros::Macro) -> (String, Option<String>) {
@@ -478,16 +575,98 @@ pub fn macro_row_text(m: &comtool_core::macros::Macro) -> (String, Option<String
 /// 宏页：录制/停止按钮 + 已保存宏列表。
 /// 右键菜单、双击执行、导入导出在 Task 6 接入。
 fn draw_macros(app: &mut ComtoolApp, ui: &mut egui::Ui) {
-    ui.heading("宏");
-    ui.separator();
+    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+    sidebar_title(app, ui, "宏");
+    let body = sidebar_body_rect(ui);
+    ui.allocate_rect(body, egui::Sense::hover());
+    let mut body_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(body)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    body_ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+
     // 通栏按钮：录制新宏 / 停止录制宏（无活动 tab 或回放中禁用）。
     let can_toggle = app.tabs.get(app.active).is_some()
         && (app.is_recording() || app.macro_execution.is_none());
     let label = if app.is_recording() { "停止录制宏" } else { "录制新宏" };
-    if ui
-        .add_enabled(can_toggle, egui::Button::new(label))
+    let disabled = !can_toggle;
+    let text_color = if disabled {
+        app.theme.disabled_text
+    } else {
+        app.theme.window_text
+    };
+    let galley = body_ui.painter().layout_no_wrap(
+        label.to_owned(),
+        egui::FontId::proportional(11.0),
+        text_color,
+    );
+    // C# `Button.MacroRecordButton`：MinHeight 30、Padding 8,4、图标 14 + 间距 6。
+    let btn_w = 8.0 + 14.0 + 6.0 + galley.size().x + 8.0;
+    let (btn_rect, btn_resp) =
+        body_ui.allocate_exact_size(egui::vec2(btn_w, 30.0), egui::Sense::click());
+    let btn_fill = if disabled {
+        app.theme.btn_bg
+    } else if btn_resp.hovered() {
+        app.theme.hover_bg
+    } else {
+        app.theme.card_bg
+    };
+    body_ui.painter().rect(
+        btn_rect,
+        3.0,
+        btn_fill,
+        egui::Stroke::new(
+            1.0,
+            if disabled {
+                app.theme.btn_bg
+            } else {
+                app.theme.border
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    let icon_c = egui::pos2(btn_rect.left() + 8.0 + 7.0, btn_rect.center().y);
+    let p = body_ui.painter();
+    let red = if disabled {
+        egui::Color32::from_rgba_unmultiplied(0xe0, 0x31, 0x31, 140)
+    } else {
+        egui::Color32::from_rgb(0xe0, 0x31, 0x31)
+    };
+    if app.is_recording() {
+        p.circle_filled(icon_c, 5.5, red);
+    } else {
+        p.circle_stroke(
+            icon_c,
+            5.5,
+            egui::Stroke::new(
+                1.2,
+                if disabled {
+                    app.theme.disabled_text
+                } else {
+                    egui::Color32::from_rgb(0x8a, 0x8a, 0x8a)
+                },
+            ),
+        );
+        p.circle_filled(icon_c, 3.0, red);
+    }
+    body_ui.painter().galley(
+        egui::pos2(
+            btn_rect.left() + 8.0 + 14.0 + 6.0,
+            btn_rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        text_color,
+    );
+    if btn_resp
+        .on_hover_cursor(if can_toggle {
+            egui::CursorIcon::PointingHand
+        } else {
+            egui::CursorIcon::Default
+        })
         .on_hover_text("录制新宏 / 停止录制")
         .clicked()
+        && can_toggle
     {
         if app.is_recording() {
             if let Some(steps) = app.stop_recording() {
@@ -500,121 +679,155 @@ fn draw_macros(app: &mut ComtoolApp, ui: &mut egui::Ui) {
             app.start_recording();
         }
     }
-    ui.add_space(4.0);
+    body_ui.add_space(4.0);
+
+    // 「已保存的宏」标题卡：C# `Border` Padding 6,4、圆角 3、1 px 边框。
     let header_color = if app.macros.is_empty() {
         egui::Color32::from_rgb(0x9e, 0x9e, 0x9e)
     } else {
-        app.theme.section_text
+        egui::Color32::from_rgb(0x3c, 0x40, 0x43)
     };
-    ui.label(egui::RichText::new("已保存的宏").size(11.0).color(header_color));
-    for i in 0..app.macros.len() {
-        let (name, hotkey) = macro_row_text(&app.macros[i]);
-        let selected = app.macro_selected == Some(i);
-        let row = egui::Frame::new()
-            .fill(if selected {
-                app.theme.row_sel_bg
-            } else {
-                egui::Color32::TRANSPARENT
-            })
-            .stroke(if selected {
-                egui::Stroke::new(1.0, app.theme.row_sel_border)
-            } else {
-                egui::Stroke::NONE
-            })
-            .corner_radius(3.0)
-            .inner_margin(egui::Margin {
-                left: 4,
-                right: 4,
-                top: 3,
-                bottom: 3,
-            })
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.set_height(22.0);
-                    // MobaXterm 行图标：13 px 灰环 + 蓝色播放三角。
-                    let icon = ui.allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
-                    let c = icon.0.center();
-                    ui.painter().circle_stroke(
-                        c,
-                        5.5,
-                        egui::Stroke::new(
-                            1.2,
-                            egui::Color32::from_rgb(0x6e, 0x6e, 0x6e),
-                        ),
-                    );
-                    ui.painter().add(egui::epaint::Shape::Path(
-                        egui::epaint::PathShape::convex_polygon(
-                            vec![
-                                egui::pos2(c.x - 1.5, c.y - 3.0),
-                                egui::pos2(c.x - 1.5, c.y + 3.0),
-                                egui::pos2(c.x + 3.0, c.y),
-                            ],
-                            egui::Color32::from_rgb(0x21, 0x96, 0xf3),
-                            egui::Stroke::NONE,
-                        ),
-                    ));
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new(name).size(11.0));
-                    if let Some(h) = &hotkey {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                egui::RichText::new(h)
-                                    .size(10.0)
-                                    .color(egui::Color32::from_rgb(0x9e, 0x9e, 0x9e)),
+    let (head_rect, _) = body_ui.allocate_exact_size(
+        egui::vec2(body_ui.available_width(), 25.0),
+        egui::Sense::hover(),
+    );
+    body_ui.painter().rect(
+        head_rect,
+        3.0,
+        app.theme.card_bg,
+        egui::Stroke::new(1.0, app.theme.border),
+        egui::StrokeKind::Inside,
+    );
+    body_ui.painter().text(
+        egui::pos2(head_rect.left() + 7.0, head_rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        "已保存的宏",
+        egui::FontId::proportional(11.0),
+        header_color,
+    );
+    body_ui.add_space(4.0);
+
+    let list_h = body_ui.available_height();
+    sidebar_card(
+        &mut body_ui,
+        app.theme.card_bg,
+        app.theme.border,
+        list_h,
+        |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for i in 0..app.macros.len() {
+                        let (name, hotkey) = macro_row_text(&app.macros[i]);
+                        let selected = app.macro_selected == Some(i);
+                        let (slot, row_resp) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 23.0),
+                            egui::Sense::click(),
+                        );
+                        // C# `Border.MacroRow`：Margin 2,1、Padding 4,3、圆角 2。
+                        let row = egui::Rect::from_min_max(
+                            egui::pos2(slot.left() + 2.0, slot.top() + 1.0),
+                            egui::pos2(slot.right() - 2.0, slot.bottom() - 1.0),
+                        );
+                        let fill = if selected {
+                            app.theme.row_sel_bg
+                        } else if row_resp.hovered() {
+                            app.theme.hover_bg
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        };
+                        if fill != egui::Color32::TRANSPARENT {
+                            ui.painter().rect_filled(row, 2.0, fill);
+                        }
+                        let c = egui::pos2(row.left() + 4.0 + 6.5, row.center().y);
+                        ui.painter().circle_stroke(
+                            c,
+                            5.5,
+                            egui::Stroke::new(1.2, egui::Color32::from_rgb(0x6e, 0x6e, 0x6e)),
+                        );
+                        ui.painter().add(egui::epaint::Shape::Path(
+                            egui::epaint::PathShape::convex_polygon(
+                                vec![
+                                    egui::pos2(c.x - 1.5, c.y - 3.0),
+                                    egui::pos2(c.x - 1.5, c.y + 3.0),
+                                    egui::pos2(c.x + 3.0, c.y),
+                                ],
+                                egui::Color32::from_rgb(0x21, 0x96, 0xf3),
+                                egui::Stroke::NONE,
+                            ),
+                        ));
+                        let text_x = row.left() + 4.0 + 13.0 + 6.0;
+                        let name_galley = ui.painter().layout_no_wrap(
+                            name,
+                            egui::FontId::proportional(11.0),
+                            app.theme.window_text,
+                        );
+                        let name_w = name_galley.size().x;
+                        ui.painter().galley(
+                            egui::pos2(text_x, row.center().y - name_galley.size().y / 2.0),
+                            name_galley,
+                            app.theme.window_text,
+                        );
+                        if let Some(h) = &hotkey {
+                            ui.painter().text(
+                                egui::pos2(text_x + name_w + 6.0, row.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                h,
+                                egui::FontId::proportional(10.0),
+                                egui::Color32::from_rgb(0x9e, 0x9e, 0x9e),
                             );
+                        }
+                        if row_resp.clicked() || row_resp.secondary_clicked() {
+                            app.macro_selected = Some(i);
+                        }
+                        if row_resp.double_clicked() {
+                            app.start_macro(i);
+                        }
+                        row_resp.context_menu(|ui| {
+                            let label = app.macros[i].name.clone();
+                            if ui.button(format!("重命名 \"{label}\"")).clicked() {
+                                app.request_rename(i);
+                                ui.close();
+                            }
+                            if ui.button(format!("编辑 \"{label}\"")).clicked() {
+                                app.request_edit(i);
+                                ui.close();
+                            }
+                            if ui.button(format!("复制 \"{label}\"")).clicked() {
+                                app.duplicate_macro(i);
+                                ui.close();
+                            }
+                            if ui.button(format!("删除 \"{label}\"")).clicked() {
+                                app.request_delete(i);
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button(format!("分配快捷键 \"{label}\"")).clicked() {
+                                app.request_edit(i);
+                                ui.close();
+                            }
+                            if ui.button(format!("执行 \"{label}\"")).clicked() {
+                                app.start_macro(i);
+                                ui.close();
+                            }
+                            ui.add_enabled(false, egui::Button::new("创建桌面快捷方式(W)"))
+                                .on_disabled_hover_text("暂不支持（框架已预留）");
+                            ui.separator();
+                            if ui.button("导入宏(Y)").clicked() {
+                                app.start_import();
+                                ui.close();
+                            }
+                            if ui.button("导出宏(Z)").clicked() {
+                                app.start_export();
+                                ui.close();
+                            }
                         });
                     }
                 });
-            })
-            .response
-            .interact(egui::Sense::click());
-        if row.clicked() || row.secondary_clicked() {
-            app.macro_selected = Some(i);
-        }
-        if row.double_clicked() {
-            app.start_macro(i);
-        }
-        row.context_menu(|ui| {
-            let label = app.macros[i].name.clone();
-            if ui.button(format!("重命名 \"{label}\"")).clicked() {
-                app.request_rename(i);
-                ui.close();
-            }
-            if ui.button(format!("编辑 \"{label}\"")).clicked() {
-                app.request_edit(i);
-                ui.close();
-            }
-            if ui.button(format!("复制 \"{label}\"")).clicked() {
-                app.duplicate_macro(i);
-                ui.close();
-            }
-            if ui.button(format!("删除 \"{label}\"")).clicked() {
-                app.request_delete(i);
-                ui.close();
-            }
-            ui.separator();
-            if ui.button(format!("分配快捷键 \"{label}\"")).clicked() {
-                app.request_edit(i);
-                ui.close();
-            }
-            if ui.button(format!("执行 \"{label}\"")).clicked() {
-                app.start_macro(i);
-                ui.close();
-            }
-            ui.add_enabled(false, egui::Button::new("创建桌面快捷方式(W)"))
-                .on_disabled_hover_text("暂不支持（框架已预留）");
-            ui.separator();
-            if ui.button("导入宏(Y)").clicked() {
-                app.start_import();
-                ui.close();
-            }
-            if ui.button("导出宏(Z)").clicked() {
-                app.start_export();
-                ui.close();
-            }
-        });
-    }
+        },
+    );
 }
+
 
 #[cfg(test)]
 #[allow(clippy::field_reassign_with_default)]
