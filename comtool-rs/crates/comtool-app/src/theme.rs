@@ -63,11 +63,14 @@ pub struct Theme {
     pub link_text: Color32,
     pub warn_bg: Color32,
     pub warn_border: Color32,
-    // 通用按钮基样（C# 浅色实测：填充 #e6e6e6、边 #b4b4b4、hover #dcdcdc；
-    // 深色按 C# 深色调色板推导，Task 8 深色截图后最终校准）。
+    // 通用按钮基样。C# 用 Avalonia Fluent 默认 Button：填充是
+    // `SystemControlBackgroundBaseLowBrush` = #33000000（20% 黑，叠在父背景上），
+    // 无边框；hover = 10% 黑，pressed = 40% 黑（主题实测 #cc/#e6/#66 叠白）。
+    // 深色按 C# 深色调色板推导，Task 8 深色截图后最终校准。
     pub btn_bg: Color32,
     pub btn_border: Color32,
     pub btn_hover: Color32,
+    pub btn_active: Color32,
 }
 
 const fn rgb(v: u32) -> Color32 {
@@ -123,10 +126,12 @@ impl Theme {
                 link_text: rgb(0x2b579a),
                 warn_bg: rgb(0xfff4ce),
                 warn_border: rgb(0xd8b45a),
-                // C# 浅色默认按钮（calib 截图实测）
-                btn_bg: rgb(0xe6e6e6),
-                btn_border: rgb(0xb4b4b4),
-                btn_hover: rgb(0xdcdcdc),
+                // C# 浅色默认按钮：Avalonia Fluent 半透明黑填充，边框只留 10% 黑发丝线
+                // （C# 实际无边框，边缘像素是圆角抗锯齿，取 10% 黑近似同值）。
+                btn_bg: egui::Color32::from_black_alpha(0x33),
+                btn_border: egui::Color32::from_black_alpha(0x1a),
+                btn_hover: egui::Color32::from_black_alpha(0x1a),
+                btn_active: egui::Color32::from_black_alpha(0x66),
             },
             Skin::Dark => Self {
                 window_bg: rgb(0x212121),
@@ -173,6 +178,7 @@ impl Theme {
                 btn_bg: rgb(0x2d2d2d),
                 btn_border: rgb(0x404040),
                 btn_hover: rgb(0x3a3a3a),
+                btn_active: rgb(0x4a4a4a),
             },
         }
     }
@@ -202,8 +208,9 @@ impl Theme {
         v.widgets.noninteractive.bg_fill = self.panel_bg;
         v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, self.border);
         v.selection.bg_fill = self.selection;
-        // 通用按钮基样（C#：浅色实测 填充 #e6e6e6/边 #b4b4b4/hover #dcdcdc；
-        // 0.37 默认按钮取 widgets.<state>.weak_bg_fill + corner_radius + bg_stroke）。
+        // 通用按钮基样（C#：Avalonia Fluent 默认 Button，填充/悬停/按下分别为
+        // 20%/10%/40% 黑；0.37 默认按钮取 widgets.<state>.weak_bg_fill +
+        // corner_radius + bg_stroke）。
         let cr3 = egui::CornerRadius::same(3);
         for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
             w.corner_radius = cr3;
@@ -212,7 +219,7 @@ impl Theme {
         }
         v.widgets.inactive.weak_bg_fill = self.btn_bg;
         v.widgets.hovered.weak_bg_fill = self.btn_hover;
-        v.widgets.active.weak_bg_fill = self.btn_hover;
+        v.widgets.active.weak_bg_fill = self.btn_active;
         v
     }
 }
@@ -259,11 +266,12 @@ mod tests {
             egui::Color32::from_rgb(0x1f, 0x1f, 0x1f)
         );
         assert_eq!(light.tab_sel_fg, egui::Color32::from_rgb(0xff, 0xff, 0xff));
-        // C# 浅色默认按钮（calib-del.png 实测）
+        // C# 浅色默认按钮（Fluent #33000000 / 悬停 10% 黑 / 按下 40% 黑）
         assert_eq!(light.tab_strip_line, egui::Color32::from_rgb(0x8b, 0x99, 0xa8));
-        assert_eq!(light.btn_bg, egui::Color32::from_rgb(0xe6, 0xe6, 0xe6));
-        assert_eq!(light.btn_border, egui::Color32::from_rgb(0xb4, 0xb4, 0xb4));
-        assert_eq!(light.btn_hover, egui::Color32::from_rgb(0xdc, 0xdc, 0xdc));
+        assert_eq!(light.btn_bg, egui::Color32::from_black_alpha(0x33));
+        assert_eq!(light.btn_border, egui::Color32::from_black_alpha(0x1a));
+        assert_eq!(light.btn_hover, egui::Color32::from_black_alpha(0x1a));
+        assert_eq!(light.btn_active, egui::Color32::from_black_alpha(0x66));
         // C# ThemeLight.axaml `SidebarListBackgroundBrush` / `TitleBarHoverBrush`
         assert_eq!(light.card_bg, egui::Color32::from_rgb(0xff, 0xff, 0xff));
         assert_eq!(light.hover_bg, egui::Color32::from_rgb(0xe5, 0xe5, 0xe5));

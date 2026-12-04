@@ -276,6 +276,10 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
             .default_size(260.0)
     };
     panel.show(ui, |ui| {
+        // C# 侧栏文本全部是 TextBlock：不可选中、指针经过会话行时为手形
+        // （`SessionSidebar.axaml:169` Cursor="Hand"）。egui 默认允许选择标签
+        // 文本并把指针换成 I 形文本光标，与 C# 不一致，这里统一关闭。
+        ui.style_mut().interaction.selectable_labels = false;
         ui.horizontal_top(|ui| {
             // C# `SessionSidebar.axaml:8` 只有 40px rail 与内容两列，列间无
             // 分隔条和外加间距；这里不给两者之间留 item_spacing，内容区
@@ -413,7 +417,9 @@ fn draw_sessions(app: &mut ComtoolApp, ui: &mut egui::Ui, sections: &[SidebarSec
             // 行整体可点（打开会话）；右键弹 打开/编辑/移除 菜单。
             // 注意：container_context_menu 在 egui 0.37 该路径不弹（实测），
             // 用 Response::interact + context_menu。
-            let row_resp = row_resp.interact(egui::Sense::click());
+            let row_resp = row_resp
+                .interact(egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
             if row_resp.clicked() {
                 app.open_session(kind, &id);
             }

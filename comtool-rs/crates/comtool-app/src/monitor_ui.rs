@@ -306,14 +306,10 @@ pub fn draw_status_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                 {
                     cancel = true;
                 }
-                ui.add(
-                    egui::ProgressBar::new(fraction.unwrap_or(0.0))
-                        .desired_width(150.0)
-                        .desired_height(14.0)
-                        .animate(fraction.is_none())
-                        .text(
-                            egui::RichText::new(percent_text.clone().unwrap_or_default()).size(12.0),
-                        ),
+                draw_zmodem_bar(
+                    ui,
+                    *fraction,
+                    percent_text.as_deref().unwrap_or_default(),
                 );
                 ui.add(
                     egui::Label::new(egui::RichText::new(label).size(12.0))
@@ -540,6 +536,34 @@ fn cpu_bar_color(pct: f64) -> egui::Color32 {
 /// `ShowProgressText` 一致，不定进度（`None`）不显示。
 fn zmodem_percent_text(fraction: Option<f32>) -> Option<String> {
     fraction.map(|f| format!("{}%", (f * 100.0).round().clamp(0.0, 100.0) as u32))
+}
+
+/// ZMODEM 进度条：150×14、直角、灰色底 `#c0c0c0`、蓝色进度 `#0078d7`、
+/// 百分比黑色 12px 居中。与 C# 默认 `ProgressBar` 模板一致；egui 自带的
+/// `ProgressBar` 用浅蓝填充、圆角且最小填充 14px，1% 时会画成 10%。
+fn draw_zmodem_bar(ui: &mut egui::Ui, fraction: Option<f32>, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(150.0, 14.0), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 0.0, egui::Color32::from_gray(0xc0));
+    if let Some(fraction) = fraction {
+        let width = rect.width() * fraction.clamp(0.0, 1.0);
+        if width > 0.0 {
+            painter.rect_filled(
+                egui::Rect::from_min_size(rect.min, egui::vec2(width, rect.height())),
+                0.0,
+                egui::Color32::from_rgb(0x00, 0x78, 0xd7),
+            );
+        }
+    }
+    if !text.is_empty() {
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            text,
+            egui::FontId::proportional(12.0),
+            egui::Color32::BLACK,
+        );
+    }
 }
 
 #[cfg(test)]
