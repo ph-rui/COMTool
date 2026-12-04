@@ -54,6 +54,15 @@ pub const TAB_PAD_R: f32 = 8.0;
 pub const STATUS_H: f32 = 34.0;
 /// 中央区左内边距（C# ContentArea Margin="32,0,0,0"）。
 pub const CONTENT_MARGIN_L: f32 = 32.0;
+/// 按侧栏页返回内容列左内边距（C# `ApplySidebarMode`：SSH 浏览器页
+/// `ContentArea.Margin=0`，其余页 32；`MainWindow.axaml.cs:4156`）。
+pub fn content_left_margin(tab: SidebarTab) -> f32 {
+    if tab == SidebarTab::SshBrowser {
+        0.0
+    } else {
+        CONTENT_MARGIN_L
+    }
+}
 /// 终端区与状态栏之间间隙（C# 同）。
 pub const CONTENT_GAP_BOTTOM: f32 = 6.0;
 /// 空态「+」按钮边长与圆角（C# EmptyAddButton 28×28 / CornerRadius 5）。
@@ -2716,14 +2725,18 @@ impl ComtoolApp {
         // ── 左侧会话栏（C# BodyGrid 第 0 列：整高，贯穿标签条/状态栏行）──
         crate::sidebar::draw_sidebar(self, ui);
 
+        // C# `ApplySidebarMode`：SSH 浏览器（SFTP）页时 `ContentArea.Margin`
+        // 清零，其余页左内边距 32px（`MainWindow.axaml.cs:4156`）。侧栏页
+        // 切换会立即改变内容列起点，标签条、状态栏、查找条随之对齐。
+        let content_left = content_left_margin(self.sidebar_tab);
+
         // ── 顶部 tab 条（C# TabHost：内容列内、高 36、下沿 1px 分隔线）──
         let mut close_idx: Option<usize> = None;
         // C# `TabBarBackgroundBrush`：深色标签条比窗口底色浅一档（#2b2b2b）。
-        // 内容列左内边距 32px（C# ContentArea Margin="32,0,0,0"）。
         let tab_frame = egui::Frame::side_top_panel(ui.style())
             .fill(self.theme.tab_bar_bg)
             .inner_margin(egui::Margin {
-                left: CONTENT_MARGIN_L as i8,
+                left: content_left as i8,
                 right: 0,
                 top: 0,
                 bottom: 0,
@@ -2754,7 +2767,7 @@ impl ComtoolApp {
             let status_frame = egui::Frame::default()
                 .fill(self.theme.status_bg)
                 .inner_margin(egui::Margin {
-                    left: CONTENT_MARGIN_L as i8,
+                    left: content_left as i8,
                     right: 0,
                     top: 0,
                     bottom: 0,
@@ -2769,7 +2782,7 @@ impl ComtoolApp {
 
         // ── 中央区（C# ContentArea 左内边距 32px；终端与状态栏间 6px 间隙）──
         let central_frame = egui::Frame::central_panel(ui.style()).inner_margin(egui::Margin {
-            left: CONTENT_MARGIN_L as i8,
+            left: content_left as i8,
             right: 0,
             top: 0,
             bottom: if has_tab { CONTENT_GAP_BOTTOM as i8 } else { 0 },
@@ -3583,6 +3596,15 @@ mod tests {
         assert_eq!(CONTENT_GAP_BOTTOM, 6.0);
         assert_eq!(EMPTY_BTN_SIZE, 28.0);
         assert_eq!(EMPTY_BTN_RADIUS, 5.0);
+    }
+
+    #[test]
+    fn content_margin_follows_sidebar_tab() {
+        // C# `ApplySidebarMode`：SSH 浏览器页内容列贴左，其余页内缩 32px。
+        assert_eq!(super::content_left_margin(SidebarTab::SshBrowser), 0.0);
+        for tab in [SidebarTab::Sessions, SidebarTab::Tools, SidebarTab::Macros] {
+            assert_eq!(super::content_left_margin(tab), CONTENT_MARGIN_L);
+        }
     }
 
     #[test]
