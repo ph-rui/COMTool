@@ -31,6 +31,7 @@ public class W32 {
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lp, IntPtr l);
     public delegate bool EnumWindowsProc(IntPtr h, IntPtr l);
     [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
@@ -136,6 +137,13 @@ if ($hwnd -ne [IntPtr]::Zero) {
             W ("moved to ${mx},${my}")
         }
     }
+    # SetForegroundWindow can fail while another app owns the foreground lock;
+    # temporarily make our window topmost so CopyFromScreen never captures an
+    # overlapping window. HWND_TOPMOST=-1, SWP_NOSIZE|SWP_NOMOVE=3.
+    [void][W32]::SetWindowPos($hwnd, [IntPtr](-1), 0, 0, 0, 0, 3)
+    # Park the pointer outside the window so hover states and tooltips do not
+    # leak into acceptance screenshots.
+    [void][W32]::SetCursorPos(5, 5)
     Start-Sleep -Seconds $Settle
     $r = New-Object W32+R
     [void][W32]::GetWindowRect($hwnd, [ref]$r)
@@ -144,6 +152,8 @@ if ($hwnd -ne [IntPtr]::Zero) {
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.CopyFromScreen($r.L, $r.T, 0, 0, (New-Object System.Drawing.Size($w, $h)))
     $g.Dispose()
+    # HWND_NOTOPMOST=-2, SWP_NOSIZE|SWP_NOMOVE=3.
+    [void][W32]::SetWindowPos($hwnd, [IntPtr](-2), 0, 0, 0, 0, 3)
     $out = "D:\Users\zhangrui\shot-$Tag.png"
     Remove-Item $out -ErrorAction SilentlyContinue
     $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
