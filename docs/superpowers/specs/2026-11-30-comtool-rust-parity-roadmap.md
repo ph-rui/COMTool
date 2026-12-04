@@ -171,6 +171,8 @@ M1 已交付串口 + SSH 终端核心（VT 仿真 / 256 色 + truecolor / 回滚
 
 补充（2026-12-04，T14）：侧栏会话页按 `SessionSidebar.axaml:61-213` 改为由头部与会话卡片组成的结构：28px 头部行（`f007` 15px `#5b8fd6`、14px 标题、24×24 accent 新建按钮、外边距 8/2/6/2），白底 1px `#b4b4b4` 圆角 3 卡片（外边距 4/0/2/0、内边距 2、填满剩余高度），26px 节标题与列 16,*,Auto 的 28px/31px 会话行（13px 状态着色图标、11px SemiBold 名称、10px 详情、右距 6 的 `Connecting...`），空态 12px。主题新增 `sidebar_section`/`session_name`/`session_detail`；移除侧栏与内容区之间的 1px 分隔线。串口描述改取 SetupAPI 友好名（`USB-SERIAL CH340 (COM202)`），下拉显示格式对齐 C# `SerialPortInfo.DisplayText`。本机 53 个测试目标、560 项通过，`clippy -D warnings` 无告警；VM 重新构建并部署（82,000,896 B，2026-12-04 18:13:14）。实测 1038×730：卡片左右边界 C# 44/257、Rust 扣除 8px 窗口边框后 44/257；标题、节标题、新建按钮与四行文字的纵向位置差不超过 1px；生成 2× 上下对照图。§7 删除「侧栏会话页未套用卡片结构」一项。
 
+补充（2026-12-04，T15）：关闭自绘无边框标题栏。新增 `titlebar.rs` 绘制 35px 标题栏（19px logo 于 (6,8)、12px 标题起点 x=30、40px pin 起点 x=144、三个 35px 窗口按钮、底边 1px），支持拖拽移动、双击最大化、右键 Light/Dark/About 与八向边缘缩放；`with_decorations(false)` 对等 C# `WindowDecorations="None"`。用 C# `logo.ico` 预生成 `icon.res`，由 `build.rs` 仅在 Windows 目标链接，构建机不再依赖 `rc.exe`；注册 C# 同款 Material Design Icons 6 与 Phosphor 字体。BodyGrid 补右/下 10px 外边距与 3px 可拖分隔条（260–360，写 `sessionSidebar.width`），无标签时整条 TabHost 隐藏，空态改按 `*,20,6,20,6,32,2*` 定位，rail 按钮 40×44 且非选中态带 1px 下边线。本机 53 个测试目标、562 项通过，`clippy -D warnings` 无告警；VM 重建并部署（84,765,184 B，2026-12-04 19:42:14）。实测 1038×730：标题、logo、pin、窗口按钮、卡片边界与 rail 分隔线逐像素一致，空态第一行与按钮重合、第二行差 1px；部署包 PE 图标与 C# 逐像素一致。§7 删除「标题栏保留系统原生装饰」一项，新增无边框窗口 1px 阴影偏移与空态第二行 1px 两项。
+
 ## 4. 技术路线要点
 
 ### 4.1 Crate 架构扩展
@@ -235,4 +237,4 @@ comtool-rs/crates/
 
 每里程碑独立走：细化 spec → 实施计划（writing-plans）→ TDD 实施 → VM 构建 + 自检 + 实机验收 → 提交推送。
 
-M1–M5 均已交付并同步至 `feature/rust-port`；M5 的 UI 原生修复与截图验收完成。后续为非对等 P2 项（自绘无边框标题栏、终端字体族设置菜单、`implicitCrInLf/implicitLfInCr` 行尾仿真），见 UI 修复报告 §9。
+M1–M5 均已交付并同步至 `feature/rust-port`；M5 的 UI 原生修复与截图验收完成，自绘无边框标题栏已由 T15 关闭。后续为非对等 P2 项（终端字体族设置菜单、`implicitCrInLf/implicitLfInCr` 行尾仿真），见 UI 修复报告 §9。
