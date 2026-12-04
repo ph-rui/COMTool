@@ -173,6 +173,8 @@ M1 已交付串口 + SSH 终端核心（VT 仿真 / 256 色 + truecolor / 回滚
 
 补充（2026-12-04，T15）：关闭自绘无边框标题栏。新增 `titlebar.rs` 绘制 35px 标题栏（19px logo 于 (6,8)、12px 标题起点 x=30、40px pin 起点 x=144、三个 35px 窗口按钮、底边 1px），支持拖拽移动、双击最大化、右键 Light/Dark/About 与八向边缘缩放；`with_decorations(false)` 对等 C# `WindowDecorations="None"`。用 C# `logo.ico` 预生成 `icon.res`，由 `build.rs` 仅在 Windows 目标链接，构建机不再依赖 `rc.exe`；注册 C# 同款 Material Design Icons 6 与 Phosphor 字体。BodyGrid 补右/下 10px 外边距与 3px 可拖分隔条（260–360，写 `sessionSidebar.width`），无标签时整条 TabHost 隐藏，空态改按 `*,20,6,20,6,32,2*` 定位，rail 按钮 40×44 且非选中态带 1px 下边线。本机 53 个测试目标、562 项通过，`clippy -D warnings` 无告警；VM 重建并部署（84,765,184 B，2026-12-04 19:42:14）。实测 1038×730：标题、logo、pin、窗口按钮、卡片边界与 rail 分隔线逐像素一致，空态第一行与按钮重合、第二行差 1px；部署包 PE 图标与 C# 逐像素一致。§7 删除「标题栏保留系统原生装饰」一项，新增无边框窗口 1px 阴影偏移与空态第二行 1px 两项。
 
+补充（2026-12-05，T16）：关闭最后两项 P2。行尾仿真按 C# `LineEndingStream` 实现 `implicitCrInLf`（每个 LF 前补 CR）与 `implicitLfInCr`（裸 CR 补 LF、`\r\n` 不重复），变换位于 Zmodem 解包之后、写终端之前，保留 1 字节前瞻跨块判定，连接关闭时结算扣留的 `\r`；`TerminalConfig` 建模两字段，config 与 C# 双向兼容。字体设置提供 C# 同款 5 个字体族与 8–48 字号，缺失族回落 `PRIMARY_FAMILIES` 且 CJK 回退链恒保留，确认后即时应用到全部终端并写盘。终端 Shift+右键菜单补齐 19 项 + 4 分隔线，接通复制、复制全部、粘贴、查找、字体设置、语法高亮、执行宏、录制宏、Zmodem 收发、更改终端设置与编码，其余置灰；普通右键为有选区复制并清选区、无选区粘贴。本机 53 个测试目标、578 项通过，`clippy -D warnings` 无告警；VM 重建并部署（84,889,088 B，2026-12-05 04:54:39），原 C# 实例未触碰，生成菜单、字体设置、实时终端重配置三组 C#/Rust 对照图。残余差异为 egui 菜单/对话框行高较 Fluent 紧凑，以及按本轮范围置灰的菜单项，见报告 §7。
+
 ## 4. 技术路线要点
 
 ### 4.1 Crate 架构扩展
@@ -237,4 +239,4 @@ comtool-rs/crates/
 
 每里程碑独立走：细化 spec → 实施计划（writing-plans）→ TDD 实施 → VM 构建 + 自检 + 实机验收 → 提交推送。
 
-M1–M5 均已交付并同步至 `feature/rust-port`；M5 的 UI 原生修复与截图验收完成，自绘无边框标题栏已由 T15 关闭。后续为非对等 P2 项（终端字体族设置菜单、`implicitCrInLf/implicitLfInCr` 行尾仿真），见 UI 修复报告 §9。
+M1–M5 均已交付并同步至 `feature/rust-port`；M5 的 UI 原生修复与截图验收完成，自绘无边框标题栏已由 T15 关闭，最后两项非对等 P2（终端字体族设置菜单、`implicitCrInLf/implicitLfInCr` 行尾仿真）已由 T16 关闭，残余差异见 UI 修复报告 §7。
