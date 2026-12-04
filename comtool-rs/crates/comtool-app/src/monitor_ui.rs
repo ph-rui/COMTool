@@ -216,25 +216,116 @@ pub fn draw_status_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
         .map(|snap| snap.format(options))
         .unwrap_or_default();
 
-    let bar_rect =
-        egui::Rect::from_min_size(ui.min_rect().min, egui::vec2(ui.available_width(), 20.0));
-
-    ui.horizontal_wrapped(|ui| match &snapshot {
-        Some(snap) => draw_segments(ui, snap, &history, options, &app.theme),
-        None => {
-            let text = app
-                .tabs
-                .get(app.active)
-                .map(|tab| {
-                    tab.conn
-                        .as_ref()
-                        .and_then(|c| c.status_line())
-                        .unwrap_or_else(|| status_text(&tab.status))
-                })
-                .unwrap_or_default();
-            ui.label(egui::RichText::new(text).small());
-        }
+    // ZMODEM 进度在 C# 状态栏右列（`MainWindow.axaml:548-576`）：文件名为
+    // 12px 文本（最宽 220）、150×14 进度条内显百分比、90×24 Cancel，间距 6。
+    let zmodem = app.tabs.get(app.active).and_then(|tab| {
+        tab.zmodem
+            .progress()
+            .map(|p| (p.label.clone(), p.fraction, tab.zmodem.is_cancelling()))
     });
+    // 传输中的中间列文案（C# `StatusMessage`，蓝色 `StatusProgressBrush`）。
+    let zmodem_status = app
+        .tabs
+        .get(app.active)
+        .and_then(|tab| tab.zmodem.status_text().map(str::to_owned));
+    let status_line = app
+        .tabs
+        .get(app.active)
+        .map(|tab| {
+            tab.conn
+                .as_ref()
+                .and_then(|c| c.status_line())
+                .unwrap_or_else(|| status_text(&tab.status))
+        })
+        .unwrap_or_default();
+    let mid_text = zmodem_status.clone().unwrap_or(status_line);
+    let label_w = zmodem
+        .as_ref()
+        .map(|(label, _, _)| {
+            ui.ctx()
+                .fonts_mut(|f| {
+                    f.layout_no_wrap(
+                        label.clone(),
+                        egui::FontId::proportional(12.0),
+                        egui::Color32::WHITE,
+                    )
+                    .size()
+                    .x
+                })
+                .min(220.0)
+        })
+        .unwrap_or(0.0);
+    let right_w = if zmodem.is_some() {
+        label_w + 6.0 + 150.0 + 6.0 + 90.0
+    } else {
+        0.0
+    };
+    let percent_text = zmodem
+        .as_ref()
+        .and_then(|(_, fraction, _)| zmodem_percent_text(*fraction));
+
+    let bar_rect = egui::Rect::from_min_size(
+        ui.min_rect().min,
+        egui::vec2(ui.available_width(), crate::app::STATUS_H),
+    );
+
+    let mut cancel = false;
+    let left_w = (bar_rect.width() - right_w).max(0.0);
+    ui.allocate_ui_with_layout(
+        egui::vec2(left_w, bar_rect.height()),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| match &snapshot {
+            Some(snap) => draw_segments(ui, snap, &history, options, &app.theme),
+            None => {
+                let mut text = egui::RichText::new(&mid_text).size(12.0);
+                if zmodem_status.is_some() {
+                    // C# `StatusProgressBrush`（#1565c0）。
+                    text = text.color(egui::Color32::from_rgb(0x15, 0x65, 0xc0));
+                }
+                ui.label(text);
+            }
+        },
+    );
+    if let Some((label, fraction, cancelling)) = &zmodem {
+        let right = egui::Rect::from_min_size(
+            egui::pos2(bar_rect.left() + left_w, bar_rect.top()),
+            egui::vec2(right_w, bar_rect.height()),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(right)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if ui
+                    .add_enabled(
+                        !cancelling,
+                        egui::Button::new("Cancel").min_size(egui::vec2(90.0, 24.0)),
+                    )
+                    .clicked()
+                {
+                    cancel = true;
+                }
+                ui.add(
+                    egui::ProgressBar::new(fraction.unwrap_or(0.0))
+                        .desired_width(150.0)
+                        .desired_height(14.0)
+                        .animate(fraction.is_none())
+                        .text(
+                            egui::RichText::new(percent_text.clone().unwrap_or_default()).size(12.0),
+                        ),
+                );
+                ui.add(
+                    egui::Label::new(egui::RichText::new(label).size(12.0))
+                        .truncate()
+                        .selectable(false),
+                );
+            },
+        );
+    }
+    if cancel && let Some(tab) = app.tabs.get_mut(app.active) {
+        tab.cancel_zmodem();
+    }
 
     let resp = ui.interact(
         bar_rect,
@@ -442,5 +533,24 @@ fn cpu_bar_color(pct: f64) -> egui::Color32 {
         egui::Color32::from_rgb(0xe8, 0xa3, 0x1a)
     } else {
         egui::Color32::from_rgb(0x2e, 0x9e, 0x4f)
+    }
+}
+
+/// C# `ZmodemProgress` 为整数百分比；进度条内文字与 `ProgressBar` 的
+/// `ShowProgressText` 一致，不定进度（`None`）不显示。
+fn zmodem_percent_text(fraction: Option<f32>) -> Option<String> {
+    fraction.map(|f| format!("{}%", (f * 100.0).round().clamp(0.0, 100.0) as u32))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::zmodem_percent_text;
+
+    #[test]
+    fn zmodem_percent_text_matches_integer_percent() {
+        assert_eq!(zmodem_percent_text(Some(0.0)), Some("0%".into()));
+        assert_eq!(zmodem_percent_text(Some(0.37)), Some("37%".into()));
+        assert_eq!(zmodem_percent_text(Some(1.0)), Some("100%".into()));
+        assert_eq!(zmodem_percent_text(None), None);
     }
 }

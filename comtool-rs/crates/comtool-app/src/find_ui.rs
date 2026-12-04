@@ -116,8 +116,33 @@ impl FindState {
     }
 }
 
+/// 查找条外框高度（C# `SearchBar` Height=38，含 1px 边框与 8/4 内边距）。
+pub const FIND_BAR_H: f32 = 38.0;
+/// 查找条距终端区左右/下边缘的距离（C# `SearchBar` Margin="9,0,9,9"）。
+pub const FIND_BAR_MARGIN: f32 = 9.0;
+/// 查找条内边距：水平 8、垂直 4（C# `SearchBar` Padding="8,4"）。
+pub const FIND_BAR_PAD_X: f32 = 8.0;
+pub const FIND_BAR_PAD_Y: f32 = 4.0;
+
+/// 查找条外框：终端区底部内联叠加条，左右与下边距均为 9、高 38。
+pub fn bar_rect(area: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_size(
+        egui::pos2(
+            area.left() + FIND_BAR_MARGIN,
+            area.bottom() - FIND_BAR_MARGIN - FIND_BAR_H,
+        ),
+        egui::vec2(
+            (area.width() - FIND_BAR_MARGIN * 2.0).max(0.0),
+            FIND_BAR_H,
+        ),
+    )
+}
+
 /// 底部浮条：`查找`、输入框、计数、上一个、下一个、关闭。
 /// 用屏幕坐标定位，不占终端布局；粘贴/输入不进入 PTY。
+///
+/// 背景与边框按 `bar_rect` 固定绘制，内容超宽时按内边距裁剪，
+/// 避免 egui 的 `Area` 自动收缩后整条被挤到窗口左侧（C# 为拉伸宽度）。
 pub fn draw_find_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     if !app.find.open {
         return;
@@ -131,76 +156,92 @@ pub fn draw_find_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     let frame_fill = app.theme.panel_bg;
     let border = app.theme.border;
 
-    let rect = ui.max_rect();
-    let pos = egui::pos2(rect.left() + 9.0, rect.bottom() - 38.0 - 9.0);
-    egui::Area::new(egui::Id::unique("comtool_find_bar"))
-        .fixed_pos(pos)
-        .order(egui::Order::Foreground)
-        .show(ui.ctx(), |ui| {
-            egui::Frame::new()
-                .fill(frame_fill)
-                .stroke(egui::Stroke::new(1.0, border))
-                .corner_radius(3)
-                .inner_margin(egui::Margin::symmetric(8, 4))
-                .show(ui, |ui| {
-                    ui.set_width(rect.width() - 18.0);
-                    ui.set_min_height(30.0);
-                    ui.horizontal(|ui| {
-                        ui.label("查找");
-                        let response = ui.add(
-                            egui::TextEdit::singleline(&mut find.query)
-                                .hint_text("输入查找文本，Enter 下一个")
-                                .desired_width(220.0),
-                        );
-                        if std::mem::take(&mut find.focus_next) {
-                            response.request_focus();
-                        }
-                        if response.changed() {
-                            find.refresh(term);
-                        }
-                        // egui 在帧首处理 Escape 时会先清除控件焦点，
-                        // 因此不能以 has_focus 为前提；查找条打开时 Esc 一律关闭。
-                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                            find.close();
-                            return;
-                        }
-                        if response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            let back = ui.input(|i| i.modifiers.shift);
-                            if back {
-                                find.previous(term);
-                            } else {
-                                find.next(term);
-                            }
-                        }
-                        let count = find.count_text();
-                        if !count.is_empty() {
-                            ui.label(
-                                egui::RichText::new(count)
-                                    .color(egui::Color32::from_rgb(0xe6, 0x51, 0x00)),
-                            );
-                        }
-                        if find.open
-                            && ui
-                                .add_sized([60.0, 26.0], egui::Button::new("上一个"))
-                                .clicked()
-                        {
-                            find.previous(term);
-                        }
-                        if find.open
-                            && ui
-                                .add_sized([60.0, 26.0], egui::Button::new("下一个"))
-                                .clicked()
-                        {
-                            find.next(term);
-                        }
-                        if find.open
-                            && ui
-                                .add_sized([56.0, 26.0], egui::Button::new("关闭"))
-                                .clicked()
-                        {
-                            find.close();
-                        }
-                    });
-                });
-        });
+    let outer = bar_rect(ui.max_rect());
+    let inner = egui::Rect::from_min_max(
+        outer.min + egui::vec2(FIND_BAR_PAD_X + 1.0, FIND_BAR_PAD_Y + 1.0),
+        outer.max - egui::vec2(FIND_BAR_PAD_X + 1.0, FIND_BAR_PAD_Y + 1.0),
+    );
+    ui.painter().rect(
+        outer,
+        3,
+        frame_fill,
+        egui::Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+    let clip = ui.clip_rect().intersect(inner);
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            ui.set_clip_rect(clip);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(egui::RichText::new("查找").size(13.0));
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut find.query)
+                    .hint_text("输入查找文本，Enter 下一个")
+                    .font(egui::FontId::proportional(13.0))
+                    .desired_width(220.0),
+            );
+            if std::mem::take(&mut find.focus_next) {
+                response.request_focus();
+            }
+            if response.changed() {
+                find.refresh(term);
+            }
+            // egui 在帧首处理 Escape 时会先清除控件焦点，
+            // 因此不能以 has_focus 为前提；查找条打开时 Esc 一律关闭。
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                find.close();
+                return;
+            }
+            if response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                let back = ui.input(|i| i.modifiers.shift);
+                if back {
+                    find.previous(term);
+                } else {
+                    find.next(term);
+                }
+            }
+            let count = find.count_text();
+            if !count.is_empty() {
+                ui.label(
+                    egui::RichText::new(count)
+                        .size(12.0)
+                        .color(egui::Color32::from_rgb(0xe6, 0x51, 0x00)),
+                );
+            }
+            if find.open && ui.add_sized([60.0, 26.0], egui::Button::new("上一个")).clicked() {
+                find.previous(term);
+            }
+            if find.open && ui.add_sized([60.0, 26.0], egui::Button::new("下一个")).clicked() {
+                find.next(term);
+            }
+            if find.open && ui.add_sized([56.0, 26.0], egui::Button::new("关闭")).clicked() {
+                find.close();
+            }
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FIND_BAR_H, FIND_BAR_MARGIN, bar_rect};
+
+    #[test]
+    fn bar_rect_matches_search_bar_geometry() {
+        let area = egui::Rect::from_min_size(egui::pos2(32.0, 36.0), egui::vec2(500.0, 400.0));
+        let bar = bar_rect(area);
+        assert_eq!(bar.left(), 32.0 + FIND_BAR_MARGIN);
+        assert_eq!(bar.right(), 532.0 - FIND_BAR_MARGIN);
+        assert_eq!(bar.bottom(), 436.0 - FIND_BAR_MARGIN);
+        assert_eq!(bar.height(), FIND_BAR_H);
+        assert_eq!(bar.width(), 500.0 - FIND_BAR_MARGIN * 2.0);
+    }
+
+    #[test]
+    fn bar_rect_clamps_negative_width() {
+        let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(10.0, 100.0));
+        assert_eq!(bar_rect(area).width(), 0.0);
+    }
 }

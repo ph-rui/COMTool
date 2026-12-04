@@ -2718,7 +2718,6 @@ impl ComtoolApp {
 
         // ── 顶部 tab 条（C# TabHost：内容列内、高 36、下沿 1px 分隔线）──
         let mut close_idx: Option<usize> = None;
-        let mut zmodem_cancel = false;
         // C# `TabBarBackgroundBrush`：深色标签条比窗口底色浅一档（#2b2b2b）。
         // 内容列左内边距 32px（C# ContentArea Margin="32,0,0,0"）。
         let tab_frame = egui::Frame::side_top_panel(ui.style())
@@ -2739,43 +2738,14 @@ impl ComtoolApp {
                     for i in 0..self.tabs.len() {
                         draw_tab_item(self, ui, i, &mut close_idx);
                     }
-                    // M2-WP1：新建入口移至侧栏头部「＋」（C# 对齐），tab 条只留 tab + Zmodem 进度。
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if let Some(tab) = self.tabs.get(self.active)
-                            && let Some(progress) = tab.zmodem.progress()
-                        {
-                            let cancelling = tab.zmodem.is_cancelling();
-                            let label = if cancelling {
-                                "Cancelling..."
-                            } else {
-                                "Cancel"
-                            };
-                            if ui
-                                .add_enabled(!cancelling, egui::Button::new(label))
-                                .clicked()
-                            {
-                                zmodem_cancel = true;
-                            }
-                            ui.add(
-                                egui::ProgressBar::new(progress.fraction.unwrap_or(0.0))
-                                    .desired_width(150.0)
-                                    .animate(progress.fraction.is_none())
-                                    .text(progress.label.clone()),
-                            );
-                            if !progress.detail.is_empty() {
-                                ui.label(egui::RichText::new(&progress.detail).small());
-                            }
-                        }
-                    });
+                    // M2-WP1：新建入口移至侧栏头部「＋」（C# 对齐），tab 条只留 tab。
+                    // ZMODEM 进度在状态栏右列绘制（C# `MainWindow.axaml:548-576`）。
                 });
             })
             .response
             .context_menu(|ui| crate::app_menu::menu_body(self, ui));
         if let Some(i) = close_idx {
             self.close_tab(i);
-        }
-        if zmodem_cancel && let Some(tab) = self.tabs.get_mut(self.active) {
-            tab.cancel_zmodem();
         }
 
         // ── 底部状态栏（C# StatusBar：34px 高，位于内容列内；无 tab 时 C# 整块隐藏）──
