@@ -128,42 +128,61 @@ impl FontSet {
 
     /// 按指定字号加载系统字体；度量按该字号缓存，供从 config 恢复终端字号。
     pub fn load_system_size(size: f32) -> Result<Self, String> {
+        Self::load_system_family_size("", size)
+    }
+
+    /// 按首选族 + 字号加载系统字体（C# `TerminalFontPrimary` 对等）。
+    /// 首选族不存在/为空时按 `PRIMARY_FAMILIES` 回退；CJK 回退链始终保留。
+    pub fn load_system_family_size(primary: &str, size: f32) -> Result<Self, String> {
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
 
         let pick = |priorities: &[&str]| -> Option<(fontdb::FaceInfo, String)> {
+            let mut fallback: Option<(fontdb::FaceInfo, String)> = None;
             for want in priorities {
-                if let Some(info) = db.faces().find(|info| {
-                    info.families
+                if want.trim().is_empty() {
+                    continue;
+                }
+                for info in db.faces() {
+                    if !info
+                        .families
                         .iter()
                         .any(|(fam, _)| fam.eq_ignore_ascii_case(want))
-                }) {
+                    {
+                        continue;
+                    }
                     let name = info
                         .families
                         .first()
                         .map(|(f, _)| f.clone())
                         .unwrap_or_else(|| want.to_string());
-                    return Some((info.clone(), name));
+                    if info.weight == fontdb::Weight::NORMAL {
+                        return Some((info.clone(), name));
+                    }
+                    fallback.get_or_insert_with(|| (info.clone(), name));
                 }
             }
-            None
+            fallback
+        };
+
+        let chosen = if primary.trim().is_empty() {
+            pick(PRIMARY_FAMILIES)
+        } else {
+            pick(&[primary]).or_else(|| pick(PRIMARY_FAMILIES))
+        };
+        let Some((info, name)) = chosen else {
+            return Err("load_system: no monospace primary font found".into());
         };
 
         let mut set = Self::new_empty();
-        match pick(PRIMARY_FAMILIES) {
-            Some((info, name)) => {
-                let static_name: &'static str = Box::leak(name.clone().into_boxed_str());
-                set.load_face_info(&db, &info, static_name, size)?;
-            }
-            None => {
-                return Err("load_system: no monospace primary font found".into());
-            }
-        }
-        if let Some((info, name)) = pick(CJK_FAMILIES) {
-            let static_name: &'static str = Box::leak(name.into_boxed_str());
+        let static_name: &'static str = Box::leak(name.into_boxed_str());
+        set.load_face_info(&db, &info, static_name, size)?;
+
+        if let Some((cjk_info, cjk_name)) = pick(CJK_FAMILIES) {
+            let static_name: &'static str = Box::leak(cjk_name.into_boxed_str());
             // 主字体本身含 CJK 时（如 Noto CJK 同时被选为主），跳过重复加载
-            if !set.entries.iter().any(|e| e.key.name == static_name) {
-                let _ = set.load_face_info(&db, &info, static_name, size);
+            if cjk_info.id != info.id && !set.entries.iter().any(|e| e.key.name == static_name) {
+                let _ = set.load_face_info(&db, &cjk_info, static_name, size);
             }
         }
         Ok(set)
@@ -449,5 +468,32 @@ mod tests {
             }
             None => eprintln!("WARNING: 未找到独立的 Microsoft YaHei UI Bold face"),
         }
+    }
+
+    #[test]
+    fn requested_missing_family_falls_back_to_primary_list() {
+        let Ok(set) = FontSet::load_system_family_size("Definitely Missing Family 12345", 14.5)
+        else {
+            eprintln!("SKIP: 系统字体库不可用");
+            return;
+        };
+        assert!(
+            PRIMARY_FAMILIES
+                .iter()
+                .any(|f| set.primary().name.eq_ignore_ascii_case(f)),
+            "缺失首选族时必须回落到 PRIMARY_FAMILIES，实际 {}",
+            set.primary().name
+        );
+    }
+
+    #[test]
+    fn requested_installed_family_is_primary() {
+        let Some((name, _, _)) = pick_system_face("DejaVu Sans Mono", false) else {
+            eprintln!("SKIP: 未安装 DejaVu Sans Mono");
+            return;
+        };
+        let set = FontSet::load_system_family_size("DejaVu Sans Mono", 14.5)
+            .expect("已安装字体必须可加载");
+        assert!(set.primary().name.eq_ignore_ascii_case(&name));
     }
 }

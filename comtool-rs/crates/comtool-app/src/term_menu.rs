@@ -1,0 +1,438 @@
+//! 终端 Shift+右键菜单（C# `OpenTerminalContextMenu`）。
+//!
+//! 结构、顺序、文案与 C# 19 项 + 4 条分隔线一致。COMTool 已实现的能力接通；
+//! RTF 复制、打印、保存到文件、输出录制、事件日志、终端显示子菜单、特殊命令
+//! 等仍置灰（与 C# 对不适用会话的置灰惯例一致），后续任务逐项接通。
+//!
+//! 菜单内容先构造成纯数据 [`Entry`] 列表，便于单测锁定顺序与启用条件；
+//! [`show`] 只负责把数据画成 egui 菜单。
+
+use comtool_term::HighlightScheme;
+
+/// 编码菜单项（C# `TerminalEncodings`；当前只持久化，不参与终端解码）。
+pub const ENCODINGS: [&str; 6] = ["ASCII", "UTF-8", "UTF-16", "GBK", "GB2312", "GB18030"];
+
+/// 终端显示子菜单（C# `BuildDisplayMenuItem`，本轮全部置灰）。
+const DISPLAY_ITEMS: [(&str, Option<&str>); 6] = [
+    ("重置终端输出", None),
+    ("清除终端回滚", None),
+    ("设置终端标题", None),
+    ("切换终端滚动条", None),
+    ("全屏终端", Some("F11")),
+    ("只读终端", None),
+];
+
+/// 特殊命令子菜单顶层 5 项（C# `SpecialCommands.TopLevel`，本轮全部置灰）。
+const SPECIAL_ITEMS: [&str; 5] = [
+    "Break",
+    "SIGINT（中断）",
+    "SIGTERM（终止）",
+    "SIGKILL（强制结束）",
+    "SIGHUP（挂断）",
+];
+
+/// 更多信号（C# `SpecialCommands.More`，本轮全部置灰）。
+const MORE_SIGNAL_ITEMS: [&str; 14] = [
+    "SIGABRT（中止）",
+    "SIGALRM（闹钟）",
+    "SIGCONT（继续）",
+    "SIGSTOP（停止）",
+    "SIGTSTP（暂停）",
+    "SIGTTIN（终端输入）",
+    "SIGTTOU（终端输出）",
+    "SIGURG（紧急）",
+    "SIGUSR1（用户 1）",
+    "SIGUSR2（用户 2）",
+    "SIGVTALRM（虚拟闹钟）",
+    "SIGXCPU（CPU 超限）",
+    "SIGXFSZ（文件大小超限）",
+    "SIGQUIT（注销）",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Copy,
+    CopyAll,
+    Paste,
+    Find,
+    OpenFont,
+    SetScheme(HighlightScheme),
+    MacroPopup,
+    ToggleRecording,
+    ZmodemReceive,
+    ZmodemSend,
+    OpenSettings,
+    SetEncoding(&'static str),
+}
+
+/// 当前终端/应用状态，决定菜单项的启用与勾选。
+#[derive(Clone, Debug)]
+pub struct State {
+    pub has_selection: bool,
+    pub live: bool,
+    pub zmodem_active: bool,
+    pub macro_count: usize,
+    pub can_record: bool,
+    pub scheme: HighlightScheme,
+    pub encoding: String,
+}
+
+/// 菜单条目：普通项、分隔线，或带子菜单的项。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Entry {
+    Separator,
+    Item(Item),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub label: String,
+    pub shortcut: Option<&'static str>,
+    pub enabled: bool,
+    pub checked: bool,
+    pub action: Option<Action>,
+    pub children: Vec<Entry>,
+}
+
+fn item(
+    label: impl Into<String>,
+    shortcut: Option<&'static str>,
+    enabled: bool,
+    action: Option<Action>,
+) -> Entry {
+    Entry::Item(Item {
+        label: label.into(),
+        shortcut,
+        enabled,
+        checked: false,
+        action,
+        children: Vec::new(),
+    })
+}
+
+fn checkable(
+    label: impl Into<String>,
+    checked: bool,
+    action: Option<Action>,
+) -> Entry {
+    Entry::Item(Item {
+        label: label.into(),
+        shortcut: None,
+        enabled: action.is_some(),
+        checked,
+        action,
+        children: Vec::new(),
+    })
+}
+
+fn disabled(label: &str) -> Entry {
+    item(label, None, false, None)
+}
+
+fn submenu(label: &str, children: Vec<Entry>) -> Entry {
+    Entry::Item(Item {
+        label: label.into(),
+        shortcut: None,
+        enabled: true,
+        checked: false,
+        action: None,
+        children,
+    })
+}
+
+/// 构造与 C# 顺序一致的完整菜单。
+pub fn build(state: &State) -> Vec<Entry> {
+    let mut out = Vec::new();
+
+    out.push(item("复制", None, state.has_selection, Some(Action::Copy)));
+    out.push(item("复制全部", None, state.live, Some(Action::CopyAll)));
+    out.push(item(
+        "复制带格式文本（RTF）",
+        None,
+        false,
+        None,
+    ));
+    out.push(item(
+        "粘贴",
+        Some("Shift+INSERT"),
+        state.live,
+        Some(Action::Paste),
+    ));
+    out.push(item(
+        "查找",
+        Some("Ctrl+Shift+F"),
+        true,
+        Some(Action::Find),
+    ));
+    out.push(Entry::Separator);
+
+    out.push(item("字体设置", None, true, Some(Action::OpenFont)));
+    out.push(submenu(
+        "终端显示",
+        DISPLAY_ITEMS
+            .iter()
+            .map(|(label, shortcut)| item(*label, *shortcut, false, None))
+            .collect(),
+    ));
+    out.push(submenu(
+        "语法高亮",
+        HighlightScheme::MENU
+            .iter()
+            .map(|&scheme| {
+                checkable(
+                    crate::app_menu::scheme_label(scheme),
+                    scheme == state.scheme,
+                    Some(Action::SetScheme(scheme)),
+                )
+            })
+            .collect(),
+    ));
+    out.push(Entry::Separator);
+
+    out.push(item(
+        "执行宏",
+        Some("Ctrl+空格"),
+        state.macro_count > 0,
+        Some(Action::MacroPopup),
+    ));
+    out.push(item(
+        "录制宏",
+        None,
+        state.can_record,
+        Some(Action::ToggleRecording),
+    ));
+    out.push(disabled("录制终端输出到文件"));
+    out.push(item("保存到文件", Some("Ctrl+Shift+S"), false, None));
+    out.push(item("打印", Some("Ctrl+Shift+P"), false, None));
+    out.push(Entry::Separator);
+
+    out.push(item(
+        "使用 Zmodem 接收文件",
+        None,
+        state.live && !state.zmodem_active,
+        Some(Action::ZmodemReceive),
+    ));
+    out.push(item(
+        "使用 Zmodem 发送文件",
+        None,
+        state.live && !state.zmodem_active,
+        Some(Action::ZmodemSend),
+    ));
+    out.push(Entry::Separator);
+
+    out.push(item(
+        "更改终端设置…",
+        None,
+        true,
+        Some(Action::OpenSettings),
+    ));
+    out.push(submenu(
+        "编码",
+        ENCODINGS
+            .iter()
+            .map(|&name| {
+                checkable(
+                    name,
+                    name.eq_ignore_ascii_case(state.encoding.trim()),
+                    Some(Action::SetEncoding(name)),
+                )
+            })
+            .collect(),
+    ));
+    out.push(submenu(
+        "特殊命令",
+        SPECIAL_ITEMS
+            .iter()
+            .map(|label| disabled(label))
+            .chain(std::iter::once(submenu(
+                "更多信号",
+                MORE_SIGNAL_ITEMS.iter().map(|label| disabled(label)).collect(),
+            )))
+            .collect(),
+    ));
+    out.push(disabled("事件日志"));
+
+    out
+}
+
+/// 把菜单数据画成 egui 菜单；点击动作追加到 `actions`。
+pub fn show(ui: &mut egui::Ui, state: &State, actions: &mut Vec<Action>) {
+    show_entries(ui, &build(state), actions);
+}
+
+fn show_entries(ui: &mut egui::Ui, entries: &[Entry], actions: &mut Vec<Action>) {
+    for entry in entries {
+        match entry {
+            Entry::Separator => {
+                ui.separator();
+            }
+            Entry::Item(item) => {
+                if !item.children.is_empty() {
+                    ui.menu_button(&item.label, |ui| {
+                        show_entries(ui, &item.children, actions);
+                    });
+                    continue;
+                }
+                let button = egui::Button::new(&item.label)
+                    .selected(item.checked)
+                    .shortcut_text(item.shortcut.unwrap_or_default());
+                if ui.add_enabled(item.enabled, button).clicked()
+                    && let Some(action) = item.action
+                {
+                    actions.push(action);
+                    ui.close();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> State {
+        State {
+            has_selection: false,
+            live: false,
+            zmodem_active: false,
+            macro_count: 0,
+            can_record: false,
+            scheme: HighlightScheme::Default,
+            encoding: "UTF-8".into(),
+        }
+    }
+
+    fn labels(entries: &[Entry]) -> Vec<&str> {
+        entries
+            .iter()
+            .map(|e| match e {
+                Entry::Separator => "<sep>",
+                Entry::Item(item) => item.label.as_str(),
+            })
+            .collect()
+    }
+
+    fn find<'a>(entries: &'a [Entry], label: &str) -> &'a Item {
+        entries
+            .iter()
+            .find_map(|e| match e {
+                Entry::Item(item) if item.label == label => Some(item),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("菜单缺少 {label}"))
+    }
+
+    #[test]
+    fn top_level_matches_csharp_order_and_separators() {
+        let entries = build(&state());
+        assert_eq!(
+            labels(&entries),
+            vec![
+                "复制",
+                "复制全部",
+                "复制带格式文本（RTF）",
+                "粘贴",
+                "查找",
+                "<sep>",
+                "字体设置",
+                "终端显示",
+                "语法高亮",
+                "<sep>",
+                "执行宏",
+                "录制宏",
+                "录制终端输出到文件",
+                "保存到文件",
+                "打印",
+                "<sep>",
+                "使用 Zmodem 接收文件",
+                "使用 Zmodem 发送文件",
+                "<sep>",
+                "更改终端设置…",
+                "编码",
+                "特殊命令",
+                "事件日志",
+            ]
+        );
+    }
+
+    #[test]
+    fn enablement_follows_session_state() {
+        let mut st = state();
+        let idle = build(&st);
+        assert!(!find(&idle, "复制").enabled, "无选区时复制置灰");
+        assert!(!find(&idle, "复制全部").enabled, "未连接时复制全部置灰");
+        assert!(!find(&idle, "粘贴").enabled);
+        assert!(find(&idle, "查找").enabled);
+        assert!(find(&idle, "字体设置").enabled);
+        assert!(find(&idle, "更改终端设置…").enabled);
+        assert!(!find(&idle, "执行宏").enabled);
+        assert!(!find(&idle, "录制宏").enabled);
+
+        st.has_selection = true;
+        st.live = true;
+        st.macro_count = 3;
+        st.can_record = true;
+        let live = build(&st);
+        assert!(find(&live, "复制").enabled);
+        assert!(find(&live, "复制全部").enabled);
+        assert!(find(&live, "粘贴").enabled);
+        assert!(find(&live, "执行宏").enabled);
+        assert!(find(&live, "录制宏").enabled);
+        assert!(find(&live, "使用 Zmodem 接收文件").enabled);
+        assert!(find(&live, "使用 Zmodem 发送文件").enabled);
+
+        st.zmodem_active = true;
+        let busy = build(&st);
+        assert!(!find(&busy, "使用 Zmodem 接收文件").enabled);
+        assert!(!find(&busy, "使用 Zmodem 发送文件").enabled);
+    }
+
+    #[test]
+    fn encoding_and_scheme_submenus_check_current_values() {
+        let mut st = state();
+        st.scheme = HighlightScheme::Cisco;
+        st.encoding = "GBK".into();
+        let entries = build(&st);
+
+        let encoding = find(&entries, "编码");
+        assert_eq!(encoding.children.len(), ENCODINGS.len());
+        let checked: Vec<&str> = encoding
+            .children
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Item(item) if item.checked => Some(item.label.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(checked, vec!["GBK"]);
+
+        let scheme = find(&entries, "语法高亮");
+        let checked: Vec<&str> = scheme
+            .children
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Item(item) if item.checked => Some(item.label.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(checked, vec!["Cisco（网络配置）"]);
+    }
+
+    #[test]
+    fn unimplemented_items_are_disabled_but_present() {
+        let entries = build(&state());
+        for label in ["复制带格式文本（RTF）", "保存到文件", "打印", "事件日志"] {
+            assert!(!find(&entries, label).enabled, "{label} 应置灰");
+        }
+        let display = find(&entries, "终端显示");
+        assert_eq!(display.children.len(), 6);
+        assert!(
+            display.children.iter().all(|e| matches!(
+                e,
+                Entry::Item(item) if !item.enabled && item.children.is_empty()
+            )),
+            "终端显示子项本轮全部置灰"
+        );
+    }
+}

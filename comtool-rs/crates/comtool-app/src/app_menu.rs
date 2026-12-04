@@ -97,7 +97,7 @@ pub fn menu_body(app: &mut ComtoolApp, ui: &mut egui::Ui) {
 }
 
 /// 子菜单标签（对齐 C# `SyntaxHighlightMenuItems`）。
-fn scheme_label(scheme: HighlightScheme) -> &'static str {
+pub(crate) fn scheme_label(scheme: HighlightScheme) -> &'static str {
     match scheme {
         HighlightScheme::Default => "默认",
         HighlightScheme::ErrorWarning => "错误/警告/成功关键字",

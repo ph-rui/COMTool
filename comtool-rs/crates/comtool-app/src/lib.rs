@@ -22,6 +22,8 @@ pub mod sftp_windows;
 pub mod sidebar;
 pub mod smoke;
 pub mod tabs;
+pub mod term_dialogs;
+pub mod term_menu;
 pub mod term_view;
 pub mod titlebar;
 pub mod zmodem_dialog;

@@ -20,6 +20,7 @@ param(
     [string]$MoveTo = "",
     [string]$Size = "",
     [string]$Find = "",
+    [string]$ShiftRightClick = "",
     [switch]$Zmodem
 )
 
@@ -79,6 +80,13 @@ public class W32 {
         mouse_event(0x2, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(80);
         mouse_event(0x4, 0, 0, 0, UIntPtr.Zero);
     }
+    public static void ShiftRClick(int x, int y) {
+        SetCursorPos(x, y); System.Threading.Thread.Sleep(250);
+        keybd_event(0x10, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(60);
+        mouse_event(0x8, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(80);
+        mouse_event(0x10, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(40);
+        keybd_event(0x10, 0, 2, UIntPtr.Zero);
+    }
     public static void CtrlShiftF() {
         keybd_event(0x11, 0, 0, UIntPtr.Zero);
         keybd_event(0x10, 0, 0, UIntPtr.Zero);
@@ -114,7 +122,7 @@ $exe = Join-Path $appdir "comtool-app.exe"
 Set-Location $appdir
 Remove-Item Env:EFRAME_SCREENSHOT_TO -ErrorAction SilentlyContinue
 # Remove demo/render env from previous runs, then apply requested ones
-foreach ($k in "COMTOOL_RS_DEMO_OPEN","COMTOOL_RS_DEMO_ABOUT","COMTOOL_RS_DEMO_MACRO_EDIT","COMTOOL_RS_DEMO_SFTP","COMTOOL_RS_DEMO_SERVERS","COMTOOL_RS_RENDERER") {
+foreach ($k in "COMTOOL_RS_DEMO_OPEN","COMTOOL_RS_DEMO_ABOUT","COMTOOL_RS_DEMO_MACRO_EDIT","COMTOOL_RS_DEMO_SFTP","COMTOOL_RS_DEMO_SERVERS","COMTOOL_RS_DEMO_TERM_FONT","COMTOOL_RS_DEMO_TERM_SETTINGS","COMTOOL_RS_RENDERER") {
     Remove-Item "Env:$k" -ErrorAction SilentlyContinue
 }
 $env:COMTOOL_RS_RENDERER = "wgpu"
@@ -245,6 +253,22 @@ if ($hwnd -ne [IntPtr]::Zero) {
         Start-Sleep -Seconds 1
         [void][W32]::SetCursorPos(5, 5)
         W ("find query: $Find")
+    }
+    if ($ShiftRightClick) {
+        $parts = $ShiftRightClick.Split(',')
+        if ($parts.Length -eq 2) {
+            $sr = New-Object W32+R
+            [void][W32]::GetWindowRect($hwnd, [ref]$sr)
+            $pt2 = New-Object W32+P
+            [void][W32]::ClientToScreen($hwnd, [ref]$pt2)
+            $cx = $pt2.X + [int]$parts[0]
+            $cy = $pt2.Y + [int]$parts[1]
+            [W32]::ShiftRClick($cx, $cy)
+            W ("shift+right click ${cx},${cy}")
+            Start-Sleep -Milliseconds 900
+            [void][W32]::SetCursorPos(5, 5)
+            Start-Sleep -Seconds 1
+        }
     }
     Start-Sleep -Seconds $Settle
     # Capture the CLIENT area only: the borderless window's 1px extended frame

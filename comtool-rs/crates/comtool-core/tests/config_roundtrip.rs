@@ -173,19 +173,22 @@ fn missing_remote_monitor_uses_csharp_defaults() {
 
 #[test]
 fn terminal_syntax_highlight_defaults_and_unknown_keys() {
-    // fontSize/fontFamily/fontSizeRevision 已建模；implicitCrInLf 仍为未建模键（经 extra 保留）。
+    // fontSize/fontFamily/fontSizeRevision/implicit* 均已建模；未知键经 extra 保留。
     let cfg: AppConfig = serde_json::from_str(
-        r#"{"terminal":{"fontSize":14.5,"syntaxHighlight":"cisco","implicitCrInLf":true}}"#,
+        r#"{"terminal":{"fontSize":14.5,"syntaxHighlight":"cisco","implicitCrInLf":true,"futureKey":1}}"#,
     )
     .unwrap();
     assert_eq!(cfg.terminal.syntax_highlight, "cisco");
     assert!((cfg.terminal.font_size - 14.5).abs() < 1e-9);
-    assert_eq!(cfg.terminal.extra["implicitCrInLf"], true);
+    assert!(cfg.terminal.implicit_cr_in_lf);
+    assert!(!cfg.terminal.implicit_lf_in_cr);
+    assert_eq!(cfg.terminal.extra["futureKey"], 1);
 
     let text = serde_json::to_string(&cfg).unwrap();
     assert!(text.contains(r#""syntaxHighlight":"cisco""#));
     assert!(text.contains(r#""fontSize":14.5"#));
     assert!(text.contains(r#""implicitCrInLf":true"#));
+    assert!(text.contains(r#""implicitLfInCr":false"#));
     let back: AppConfig = serde_json::from_str(&text).unwrap();
     assert_eq!(cfg, back);
 }

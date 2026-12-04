@@ -172,6 +172,8 @@ pub fn draw_term(
     highlights: &Highlights<'_>,
     mut record: Option<&mut MacroRecorder>,
     zoom: &mut Option<i32>,
+    menu_state: &crate::term_menu::State,
+    menu_actions: &mut Vec<crate::term_menu::Action>,
 ) {
     let m = raster_metrics(fonts);
 
@@ -276,6 +278,33 @@ pub fn draw_term(
     let painter = ui.painter();
     let ox = area_rect.min.x + PAD_X;
     let oy = area_rect.min.y;
+
+    // 3.5) 右键行为（C# `OnTerminalPointerPressed`）：
+    // 普通右键 = 有选区复制并清除选区，无选区粘贴；Shift+右键 = 终端菜单。
+    let shift = ctx.input(|i| i.modifiers.shift);
+    let secondary = input_enabled && resp.secondary_clicked();
+    let shift_secondary = secondary && shift;
+    let plain_secondary = secondary && !shift;
+    if plain_secondary {
+        if tab.sel.is_some() {
+            ctx.copy_text(tab.selection_text().unwrap_or_default());
+            tab.sel = None;
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        }
+    }
+    // 每帧都调用：内存中的打开状态让菜单跨帧保留，点击终端/普通右键则收起。
+    let close = input_enabled && (resp.clicked() || plain_secondary);
+    egui::Popup::menu(&resp)
+        .open_memory(if shift_secondary {
+            Some(egui::SetOpenCommand::Bool(true))
+        } else if close {
+            Some(egui::SetOpenCommand::Bool(false))
+        } else {
+            None
+        })
+        .at_pointer_fixed()
+        .show(|ui| crate::term_menu::show(ui, menu_state, menu_actions));
 
     // 4) 背景：整面底色 + 同色合并 fill
     painter.rect_filled(area_rect, 0.0, u32_to_color32(frame.default_bg));

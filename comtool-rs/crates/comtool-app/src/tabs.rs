@@ -6,7 +6,7 @@
 //! 与 plan 接口的偏差：`fonts: FontSet` 从 Tab 上移到 ComtoolApp 共享
 //! （FontSet 加载的字体字节按 'static 泄漏，每 tab 一份会重复泄漏 17MB CJK 字体）。
 
-use comtool_conn::{Conn, ConnStatus};
+use comtool_conn::{Conn, ConnStatus, LineEndingFilter, LineEndingOptions};
 use comtool_term::{CjkOffset, HighlightScheme, Key, Modifiers, Term, key_to_bytes};
 use comtool_zmodem::TransferResult;
 
@@ -69,8 +69,10 @@ pub struct Tab {
     pub sel: Option<Selection>,
     /// 活动连接（串口或 SSH）；None = 未连接。
     pub conn: Option<Box<dyn Conn>>,
-    /// 最近一次同步的连接状态。
+    /// 连接状态。
     pub status: ConnStatus,
+    /// 行尾仿真（每连接一份，跨读块保留待决 CR）。
+    pub line_ending: LineEndingFilter,
     /// Zmodem 检测/会话状态（每 tab 独立）。
     pub zmodem: TabZmodem,
     /// 已完成的 Zmodem 传输结果（由 app 取走做保存对话框/状态提示）。
@@ -104,12 +106,30 @@ impl Tab {
             sel: None,
             conn: None,
             status: ConnStatus::Closed(String::new()),
+            line_ending: LineEndingFilter::default(),
             zmodem: TabZmodem::new(),
             zmodem_results: Vec::new(),
             sftp: None,
             monitor_enabled: false,
             ssh_browser_auto_opened: false,
         }
+    }
+
+    /// 更新行尾仿真开关（不丢已扣留的 `\r`，与 C# 共享开关对象同语义）。
+    pub fn set_line_ending_options(&mut self, options: LineEndingOptions) {
+        self.line_ending.set_options(options);
+    }
+
+    /// 复制全部：完整回滚缓冲 + 可见区的纯文本（C#「复制全部」）。
+    pub fn copy_all_text(&mut self) -> String {
+        let (cols, rows) = self.term.size();
+        if cols > 0 && rows > 0 {
+            self.sel = Some(Selection {
+                anchor: (0, 0),
+                end: (cols - 1, rows - 1),
+            });
+        }
+        self.term.transcript()
     }
 
     /// 消费连接接收队列到终端（非阻塞 drain）。返回本次写入字节数。
@@ -120,11 +140,16 @@ impl Tab {
         let mut n = 0usize;
         if let Some(conn) = self.conn.as_ref() {
             let rx = conn.rx();
+            let mut transformed = Vec::new();
             while let Ok(chunk) = rx.try_recv() {
                 let terminal = self.zmodem.feed(&chunk);
                 if !terminal.is_empty() {
-                    self.term.write(&terminal);
-                    n += terminal.len();
+                    transformed.clear();
+                    self.line_ending.transform(&terminal, &mut transformed);
+                    if !transformed.is_empty() {
+                        self.term.write(&transformed);
+                        n += transformed.len();
+                    }
                 }
             }
             for chunk in self.zmodem.take_out() {
@@ -132,8 +157,12 @@ impl Tab {
             }
             let trailing = self.zmodem.poll();
             if !trailing.is_empty() {
-                self.term.write(&trailing);
-                n += trailing.len();
+                transformed.clear();
+                self.line_ending.transform(&trailing, &mut transformed);
+                if !transformed.is_empty() {
+                    self.term.write(&transformed);
+                    n += transformed.len();
+                }
             }
             self.zmodem_results.extend(self.zmodem.take_results());
             let replies = self.term.take_pty_writes();
@@ -158,7 +187,16 @@ impl Tab {
         if let Some(conn) = self.conn.as_ref() {
             let s = conn.status();
             let changed = self.status != s;
+            let closed = matches!(s, ConnStatus::Closed(_));
             self.status = s;
+            // 连接结束：结算行尾仿真扣留的裸 CR（C# `LineEndingStream` 的 EOF 分支）。
+            if changed && closed {
+                let mut out = Vec::new();
+                self.line_ending.finish(&mut out);
+                if !out.is_empty() {
+                    self.term.write(&out);
+                }
+            }
             return changed;
         }
         false
@@ -300,6 +338,45 @@ mod tests {
                 .iter()
                 .any(|l| l.contains("world tab1")),
             "tab1 内容丢失"
+        );
+    }
+
+    #[test]
+    fn pump_rx_applies_line_ending_options() {
+        let mut tab = Tab::new(1, "t", 20, 4, 100, HighlightScheme::Default);
+        tab.set_line_ending_options(LineEndingOptions {
+            implicit_cr_in_lf: true,
+            implicit_lf_in_cr: true,
+        });
+        let (conn, tx, _sent) = make_loop();
+        tab.conn = Some(Box::new(conn));
+        tx.send(b"a\nb".to_vec()).unwrap();
+        tab.pump_rx();
+        let lines = tab.term.visible_text();
+        assert_eq!(lines[0], "a", "裸 LF 前必须补 CR（回到行首）: {lines:?}");
+        assert_eq!(lines[1], "b", "裸 LF 不得形成缩进: {lines:?}");
+    }
+
+    #[test]
+    fn pump_rx_holds_cr_across_read_chunks() {
+        let mut tab = Tab::new(1, "t", 20, 4, 100, HighlightScheme::Default);
+        tab.set_line_ending_options(LineEndingOptions {
+            implicit_cr_in_lf: false,
+            implicit_lf_in_cr: true,
+        });
+        let (conn, tx, _sent) = make_loop();
+        tab.conn = Some(Box::new(conn));
+        // \r 在上一块末尾、\n 在下一块开头：必须识别为一个 CRLF，
+        // 不能在块尾先补 LF、再让下一块的 LF 多换一行。
+        tx.send(b"x\r".to_vec()).unwrap();
+        tab.pump_rx();
+        tx.send(b"\ny".to_vec()).unwrap();
+        tab.pump_rx();
+        let lines = tab.term.visible_text();
+        assert_eq!(
+            (lines[0].as_str(), lines[1].as_str()),
+            ("x", "y"),
+            "跨块 CRLF 不得产生空行: {lines:?}"
         );
     }
 

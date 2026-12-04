@@ -247,6 +247,12 @@ pub struct TerminalConfig {
     /// C# `terminal.fontFamily`；Ctrl+滚轮不改此值（C# 同）。
     #[serde(rename = "fontFamily", default = "def_terminal_font_family")]
     pub font_family: String,
+    /// C# `terminal.implicitCrInLf`：收到裸 LF 时先补 CR（默认关）。
+    #[serde(rename = "implicitCrInLf", default)]
+    pub implicit_cr_in_lf: bool,
+    /// C# `terminal.implicitLfInCr`：收到裸 CR 时补 LF（默认关）。
+    #[serde(rename = "implicitLfInCr", default)]
+    pub implicit_lf_in_cr: bool,
     /// C# `terminal.fontSizeRevision`；<2 时 load 触发一次性迁移并落盘。
     #[serde(
         rename = "fontSizeRevision",
@@ -263,6 +269,8 @@ impl Default for TerminalConfig {
             syntax_highlight: def_syntax_highlight(),
             font_size: def_terminal_font_size(),
             font_family: def_terminal_font_family(),
+            implicit_cr_in_lf: false,
+            implicit_lf_in_cr: false,
             font_size_revision: def_terminal_font_size_revision(),
             extra: HashMap::new(),
         }
@@ -898,6 +906,8 @@ mod terminal_config_tests {
         let cfg = serde_json::from_str::<AppConfig>("{}").unwrap();
         assert!((cfg.terminal.font_size - 14.5).abs() < 1e-9);
         assert_eq!(cfg.terminal.font_family, "Consolas");
+        assert!(!cfg.terminal.implicit_cr_in_lf);
+        assert!(!cfg.terminal.implicit_lf_in_cr);
         assert_eq!(cfg.terminal.font_size_revision, 1);
     }
 

@@ -395,6 +395,10 @@ pub struct ComtoolApp {
     applied_skin: Option<crate::theme::Skin>,
     /// 关于窗口是否打开（WP2 Task 5 绘制）。
     pub about_open: bool,
+    /// 字体设置对话框的编辑副本；None = 未打开。
+    pub term_font_dialog: Option<crate::term_dialogs::FontDialog>,
+    /// 实时终端重配置对话框的编辑副本；None = 未打开。
+    pub term_settings_dialog: Option<crate::term_dialogs::SettingsDialog>,
     /// 终端查找条状态（Ctrl+Shift+F）。
     pub find: crate::find_ui::FindState,
     /// 语法高亮方案（全局单值，落盘 `terminal.syntaxHighlight`）。
@@ -518,6 +522,8 @@ impl ComtoolApp {
             logo_texture: None,
             applied_skin: None,
             about_open: false,
+            term_font_dialog: None,
+            term_settings_dialog: None,
             find: crate::find_ui::FindState::default(),
             highlight_scheme,
             net_scan_open: false,
@@ -569,6 +575,8 @@ impl ComtoolApp {
             SCROLLBACK,
             self.highlight_scheme,
         ));
+        let options = self.line_ending_options();
+        self.tabs[idx].set_line_ending_options(options);
         self.active = idx;
         idx
     }
@@ -611,6 +619,111 @@ impl ComtoolApp {
     pub fn save_config(&self) {
         if let Err(e) = self.cfg.save(&self.cfg_path) {
             eprintln!("config save failed: {e}");
+        }
+    }
+
+    /// 当前 config 对应的行尾仿真开关。
+    pub fn line_ending_options(&self) -> comtool_conn::LineEndingOptions {
+        comtool_conn::LineEndingOptions {
+            implicit_cr_in_lf: self.cfg.terminal.implicit_cr_in_lf,
+            implicit_lf_in_cr: self.cfg.terminal.implicit_lf_in_cr,
+        }
+    }
+
+    /// 新 tab 继承当前 config 的行尾仿真开关。
+    fn inherit_line_ending(&self, tab: &mut Tab) {
+        tab.set_line_ending_options(self.line_ending_options());
+    }
+
+    /// 把 dialog 确认后的开关应用到全部已连接终端（C# 共享 `LineEndingOptions`）。
+    pub fn apply_line_ending_settings(&mut self) {
+        let options = self.line_ending_options();
+        for tab in &mut self.tabs {
+            tab.set_line_ending_options(options);
+        }
+    }
+
+    /// 应用字体设置：重新加载主字体族并重算全部终端度量，随后写盘。
+    /// 字号按 8–48 钳制；族名为空回落 Consolas（C# `ApplyTerminalFont`）。
+    /// 重新加载会泄漏一份字体字节（进程内一次性，字体设置不常改）。
+    pub fn apply_terminal_font(&mut self, family: &str, size: f64, ctx: &egui::Context) {
+        let family = match family.trim() {
+            "" => "Consolas",
+            name => name,
+        };
+        let size = size.clamp(8.0, 48.0);
+        match FontSet::load_system_family_size(family, size as f32) {
+            Ok(fonts) => {
+                self.fonts = fonts;
+                // 新字体族的 face 需要注册进 epaint，终端按族名取字才命中。
+                crate::fonts::install_ui_fonts(ctx, &self.fonts);
+                self.cfg.terminal.font_family = family.to_string();
+                self.cfg.terminal.font_size = size;
+                self.save_config();
+            }
+            Err(e) => eprintln!("terminal font apply failed: {e}"),
+        }
+    }
+
+    /// 处理终端 Shift+右键菜单的动作（C# `OpenTerminalContextMenu` 的已接通项）。
+    pub fn apply_term_menu_action(
+        &mut self,
+        ctx: &egui::Context,
+        action: crate::term_menu::Action,
+    ) {
+        use crate::term_menu::Action;
+        match action {
+            Action::Copy => {
+                if let Some(tab) = self.tabs.get_mut(self.active)
+                    && let Some(text) = tab.selection_text()
+                {
+                    ctx.copy_text(text);
+                }
+            }
+            Action::CopyAll => {
+                if let Some(text) = self.tabs.get_mut(self.active).map(|tab| tab.copy_all_text()) {
+                    ctx.copy_text(text);
+                }
+            }
+            Action::Paste => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            }
+            Action::Find => self.find.open(),
+            Action::OpenFont => {
+                self.term_font_dialog = Some(crate::term_dialogs::FontDialog::from_config(self));
+            }
+            Action::SetScheme(scheme) => self.set_highlight_scheme(scheme),
+            Action::MacroPopup => self.macro_popup_toggle(),
+            Action::ToggleRecording => {
+                if self.macro_recording.is_some() {
+                    if let Some(steps) = self.stop_recording() {
+                        self.macro_name_dialog = Some(crate::macro_ui::MacroNameDialog {
+                            value: crate::macro_ui::default_recorded_name(&steps),
+                            purpose: crate::macro_ui::NamePurpose::SaveRecording(steps),
+                        });
+                    }
+                } else {
+                    self.start_recording();
+                }
+            }
+            Action::ZmodemReceive => {
+                if let Some(tab) = self.tabs.get_mut(self.active) {
+                    tab.send_text("sz\r");
+                }
+            }
+            Action::ZmodemSend => {
+                if let Some(tab) = self.tabs.get_mut(self.active) {
+                    tab.send_text("rz\r");
+                }
+            }
+            Action::OpenSettings => {
+                self.term_settings_dialog =
+                    Some(crate::term_dialogs::SettingsDialog::from_config(self));
+            }
+            Action::SetEncoding(name) => {
+                self.cfg.encoding = name.to_string();
+                self.save_config();
+            }
         }
     }
 
@@ -1086,6 +1199,8 @@ impl ComtoolApp {
         self.dialog_open
             || self.find.open
             || self.about_open
+            || self.term_font_dialog.is_some()
+            || self.term_settings_dialog.is_some()
             || self.ssh_prompt.is_some()
             || self.remove_confirm.is_some()
             || self.monitor.save_prompt.is_some()
@@ -1401,6 +1516,7 @@ impl ComtoolApp {
             SCROLLBACK,
             self.highlight_scheme,
         );
+        self.inherit_line_ending(&mut tab);
         tab.session_id = Some(comtool_core::normalize_port_name(&port));
         tab.kind = Some(SessionKind::Serial);
         self.tabs.push(tab);
@@ -1449,6 +1565,7 @@ impl ComtoolApp {
             SCROLLBACK,
             self.highlight_scheme,
         );
+        self.inherit_line_ending(&mut tab);
         tab.session_id = Some(s.key.clone());
         tab.kind = Some(SessionKind::Ssh);
         // 远程监控开关随会话配置恢复（M4-WP1）。
@@ -1486,6 +1603,7 @@ impl ComtoolApp {
             SCROLLBACK,
             self.highlight_scheme,
         );
+        self.inherit_line_ending(&mut tab);
         tab.session_id = Some(s.key.clone());
         tab.kind = Some(SessionKind::Telnet);
         self.tabs.push(tab);
@@ -1540,6 +1658,7 @@ impl ComtoolApp {
             SCROLLBACK,
             self.highlight_scheme,
         );
+        self.inherit_line_ending(&mut tab);
         tab.session_id = Some(s.key.clone());
         tab.kind = Some(SessionKind::Tcp);
         self.tabs.push(tab);
@@ -1587,7 +1706,7 @@ impl ComtoolApp {
         let id = self.next_id;
         self.next_id += 1;
         let idx = self.tabs.len();
-        let tab = Tab::new(
+        let mut tab = Tab::new(
             id,
             "terminal",
             DEFAULT_COLS,
@@ -1595,6 +1714,7 @@ impl ComtoolApp {
             SCROLLBACK,
             self.highlight_scheme,
         );
+        self.inherit_line_ending(&mut tab);
         self.tabs.push(tab);
         match open_local(DEFAULT_COLS, DEFAULT_ROWS) {
             Ok(conn) => {
@@ -2699,6 +2819,15 @@ impl ComtoolApp {
             }
             // COMTOOL_RS_DEMO_REMOVE=<会话 id>：首帧打开对应移除确认窗（T7 截图用；
             // 无人点击 Remove，进程由脚本终止，不落盘）。
+            // COMTOOL_RS_DEMO_TERM_FONT=1 / COMTOOL_RS_DEMO_TERM_SETTINGS=1：
+            // 首帧打开终端字体设置 / 实时终端重配置对话框（截图验收用）。
+            if std::env::var("COMTOOL_RS_DEMO_TERM_FONT").is_ok_and(|v| v.trim() == "1") {
+                self.term_font_dialog = Some(crate::term_dialogs::FontDialog::from_config(self));
+            }
+            if std::env::var("COMTOOL_RS_DEMO_TERM_SETTINGS").is_ok_and(|v| v.trim() == "1") {
+                self.term_settings_dialog =
+                    Some(crate::term_dialogs::SettingsDialog::from_config(self));
+            }
             // COMTOOL_RS_DEMO_SERVERS=1|tftp|ftp|http|…：首帧打开服务器窗口
             // （值为类型名时同时选中该行）；截图验收用。
             if let Ok(value) = std::env::var("COMTOOL_RS_DEMO_SERVERS")
@@ -2921,6 +3050,30 @@ impl ComtoolApp {
                 let input_enabled = !self.keyboard_captured();
                 // Ctrl+滚轮字号缩放（C# TerminalFontSize 8–48、±1、全局、写 config）
                 let mut term_zoom: Option<i32> = None;
+                let can_record = self.macro_recording.is_some()
+                    || (self.macro_recording.is_none() && self.macro_execution.is_none());
+                let menu_state = self
+                    .tabs
+                    .get(self.active)
+                    .map(|t| crate::term_menu::State {
+                        has_selection: t.sel.is_some(),
+                        live: matches!(t.status, ConnStatus::Open),
+                        zmodem_active: t.zmodem.is_active(),
+                        macro_count: self.macros.len(),
+                        can_record,
+                        scheme: self.highlight_scheme,
+                        encoding: self.cfg.encoding.clone(),
+                    })
+                    .unwrap_or_else(|| crate::term_menu::State {
+                        has_selection: false,
+                        live: false,
+                        zmodem_active: false,
+                        macro_count: self.macros.len(),
+                        can_record,
+                        scheme: self.highlight_scheme,
+                        encoding: self.cfg.encoding.clone(),
+                    });
+                let mut menu_actions = Vec::new();
                 if let Some(tab) = self.tabs.get_mut(self.active) {
                     if self.find.tab_id != Some(tab.id) {
                         self.find.tab_id = Some(tab.id);
@@ -2953,7 +3106,12 @@ impl ComtoolApp {
                         &hl,
                         record,
                         &mut term_zoom,
+                        &menu_state,
+                        &mut menu_actions,
                     );
+                }
+                for action in std::mem::take(&mut menu_actions) {
+                    self.apply_term_menu_action(&ctx, action);
                 }
                 if let Some(step) = term_zoom {
                     self.zoom_terminal_font(step);
@@ -3006,10 +3164,30 @@ impl ComtoolApp {
         // ── 关于对话框 ──
         // 关于、宏对话框与非 Windows 保存路径框都按模态处理：先铺一层透明
         // 输入屏蔽，再画提升到 Foreground 的窗口（保持原外观）。
-        if self.about_open || self.macro_modal_open() || self.monitor.save_prompt.is_some() {
+        if self.about_open
+            || self.term_font_dialog.is_some()
+            || self.term_settings_dialog.is_some()
+            || self.macro_modal_open()
+            || self.monitor.save_prompt.is_some()
+        {
             crate::macro_ui::block_background(&ctx, "comtool_modal_backdrop");
         }
         crate::about::draw_about(self, &ctx);
+
+        // ── 终端字体设置 / 实时终端重配置（C# 两个对话框窗口）──
+        if let crate::term_dialogs::Outcome::Apply((family, size)) =
+            crate::term_dialogs::draw_font_dialog(self, &ctx)
+        {
+            self.apply_terminal_font(&family, size, &ctx);
+        }
+        if let crate::term_dialogs::Outcome::Apply(settings) =
+            crate::term_dialogs::draw_settings_dialog(self, &ctx)
+        {
+            self.cfg.terminal.implicit_cr_in_lf = settings.implicit_cr_in_lf;
+            self.cfg.terminal.implicit_lf_in_cr = settings.implicit_lf_in_cr;
+            self.apply_line_ending_settings();
+            self.save_config();
+        }
 
         // ── 宏：编辑窗口、步骤对话框、Ctrl+Space 弹层、命名/删除/提示、路径输入 ──
         crate::macro_ui::draw_macro_editor(self, &ctx);
@@ -3681,9 +3859,13 @@ pub fn create_app(
 ) -> Result<ComtoolApp, String> {
     let path = config_path.unwrap_or_else(comtool_core::config::config_file);
     let cfg = AppConfig::load(&path).map_err(|e| format!("config load: {e}"))?;
-    // 按 config 中的 terminal.fontSize 加载字体度量（Ctrl+滚轮缩放后持久化的字号）。
-    let fonts = FontSet::load_system_size(cfg.terminal.font_size as f32)
-        .map_err(|e| format!("fonts: {e}"))?;
+    // 按 config 中的 terminal.fontFamily / fontSize 加载字体（字体族设置与
+    // Ctrl+滚轮缩放都会落盘，重启后保持）。
+    let fonts = FontSet::load_system_family_size(
+        &cfg.terminal.font_family,
+        cfg.terminal.font_size as f32,
+    )
+    .map_err(|e| format!("fonts: {e}"))?;
     crate::fonts::install_ui_fonts(ctx, &fonts);
     Ok(ComtoolApp::new(cfg, fonts, path))
 }
