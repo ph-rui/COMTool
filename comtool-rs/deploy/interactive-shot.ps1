@@ -17,10 +17,14 @@ param(
     [string]$Cfg = "",
     [int]$Settle = 4,
     [string]$Title = "",
-    [string]$MoveTo = ""
+    [string]$MoveTo = "",
+    [string]$Size = "",
+    [string]$Find = "",
+    [switch]$Zmodem
 )
 
 Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
 Add-Type @'
 using System;
 using System.Text;
@@ -32,6 +36,9 @@ public class W32 {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint d, uint d2, uint d3, UIntPtr e);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+    [DllImport("imm32.dll")] public static extern IntPtr ImmAssociateContext(IntPtr hWnd, IntPtr hIMC);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lp, IntPtr l);
     public delegate bool EnumWindowsProc(IntPtr h, IntPtr l);
     [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
@@ -63,6 +70,27 @@ public class W32 {
             return true;
         }, IntPtr.Zero);
         return found;
+    }
+    public static void LClick(int x, int y) {
+        SetCursorPos(x, y); System.Threading.Thread.Sleep(250);
+        mouse_event(0x2, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(80);
+        mouse_event(0x4, 0, 0, 0, UIntPtr.Zero);
+    }
+    public static void CtrlShiftF() {
+        keybd_event(0x11, 0, 0, UIntPtr.Zero);
+        keybd_event(0x10, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(80);
+        keybd_event(0x46, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(80);
+        keybd_event(0x46, 0, 2, UIntPtr.Zero);
+        keybd_event(0x10, 0, 2, UIntPtr.Zero);
+        keybd_event(0x11, 0, 2, UIntPtr.Zero);
+    }
+    public static void CtrlV() {
+        keybd_event(0x11, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(60);
+        keybd_event(0x56, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(60);
+        keybd_event(0x56, 0, 2, UIntPtr.Zero);
+        keybd_event(0x11, 0, 2, UIntPtr.Zero);
     }
 }
 '@
@@ -114,6 +142,14 @@ if ($Cfg) {
     $sp.ArgumentList = @("--config", $Cfg)
 }
 Remove-Item "$appdir\app-stdout.log","$appdir\app-stderr.log" -ErrorAction SilentlyContinue
+# Optional: loopback ZMODEM sender (same peer used by capture-wp4). The app
+# connects through COMTOOL_RS_DEMO_OPEN=tcp:tcp:client:127.0.0.1:2409.
+$peer = $null
+if ($Zmodem) {
+    $peer = Start-Process -FilePath "D:\Users\zhangrui\comtool-rs\target\release\examples\peer.exe" -ArgumentList @("--listen","127.0.0.1:2409","--mode","send","--file","D:\Users\zhangrui\zmodem-in\big.bin","--delay-ms","100") -PassThru -WindowStyle Hidden -RedirectStandardError "D:\Users\zhangrui\peer-shot.err" -RedirectStandardOutput "D:\Users\zhangrui\peer-shot.out"
+    Start-Sleep -Seconds 1
+    W ("peer pid=" + $peer.Id)
+}
 $proc = Start-Process @sp
 W ("session=" + (Get-Process -Id $PID).SessionId + " tag=$Tag pid=" + $proc.Id)
 
@@ -137,6 +173,14 @@ if ($hwnd -ne [IntPtr]::Zero) {
             W ("moved to ${mx},${my}")
         }
     }
+    if ($Size) {
+        $parts = $Size.Split(',')
+        if ($parts.Length -eq 2) {
+            # SWP_NOMOVE (0x2) | SWP_NOZORDER (0x4)
+            [void][W32]::SetWindowPos($hwnd, [IntPtr]::Zero, 0, 0, [int]$parts[0], [int]$parts[1], 6)
+            W ("sized to $Size")
+        }
+    }
     # SetForegroundWindow can fail while another app owns the foreground lock;
     # temporarily make our window topmost so CopyFromScreen never captures an
     # overlapping window. HWND_TOPMOST=-1, SWP_NOSIZE|SWP_NOMOVE=3.
@@ -144,6 +188,28 @@ if ($hwnd -ne [IntPtr]::Zero) {
     # Park the pointer outside the window so hover states and tooltips do not
     # leak into acceptance screenshots.
     [void][W32]::SetCursorPos(5, 5)
+    Start-Sleep -Seconds $Settle
+    # Optional: open the terminal find bar and paste a query. The Sogou IME
+    # grabs Ctrl+Shift, so detach the IME context first and use the clipboard.
+    if ($Find) {
+        $fr = New-Object W32+R
+        [void][W32]::GetWindowRect($hwnd, [ref]$fr)
+        # Click inside the terminal pane, right of the sidebar, at any window size.
+        $fx = $fr.L + [int](($fr.Rt - $fr.L) * 0.72)
+        $fy = $fr.T + [int](($fr.B - $fr.T) * 0.55)
+        [W32]::LClick($fx, $fy)
+        W ("find click ${fx},${fy}")
+        Start-Sleep -Milliseconds 400
+        [void][W32]::ImmAssociateContext($hwnd, [IntPtr]::Zero)
+        [W32]::CtrlShiftF()
+        Start-Sleep -Seconds 1
+        [System.Windows.Forms.Clipboard]::SetText($Find)
+        Start-Sleep -Milliseconds 200
+        [W32]::CtrlV()
+        Start-Sleep -Seconds 1
+        [void][W32]::SetCursorPos(5, 5)
+        W ("find query: $Find")
+    }
     Start-Sleep -Seconds $Settle
     $r = New-Object W32+R
     [void][W32]::GetWindowRect($hwnd, [ref]$r)
@@ -163,6 +229,7 @@ if ($hwnd -ne [IntPtr]::Zero) {
     W "SHOT-FAIL no-window"
 }
 Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+if ($peer -and -not $peer.HasExited) { Stop-Process -Id $peer.Id -Force -ErrorAction SilentlyContinue }
 if (Test-Path "$appdir\app-stderr.log") {
     Get-Content "$appdir\app-stderr.log" -TotalCount 20 | ForEach-Object { W ("stderr: $_") }
 }
