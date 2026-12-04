@@ -257,22 +257,30 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     // C# `MainWindow.axaml:95` 的 460 是含 rail 的整列宽，且 `SessionSidebar`
     // 无面板内边距，只有顶部 5px 外边距；去掉 egui 默认 8px 水平内边距，
     // 内容区才与 C# 一样为 420px（否则 460-16-40=404，名称列被压到下限）。
-    let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin {
-        left: 0,
-        right: 0,
-        top: 5,
-        bottom: 0,
-    });
+    let frame = egui::Frame::side_top_panel(ui.style())
+        // C# 侧栏与内容区之间没有分隔线（`SessionSidebar.axaml` 无 Border），
+        // egui 默认的 side panel stroke 会在边界画 1px #b4b4b4，去掉。
+        .stroke(egui::Stroke::NONE)
+        .inner_margin(egui::Margin {
+            left: 0,
+            right: 0,
+            top: 5,
+            bottom: 0,
+        });
     let panel = if app.sidebar_tab == SidebarTab::SshBrowser {
         let (min_w, max_w) = sftp_panel_limits(ui.available_width());
         egui::Panel::left("comtool_sftp_browser")
             .frame(frame)
+            // Panel 默认开启 `show_separator_line`，会在边界另画一条
+            // 1px #b4b4b4 竖线；C# 侧栏与内容区之间没有这条线。
+            .show_separator_line(false)
             .default_size(460.0_f32.min(max_w))
             .min_size(min_w)
             .max_size(max_w)
     } else {
         egui::Panel::left("comtool_sidebar")
             .frame(frame)
+            .show_separator_line(false)
             .default_size(260.0)
     };
     panel.show(ui, |ui| {
@@ -357,99 +365,260 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     });
 }
 
+/// 会话行高：C# `Grid MinHeight=28` 只是下限，双行内容（名称+串口参数）
+/// 自然高 31px，单行按 28px 居中（`SessionSidebar.axaml:167-195`）。
+const SESSION_ROW_H: f32 = 28.0;
+const SESSION_ROW_H_TWO_LINE: f32 = 31.0;
+/// 节标题高（C# `AppStyles.axaml:453-460` SectionHeader Height=26）。
+const SESSION_SECTION_H: f32 = 26.0;
+/// 行首图标列宽与图标左内边距（C# 行 `ColumnDefinitions="16,*,Auto"`，
+/// 图标 `Margin="6,0,0,0"`）。
+const SESSION_ICON_COL: f32 = 16.0;
+const SESSION_ICON_PAD_L: f32 = 6.0;
+/// 名称/详情列左内边距（C# StackPanel `Margin="6,1,4,1"`）。
+const SESSION_TEXT_PAD_L: f32 = 6.0;
+const SESSION_TEXT_PAD_R: f32 = 4.0;
+
 fn draw_sessions(app: &mut ComtoolApp, ui: &mut egui::Ui, sections: &[SidebarSection]) {
-    // 头部：标题 + ＋ 新建（与空状态共用同一菜单函数）
-    ui.horizontal(|ui| {
-        ui.heading("User sessions");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            crate::app::show_new_session_menu(app, ui);
-        });
+    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+    // C# 侧栏头部（`SessionSidebar.axaml:61-140`）：28px 行，左 8 / 右 6 / 上下 2；
+    // 会话页显示 15px 人员图标（#5b8fd6）、14px 标题与右侧 24×24 新建按钮。
+    ui.add_space(4.0);
+    let (header, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), 28.0),
+        egui::Sense::hover(),
+    );
+    // C# 头部 `Margin="8,2,6,2"`：左右外边距不同，不能对整块等比收缩。
+    let header_inner = egui::Rect::from_min_max(
+        egui::pos2(header.left() + 8.0, header.top() + 2.0),
+        egui::pos2(header.right() - 6.0, header.bottom() - 2.0),
+    );
+    let mut head_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(header_inner)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    head_ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
+    head_ui.label(
+        egui::RichText::new('\u{f007}'.to_string())
+            .font(egui::FontId::new(
+                15.0,
+                egui::FontFamily::Name(crate::fonts::FA_FAMILY.into()),
+            ))
+            .color(egui::Color32::from_rgb(0x5b, 0x8f, 0xd6)),
+    );
+    head_ui.label(
+        egui::RichText::new("User sessions")
+            .size(14.0)
+            .color(app.theme.window_text),
+    );
+    head_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        crate::app::show_new_session_menu(app, ui);
     });
-    ui.separator();
-    for sec in sections {
-        // 节标题：11px Bold、高 26、左内边距 8（C# `AppStyles.axaml` SectionHeader）。
-        ui.horizontal(|ui| {
-            ui.set_min_height(26.0);
-            ui.add_space(8.0);
-            ui.label(
-                egui::RichText::new(&sec.title)
-                    .size(11.0)
-                    .color(app.theme.section_text)
-                    .font(egui::FontId::new(
-                        11.0,
-                        egui::FontFamily::Name(crate::fonts::UI_BOLD_FAMILY.into()),
-                    )),
-            );
-        });
-        for row in &sec.rows {
-            let (kind, id, title, sub, state) = (
-                row.kind,
-                row.id.clone(),
-                row.title.clone(),
-                row.sub.clone(),
-                row.state,
-            );
-            let detail = title.clone();
-            // 会话行：最小高 28（C# Grid MinHeight=28）；名称 12px SemiBold、详情 10px。
-            let row_resp = ui
-                .horizontal(|ui| {
-                    ui.set_min_height(28.0);
-                    let (dot, _) =
-                        ui.allocate_exact_size(egui::vec2(10.0, 16.0), egui::Sense::hover());
-                    ui.painter()
-                        .circle_filled(dot.center(), 3.5, state_color(state));
-                    ui.add_space(4.0);
-                    ui.vertical(|ui| {
-                        ui.label(
-                            egui::RichText::new(&title)
-                                .size(12.0)
-                                .font(egui::FontId::new(
-                                    12.0,
-                                    egui::FontFamily::Name(crate::fonts::UI_BOLD_FAMILY.into()),
-                                )),
-                        );
-                        if let Some(sub) = &sub {
-                            ui.label(egui::RichText::new(sub).size(10.0).weak());
-                        }
-                    });
-                })
-                .response;
-            // 行整体可点（打开会话）；右键弹 打开/编辑/移除 菜单。
-            // 注意：container_context_menu 在 egui 0.37 该路径不弹（实测），
-            // 用 Response::interact + context_menu。
-            let row_resp = row_resp
-                .interact(egui::Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            if row_resp.clicked() {
-                app.open_session(kind, &id);
+    // C# 侧栏 `Grid RowDefinitions="28,5,*"`：标题行与正文之间留 5px。
+    ui.add_space(5.0);
+
+    // C# `SessionsPanel Margin="4,0,2,0"` + `SessionListFrame`：白底、1px 边框、
+    // 圆角 3、内边距 2，填满剩余高度。
+    let body = sidebar_body_rect(ui);
+    ui.allocate_rect(body, egui::Sense::hover());
+    let mut body_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(body)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    body_ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+    let card_h = body_ui.available_height();
+    sidebar_card(
+        &mut body_ui,
+        app.theme.card_bg,
+        app.theme.border,
+        card_h,
+        |ui| draw_session_list(app, ui, sections),
+    );
+}
+
+fn draw_session_list(app: &mut ComtoolApp, ui: &mut egui::Ui, sections: &[SidebarSection]) {
+    if sections.is_empty() {
+        // C# 空态：`TextBlock` 12px、Margin 4,8,4,0、顶部对齐。
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), 28.0),
+            egui::Sense::hover(),
+        );
+        ui.painter().text(
+            egui::pos2(rect.left() + 4.0, rect.top() + 8.0),
+            egui::Align2::LEFT_TOP,
+            "No saved sessions",
+            egui::FontId::proportional(12.0),
+            app.theme.window_text,
+        );
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+            ui.set_width(ui.available_width());
+            for sec in sections {
+                draw_section_header(app, ui, &sec.title);
+                for row in &sec.rows {
+                    draw_session_row(app, ui, row);
+                }
             }
-            row_resp.context_menu(|ui| {
-                if ui.button("打开").clicked() {
-                    app.open_session(kind, &id);
-                    ui.close();
-                }
-                if ui.button("编辑会话").clicked() {
-                    app.edit_session(kind, &id);
-                    ui.close();
-                }
-                if ui.button("移除会话").clicked() {
-                    let question = match kind {
-                        SessionKind::Serial => "Remove this serial session?",
-                        SessionKind::Ssh => "Remove this SSH session?",
-                        SessionKind::Telnet => "Remove this Telnet session?",
-                        SessionKind::Tcp => "Remove this TCP session?",
-                    };
-                    app.remove_confirm = Some(RemoveConfirm {
-                        kind,
-                        id: id.clone(),
-                        question: question.into(),
-                        detail,
-                    });
-                    ui.close();
-                }
-            });
+        });
+}
+
+/// 节标题：11px Bold、高 26、左内边距 8（C# `AppStyles.axaml` SectionHeader）。
+fn draw_section_header(app: &ComtoolApp, ui: &mut egui::Ui, title: &str) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), SESSION_SECTION_H),
+        egui::Sense::hover(),
+    );
+    ui.painter().text(
+        egui::pos2(rect.left() + 8.0, rect.top() + 1.0),
+        egui::Align2::LEFT_TOP,
+        title,
+        egui::FontId::new(
+            11.0,
+            egui::FontFamily::Name(crate::fonts::UI_BOLD_FAMILY.into()),
+        ),
+        app.theme.sidebar_section,
+    );
+}
+
+fn draw_session_row(app: &mut ComtoolApp, ui: &mut egui::Ui, row: &SidebarRow) {
+    let (kind, id, title, sub, state) = (
+        row.kind,
+        row.id.clone(),
+        row.title.clone(),
+        row.sub.clone(),
+        row.state,
+    );
+    let detail = title.clone();
+    let two_line = sub.is_some();
+    let row_h = if two_line {
+        SESSION_ROW_H_TWO_LINE
+    } else {
+        SESSION_ROW_H
+    };
+    let (rect, row_resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), row_h),
+        egui::Sense::click(),
+    );
+    let row_resp = row_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+
+    // C# `SessionItem.IconGlyph` 为类型图标（13px），`IconBrush` 按连接状态着色：
+    // 连接中 #1565c0、已连接 #43a047、空闲 #90a4ae（MainViewModel.cs:37-49）。
+    ui.painter().text(
+        egui::pos2(
+            rect.left() + SESSION_ICON_PAD_L,
+            rect.center().y,
+        ),
+        egui::Align2::LEFT_CENTER,
+        session_kind_glyph(kind).to_string(),
+        egui::FontId::new(
+            13.0,
+            egui::FontFamily::Name(crate::fonts::FA_FAMILY.into()),
+        ),
+        state_color(state),
+    );
+
+    // C# 名称 11px SemiBold（XAML 局部 FontSize 覆盖样式 12px）；
+    // 详情 10px；两者单行，超出省略。
+    let connecting = state == ConnState::Connecting;
+    let text_right = rect.right()
+        - SESSION_TEXT_PAD_R
+        - if connecting { 72.0 } else { 0.0 };
+    // 双行内容从行顶内缩 1px（C# StackPanel Margin 上下 1）；单行内容在 28px 行内居中。
+    let text_top = rect.top() + if two_line { 1.0 } else { 7.0 };
+    let text_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + SESSION_ICON_COL + SESSION_TEXT_PAD_L, text_top),
+        egui::pos2(text_right, rect.bottom()),
+    );
+    let mut text_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(text_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    text_ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+    text_ui.add(
+        egui::Label::new(
+            egui::RichText::new(&title)
+                .size(11.0)
+                .color(app.theme.session_name)
+                .font(egui::FontId::new(
+                    11.0,
+                    egui::FontFamily::Name(crate::fonts::UI_BOLD_FAMILY.into()),
+                )),
+        )
+        .truncate(),
+    );
+    if let Some(sub) = &sub {
+        // C# 两行文本间距（11px 行 + 10px 行）比 egui 默认行距多 2px。
+        text_ui.add_space(2.0);
+        text_ui.add(
+            egui::Label::new(
+                egui::RichText::new(sub)
+                    .size(10.0)
+                    .color(app.theme.session_detail),
+            )
+            .truncate(),
+        );
+    }
+    if connecting {
+        // C# `SessionConnecting`：10px SemiBold #1565c0、右外边距 6。
+        ui.painter().text(
+            egui::pos2(rect.right() - 6.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            "Connecting...",
+            egui::FontId::new(
+                10.0,
+                egui::FontFamily::Name(crate::fonts::UI_BOLD_FAMILY.into()),
+            ),
+            egui::Color32::from_rgb(0x15, 0x65, 0xc0),
+        );
+    }
+
+    if row_resp.clicked() {
+        app.open_session(kind, &id);
+    }
+    // 行整体可点（打开会话）；右键弹 打开/编辑/移除 菜单。
+    // 注意：container_context_menu 在 egui 0.37 该路径不弹（实测），
+    // 用 Response::interact + context_menu。
+    row_resp.context_menu(|ui| {
+        if ui.button("打开").clicked() {
+            app.open_session(kind, &id);
+            ui.close();
         }
-        ui.add_space(6.0);
+        if ui.button("编辑会话").clicked() {
+            app.edit_session(kind, &id);
+            ui.close();
+        }
+        if ui.button("移除会话").clicked() {
+            let question = match kind {
+                SessionKind::Serial => "Remove this serial session?",
+                SessionKind::Ssh => "Remove this SSH session?",
+                SessionKind::Telnet => "Remove this Telnet session?",
+                SessionKind::Tcp => "Remove this TCP session?",
+            };
+            app.remove_confirm = Some(RemoveConfirm {
+                kind,
+                id: id.clone(),
+                question: question.into(),
+                detail,
+            });
+            ui.close();
+        }
+    });
+}
+
+/// 会话类型图标（C# `SessionItem.IconGlyph`，`MainViewModel.cs:37-43`）。
+fn session_kind_glyph(kind: SessionKind) -> char {
+    match kind {
+        SessionKind::Serial => '\u{f1e6}',
+        SessionKind::Ssh => '\u{f084}',
+        SessionKind::Telnet => '\u{f120}',
+        SessionKind::Tcp => '\u{f0ac}',
     }
 }
 
@@ -878,6 +1047,27 @@ mod tests {
     fn empty_cfg_no_sections() {
         let cfg = AppConfig::default();
         assert!(build_sections(&cfg, &[], &[]).is_empty());
+    }
+
+    #[test]
+    fn session_row_metrics_match_csharp() {
+        // `SessionSidebar.axaml:167`（MinHeight=28、列 16/*/Auto）、
+        // `AppStyles.axaml:453-460`（SectionHeader Height=26）。
+        assert_eq!(SESSION_ROW_H, 28.0);
+        assert_eq!(SESSION_ROW_H_TWO_LINE, 31.0);
+        assert_eq!(SESSION_SECTION_H, 26.0);
+        assert_eq!(SESSION_ICON_COL, 16.0);
+        assert_eq!(SESSION_ICON_PAD_L, 6.0);
+        assert_eq!(SESSION_TEXT_PAD_L, 6.0);
+    }
+
+    #[test]
+    fn session_kind_glyphs_match_csharp() {
+        // `MainViewModel.cs:37-43` `SessionItem.IconGlyph`。
+        assert_eq!(session_kind_glyph(SessionKind::Serial), '\u{f1e6}');
+        assert_eq!(session_kind_glyph(SessionKind::Ssh), '\u{f084}');
+        assert_eq!(session_kind_glyph(SessionKind::Telnet), '\u{f120}');
+        assert_eq!(session_kind_glyph(SessionKind::Tcp), '\u{f0ac}');
     }
 
     #[test]

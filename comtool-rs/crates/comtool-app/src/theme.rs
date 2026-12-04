@@ -28,6 +28,11 @@ pub struct Theme {
     pub rail_active: Color32,
     pub panel_bg: Color32,
     pub section_text: Color32,
+    // 侧栏节标题（C# `SidebarSectionBrush`：#607d8b / #9e9e9e）。
+    pub sidebar_section: Color32,
+    // 侧栏会话行文字（C# `SessionNameBrush` / `SessionDetailBrush`）。
+    pub session_name: Color32,
+    pub session_detail: Color32,
     pub tab_bar_bg: Color32,
     pub tab_unsel_bg: Color32,
     pub tab_unsel_border: Color32,
@@ -91,6 +96,9 @@ impl Theme {
                 rail_active: rgb(0xffffff),
                 panel_bg: rgb(0xffffff),
                 section_text: rgb(0x3c4043),
+                sidebar_section: rgb(0x607d8b),
+                session_name: rgb(0x263238),
+                session_detail: rgb(0x607d8b),
                 tab_bar_bg: rgb(0xffffff),
                 // C# `TabUnselectedBackgroundBrush` / `TabUnselectedBorderBrush`。
                 tab_unsel_bg: rgb(0xffffff),
@@ -144,6 +152,9 @@ impl Theme {
                 rail_active: rgb(0x3a3a3a),
                 panel_bg: rgb(0x212121),
                 section_text: rgb(0xd0d0d0),
+                sidebar_section: rgb(0x9e9e9e),
+                session_name: rgb(0xe0e0e0),
+                session_detail: rgb(0x9e9e9e),
                 tab_bar_bg: rgb(0x2b2b2b),
                 tab_unsel_bg: rgb(0x2b2b2b),
                 tab_unsel_border: rgb(0x404040),
@@ -275,6 +286,16 @@ mod tests {
         // C# ThemeLight.axaml `SidebarListBackgroundBrush` / `TitleBarHoverBrush`
         assert_eq!(light.card_bg, egui::Color32::from_rgb(0xff, 0xff, 0xff));
         assert_eq!(light.hover_bg, egui::Color32::from_rgb(0xe5, 0xe5, 0xe5));
+        // C# ThemeLight.axaml `SidebarSectionBrush` / `SessionNameBrush` / `SessionDetailBrush`
+        assert_eq!(
+            light.sidebar_section,
+            egui::Color32::from_rgb(0x60, 0x7d, 0x8b)
+        );
+        assert_eq!(light.session_name, egui::Color32::from_rgb(0x26, 0x32, 0x38));
+        assert_eq!(
+            light.session_detail,
+            egui::Color32::from_rgb(0x60, 0x7d, 0x8b)
+        );
         assert_eq!(
             light.disabled_text,
             egui::Color32::from_rgb(0xb4, 0xb4, 0xb4)
@@ -306,6 +327,16 @@ mod tests {
         // C# ThemeDark.axaml `SidebarListBackgroundBrush` / `TitleBarHoverBrush`
         assert_eq!(dark.card_bg, egui::Color32::from_rgb(0x2b, 0x2b, 0x2b));
         assert_eq!(dark.hover_bg, egui::Color32::from_rgb(0x27, 0x3b, 0x4e));
+        // C# ThemeDark.axaml `SidebarSectionBrush` / `SessionNameBrush` / `SessionDetailBrush`
+        assert_eq!(
+            dark.sidebar_section,
+            egui::Color32::from_rgb(0x9e, 0x9e, 0x9e)
+        );
+        assert_eq!(dark.session_name, egui::Color32::from_rgb(0xe0, 0xe0, 0xe0));
+        assert_eq!(
+            dark.session_detail,
+            egui::Color32::from_rgb(0x9e, 0x9e, 0x9e)
+        );
         assert_eq!(
             dark.disabled_text,
             egui::Color32::from_rgb(0x6f, 0x6f, 0x6f)

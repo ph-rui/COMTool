@@ -217,12 +217,32 @@ fn port_type_str(t: &serialport::SerialPortType) -> &'static str {
     }
 }
 
-/// 枚举串口 (name, 设备类型)；失败返回空表。
+/// 端口描述：C# 取 SetupAPI `SPDRP_FRIENDLYNAME`（如
+/// `USB-SERIAL CH340 (COM202)`，`SerialPortCatalog.cs:210-240`）。
+/// `serialport` 的 `UsbPortInfo.product` 正是该值；缺失时退回厂商名，
+/// 最后退回端口类型（`usb` 等）。
+fn port_description(t: &serialport::SerialPortType) -> String {
+    if let serialport::SerialPortType::UsbPort(info) = t {
+        for value in [info.product.as_deref(), info.manufacturer.as_deref()] {
+            let label = value.unwrap_or("").trim();
+            if !label.is_empty()
+                && !label.eq_ignore_ascii_case("n/a")
+                && !label.eq_ignore_ascii_case("none")
+                && !label.eq_ignore_ascii_case("unknown")
+            {
+                return label.to_string();
+            }
+        }
+    }
+    port_type_str(t).to_string()
+}
+
+/// 枚举串口 (name, 描述)；失败返回空表。
 pub fn list_serial_ports() -> Vec<(String, String)> {
     match serialport::available_ports() {
         Ok(infos) => infos
             .iter()
-            .map(|i| (i.port_name.clone(), port_type_str(&i.port_type).to_string()))
+            .map(|i| (i.port_name.clone(), port_description(&i.port_type)))
             .collect(),
         Err(_) => Vec::new(),
     }

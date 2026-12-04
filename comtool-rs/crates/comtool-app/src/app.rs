@@ -69,6 +69,28 @@ pub const CONTENT_GAP_BOTTOM: f32 = 6.0;
 pub const EMPTY_BTN_SIZE: f32 = 28.0;
 pub const EMPTY_BTN_RADIUS: f32 = 5.0;
 
+/// 串口下拉显示文本（C# `SerialPortInfo.DisplayText`：`Device  DisplayLabel`；
+/// DisplayLabel 去掉末尾 `(COMxx)`，`SerialPortCatalog.cs:40-56`）。
+pub fn port_display_text(device: &str, description: &str) -> String {
+    let device = device.trim();
+    let desc = description.trim();
+    let suffix = format!("({device})");
+    let label = if desc.len() >= suffix.len()
+        && desc
+            .get(desc.len() - suffix.len()..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(&suffix))
+    {
+        desc[..desc.len() - suffix.len()].trim_end()
+    } else {
+        desc
+    };
+    if label.is_empty() || label.eq_ignore_ascii_case(device) {
+        device.to_string()
+    } else {
+        format!("{device}  {label}")
+    }
+}
+
 /// 标签类型图标（C# `MainViewModel.cs:137-166` KindIconGlyph，选中态不变色）。
 pub fn tab_kind_icon(kind: Option<SessionKind>) -> (char, egui::Color32) {
     match kind {
@@ -1735,7 +1757,7 @@ impl ComtoolApp {
     fn port_options(&self) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = Vec::new();
         for (name, desc) in &self.ports {
-            out.push((format!("{name}  [{desc}]"), name.clone()));
+            out.push((port_display_text(name, desc), name.clone()));
         }
         for s in &self.cfg.serial_sessions {
             if s.serial.port.is_empty() {
@@ -1743,7 +1765,7 @@ impl ComtoolApp {
             }
             if !out.iter().any(|(_, p)| p == &s.serial.port) {
                 out.push((
-                    format!("{}  ({})", s.name, s.serial.port),
+                    port_display_text(&s.serial.port, ""),
                     s.serial.port.clone(),
                 ));
             }
@@ -3596,6 +3618,21 @@ mod tests {
         assert_eq!(CONTENT_GAP_BOTTOM, 6.0);
         assert_eq!(EMPTY_BTN_SIZE, 28.0);
         assert_eq!(EMPTY_BTN_RADIUS, 5.0);
+    }
+
+    #[test]
+    fn port_display_text_matches_csharp() {
+        // C# `SerialPortInfo.DisplayText` 与 `RemoveTrailingDevice`。
+        assert_eq!(
+            super::port_display_text("COM202", "USB-SERIAL CH340 (COM202)"),
+            "COM202  USB-SERIAL CH340"
+        );
+        assert_eq!(
+            super::port_display_text("COM210", "USB-Enhanced-SERIAL-A CH344 (COM210)"),
+            "COM210  USB-Enhanced-SERIAL-A CH344"
+        );
+        assert_eq!(super::port_display_text("COM9", ""), "COM9");
+        assert_eq!(super::port_display_text("COM9", "usb"), "COM9  usb");
     }
 
     #[test]
