@@ -241,6 +241,13 @@ pub enum SidebarTab {
     SshBrowser,
 }
 
+/// SFTP 侧栏宽度区间（C# `MainWindow.axaml.cs:36,4170-4178`）：
+/// `limit=max(300, 窗口宽-260)`，下限 `min(360, limit)`，上限 `min(720, limit)`。
+fn sftp_panel_limits(window_w: f32) -> (f32, f32) {
+    let limit = (window_w - 260.0).max(300.0);
+    (360.0_f32.min(limit), 720.0_f32.min(limit))
+}
+
 pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     let tab_states = app.tab_states();
     let sections = build_sections(&app.cfg, &app.ports, &tab_states);
@@ -248,10 +255,11 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     let rail_active = app.theme.rail_active;
     // SSH 浏览器页与会话页各用一份 Panel 状态：宽度互相独立（C# 同）。
     let panel = if app.sidebar_tab == SidebarTab::SshBrowser {
+        let (min_w, max_w) = sftp_panel_limits(ui.available_width());
         egui::Panel::left("comtool_sftp_browser")
-            .default_size(460.0)
-            .min_size(320.0)
-            .max_size(720.0)
+            .default_size(460.0_f32.min(max_w))
+            .min_size(min_w)
+            .max_size(max_w)
     } else {
         egui::Panel::left("comtool_sidebar").default_size(260.0)
     };
@@ -805,6 +813,15 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(macro_row_text(&plain), ("plain".into(), None));
+    }
+
+    #[test]
+    fn sftp_panel_limits_match_csharp() {
+        // C#：limit=max(300, W-260)，min=min(360,limit)，max=min(720,limit)。
+        assert_eq!(sftp_panel_limits(850.0), (360.0, 590.0));
+        assert_eq!(sftp_panel_limits(700.0), (360.0, 440.0));
+        assert_eq!(sftp_panel_limits(600.0), (340.0, 340.0));
+        assert_eq!(sftp_panel_limits(400.0), (300.0, 300.0));
     }
 
     #[test]

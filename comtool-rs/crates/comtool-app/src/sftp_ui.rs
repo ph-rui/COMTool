@@ -74,13 +74,19 @@ pub fn fallback_sidebar_tab(current: SidebarTab, can_show: bool) -> SidebarTab {
     }
 }
 
-/// 路径输入框宽度：占满路径行剩余空间并给「前往」按钮留位。
+/// 路径行图标（C# `SftpPane.axaml:250-283`：橙色地球 + `f078` 菜单）。
+const PATH_GLOBE: char = '\u{f57d}';
+const PATH_MENU: char = '\u{f078}';
+const PATH_GLOBE_RGB: [u8; 3] = [0xff, 0x98, 0x00];
+const PATH_MENU_RGB: [u8; 3] = [0x55, 0x55, 0x55];
+
+/// 路径输入框宽度：占满路径行剩余空间并给右侧 18px 菜单按钮留位。
 ///
 /// 不能用 `desired_width(f32::INFINITY)`：egui 侧栏会按内容最小宽度增长，
-/// 无限宽输入框把 SFTP 面板撑到 `max_size`（720px），终端被挤成窄条
+/// 无限宽输入框把 SFTP 面板撑到 `max_size`，终端被挤成窄条
 /// （C# 侧栏宽度由 `sessionSidebar` / `DefaultBrowserSidebarWidth` 固定）。
 fn path_input_width(available: f32) -> f32 {
-    (available - 60.0).max(80.0)
+    (available - 18.0).max(40.0)
 }
 
 /// 定宽列：egui 0.37 的 `allocate_ui_with_layout` 只按实际使用量推进
@@ -336,27 +342,92 @@ fn draw_pane_body(
         }
     }
 
-    // ── 路径栏（C#：橙色地球图标 + 路径输入 + 路径操作菜单）──
+    // ── 路径栏（C# `SftpPane.axaml:242-290`：橙色地球 + 路径输入 + 操作菜单）──
     {
         let path = pane.path_input.clone();
-        ui.horizontal(|ui| {
-            let can_up = path != "/";
-            if can_up && ui.button("↑ 上级").on_hover_text("返回上级目录").clicked() {
-                pane.up();
-            }
-            if ui.button("⌂ 主目录").on_hover_text("回到主目录").clicked() {
-                pane.go_home();
-            }
-            let mut input = path.clone();
-            let input_w = path_input_width(ui.available_width());
-            let resp = ui.add(egui::TextEdit::singleline(&mut input).desired_width(input_w));
-            if (ui.button("前往").clicked()
-                || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))))
-                && !input.trim().is_empty()
-                && input != path
-            {
-                pane.navigate(input.trim());
-            }
+        let frame = egui::Frame::new()
+            .fill(egui::Color32::WHITE)
+            .stroke(egui::Stroke::new(
+                1.0,
+                egui::Color32::from_rgb(0xb8, 0xc4, 0xcc),
+            ))
+            .corner_radius(2.0)
+            .inner_margin(egui::Margin::symmetric(0, 1))
+            .outer_margin(egui::Margin {
+                left: 3,
+                right: 3,
+                top: 2,
+                bottom: 2,
+            });
+        frame.show(ui, |ui| {
+            ui.set_height(21.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(5.0);
+                ui.label(
+                    RichText::new(PATH_GLOBE.to_string())
+                        .font(egui::FontId::new(
+                            12.0,
+                            egui::FontFamily::Name(crate::fonts::FA_FAMILY.into()),
+                        ))
+                        .color(egui::Color32::from_rgb(
+                            PATH_GLOBE_RGB[0],
+                            PATH_GLOBE_RGB[1],
+                            PATH_GLOBE_RGB[2],
+                        )),
+                );
+                ui.add_space(4.0);
+                let mut input = path.clone();
+                let input_w = path_input_width(ui.available_width());
+                let resp = ui.add_sized(
+                    [input_w, 21.0],
+                    egui::TextEdit::singleline(&mut input)
+                        .font(egui::FontId::proportional(11.0))
+                        .frame(egui::Frame::NONE)
+                        .margin(egui::Margin::symmetric(0, 2)),
+                );
+                if resp.lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    && !input.trim().is_empty()
+                    && input != path
+                {
+                    pane.navigate(input.trim());
+                }
+                let (rect, menu_resp) =
+                    ui.allocate_exact_size(egui::vec2(18.0, 21.0), Sense::click());
+                if menu_resp.hovered() {
+                    ui.painter()
+                        .rect_filled(rect, 2.0, egui::Color32::from_rgb(0xd8, 0xe6, 0xf5));
+                }
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    PATH_MENU.to_string(),
+                    egui::FontId::new(
+                        9.0,
+                        egui::FontFamily::Name(crate::fonts::FA_FAMILY.into()),
+                    ),
+                    egui::Color32::from_rgb(
+                        PATH_MENU_RGB[0],
+                        PATH_MENU_RGB[1],
+                        PATH_MENU_RGB[2],
+                    ),
+                );
+                egui::Popup::menu(&menu_resp).show(|ui| {
+                    let can_up = path != "/";
+                    if ui
+                        .add_enabled(can_up, egui::Button::new("上级目录"))
+                        .clicked()
+                    {
+                        pane.up();
+                        ui.close();
+                    }
+                    if ui.button("主目录").clicked() {
+                        pane.go_home();
+                        ui.close();
+                    }
+                });
+            });
         });
     }
 
@@ -773,11 +844,20 @@ mod tests {
     #[test]
     fn path_input_width_never_unbounded() {
         // 无限宽会把侧栏撑到 max_size；宽度必须随可用空间收缩。
-        assert_eq!(path_input_width(400.0), 340.0);
-        assert_eq!(path_input_width(1000.0), 940.0);
-        // 窄窗口保底 80px，路径行其余按钮照常排布。
-        assert_eq!(path_input_width(100.0), 80.0);
-        assert_eq!(path_input_width(20.0), 80.0);
+        assert_eq!(path_input_width(400.0), 382.0);
+        assert_eq!(path_input_width(1000.0), 982.0);
+        // 窄窗口保底 40px，右侧 18px 菜单按钮仍可见。
+        assert_eq!(path_input_width(100.0), 82.0);
+        assert_eq!(path_input_width(20.0), 40.0);
+    }
+
+    #[test]
+    fn sftp_path_row_icons_match_csharp() {
+        // C# SftpPane.axaml:250-283：橙色地球 f57d + 9px f078 菜单。
+        assert_eq!(PATH_GLOBE, '\u{f57d}');
+        assert_eq!(PATH_MENU, '\u{f078}');
+        assert_eq!(PATH_GLOBE_RGB, [0xff, 0x98, 0x00]);
+        assert_eq!(PATH_MENU_RGB, [0x55, 0x55, 0x55]);
     }
 
     #[test]
