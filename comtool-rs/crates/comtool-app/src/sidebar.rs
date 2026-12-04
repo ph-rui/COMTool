@@ -254,17 +254,33 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     let rail_bg = app.theme.rail_bg;
     let rail_active = app.theme.rail_active;
     // SSH 浏览器页与会话页各用一份 Panel 状态：宽度互相独立（C# 同）。
+    // C# `MainWindow.axaml:95` 的 460 是含 rail 的整列宽，且 `SessionSidebar`
+    // 无面板内边距，只有顶部 5px 外边距；去掉 egui 默认 8px 水平内边距，
+    // 内容区才与 C# 一样为 420px（否则 460-16-40=404，名称列被压到下限）。
+    let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin {
+        left: 0,
+        right: 0,
+        top: 5,
+        bottom: 0,
+    });
     let panel = if app.sidebar_tab == SidebarTab::SshBrowser {
         let (min_w, max_w) = sftp_panel_limits(ui.available_width());
         egui::Panel::left("comtool_sftp_browser")
+            .frame(frame)
             .default_size(460.0_f32.min(max_w))
             .min_size(min_w)
             .max_size(max_w)
     } else {
-        egui::Panel::left("comtool_sidebar").default_size(260.0)
+        egui::Panel::left("comtool_sidebar")
+            .frame(frame)
+            .default_size(260.0)
     };
     panel.show(ui, |ui| {
         ui.horizontal_top(|ui| {
+            // C# `SessionSidebar.axaml:8` 只有 40px rail 与内容两列，列间无
+            // 分隔条和外加间距；这里不给两者之间留 item_spacing，内容区
+            // 才与 C# 一样宽（420px）。
+            ui.spacing_mut().item_spacing.x = 0.0;
             ui.allocate_ui_with_layout(
                 egui::vec2(RAIL_W, ui.available_height()),
                 egui::Layout::top_down(egui::Align::Center),
@@ -327,7 +343,6 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                     }
                 },
             );
-            ui.separator();
             ui.vertical(|ui| match app.sidebar_tab {
                 SidebarTab::Sessions => draw_sessions(app, ui, &sections),
                 SidebarTab::Tools => draw_tools(app, ui),

@@ -794,16 +794,14 @@ pub fn permission_text(e: &Entry) -> String {
     e.permission.to_rwx()
 }
 
-/// 名称列显示：目录追加 `/`，符号链接追加 `@`（C# 同）。
+/// 名称列显示：符号链接追加 `@`（C# `SftpEntryNameConverter` 同；
+/// 目录类型由列表首列图标表示，名称本身不加 `/`）。
 pub fn display_name(e: &Entry) -> String {
-    let mut s = e.name.clone();
-    if e.is_dir {
-        s.push('/');
-    }
     if e.is_symlink {
-        s.push('@');
+        format!("{}@", e.name)
+    } else {
+        e.name.clone()
     }
-    s
 }
 
 /// 进度百分比（0–100，total_bytes=0 → 0；C# OnProgress 同）。
@@ -948,13 +946,14 @@ mod tests {
     }
 
     #[test]
-    fn symlink_grouped_with_dirs_and_name_shows_at() {
+    fn name_appends_at_for_symlinks_only() {
+        // C# SftpEntryNameConverter：符号链接加 "@"，目录不加后缀。
         let e = entry("link", false, true, 0, 0o777, None);
         assert_eq!(display_name(&e), "link@");
         let d = entry("dir", true, false, 0, 0o755, None);
-        assert_eq!(display_name(&d), "dir/");
+        assert_eq!(display_name(&d), "dir");
         let dl = entry("dlink", true, true, 0, 0o777, None);
-        assert_eq!(display_name(&dl), "dlink/@");
+        assert_eq!(display_name(&dl), "dlink@");
     }
 
     #[test]

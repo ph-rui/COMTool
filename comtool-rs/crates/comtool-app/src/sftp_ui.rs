@@ -2,9 +2,10 @@
 //! 冲突面板 / 行内输入。渲染期只收集动作（`SftpAct`），面板外统一执行，
 //! 避免 egui 闭包内借用冲突（与 `sidebar.rs` 同一模式）。
 //!
-//! 布局对齐 C# `SftpPane.axaml`：列宽 名称(*), 大小(KB) 58, 最后修改 98,
-//! 权限 54, 所有者 70；C# 首列 18px FontAwesome 图标列省略（无图标字体，
-//! 目录/链接以 `/`、`@` 后缀标识，偏离已登记）。
+//! 布局对齐 C# `SftpPane.axaml`：首列 18px FontAwesome 类型图标，名称(*)，
+//! 大小(KB) 58、最后修改 98、权限 54、所有者 70；行高 18、左右内边距 6，
+//! 列表行底 `#f2f2f2`；列头 `#f7f7f7` 底 + 下边框 `#d4d4d4`；工具条
+//! `#f4f4f4` 底 + 下边框 `#d4d4d4`。
 
 use egui::{self, PointerButton, RichText, Sense};
 
@@ -19,12 +20,59 @@ use crate::sftp_pane::{
 };
 use crate::sidebar::SidebarTab;
 
+pub const COL_ICON: f32 = 18.0;
 pub const COL_SIZE: f32 = 58.0;
 pub const COL_MODIFIED: f32 = 98.0;
-pub const COL_PERM: f32 = 66.0;
+pub const COL_PERM: f32 = 54.0;
 pub const COL_OWNER: f32 = 70.0;
-const COL_FIXED: f32 = COL_SIZE + COL_MODIFIED + COL_PERM + COL_OWNER;
-const ROW_H: f32 = 20.0;
+const COL_FIXED: f32 = COL_ICON + COL_SIZE + COL_MODIFIED + COL_PERM + COL_OWNER;
+/// 行高（C# `SftpPane.axaml:419` `MinHeight="18"`）。
+const ROW_H: f32 = 18.0;
+/// 列表行左右内边距（C# `ListBoxItem Padding="6,0"`）。
+const ROW_PAD: f32 = 6.0;
+/// 列头内容高：11px 文字约 15px，加 `Padding="6,2"` 后总高 19。
+const HEADER_H: f32 = 15.0;
+
+/// 类型图标（C# `SftpEntryIconConverter` / `SftpEntryIconBrushConverter`）。
+const ICON_FOLDER: char = '\u{f114}';
+const ICON_FILE: char = '\u{f016}';
+const ICON_LINK: char = '\u{f0c1}';
+const ICON_FOLDER_RGB: [u8; 3] = [0xd9, 0x98, 0x20];
+const ICON_FILE_RGB: [u8; 3] = [0x6d, 0x6d, 0x6d];
+const ICON_LINK_RGB: [u8; 3] = [0x2b, 0x57, 0x9a];
+/// 上级行（C# `SftpPane.axaml:98-113,361-382`）。
+const PARENT_ICON: char = '\u{f148}';
+const PARENT_ICON_RGB: [u8; 3] = [0x43, 0xa0, 0x47];
+const PARENT_TEXT_RGB: [u8; 3] = [0x33, 0x33, 0x33];
+const PARENT_HOVER_RGB: [u8; 3] = [0xee, 0xf4, 0xfb];
+/// 列头底色 / 下边框 / 悬停底色 / 排序箭头（`SftpPane.axaml:86-97,292-295,306`）。
+const HEADER_BG_RGB: [u8; 3] = [0xf7, 0xf7, 0xf7];
+const HEADER_LINE_RGB: [u8; 3] = [0xd4, 0xd4, 0xd4];
+const HEADER_HOVER_RGB: [u8; 3] = [0xe4, 0xed, 0xf7];
+const SORT_GLYPH_RGB: [u8; 3] = [0x2b, 0x57, 0x9a];
+/// 工具条底色 / 下边框（C# `SftpPane.axaml:121-127`：#f4f4f4、下边框 #d4d4d4 1px）。
+const TOOLBAR_BG_RGB: [u8; 3] = [0xf4, 0xf4, 0xf4];
+const TOOLBAR_LINE_RGB: [u8; 3] = [0xd4, 0xd4, 0xd4];
+
+fn rgb(c: [u8; 3]) -> egui::Color32 {
+    egui::Color32::from_rgb(c[0], c[1], c[2])
+}
+
+/// 名称列宽：内容宽减去左右内边距与四个定宽列。
+fn name_col_width(content_w: f32) -> f32 {
+    (content_w - 2.0 * ROW_PAD - COL_FIXED).max(80.0)
+}
+
+/// 条目类型图标与颜色（C#：链接优先，其次目录，其余文件）。
+fn entry_icon(e: &Entry) -> (char, [u8; 3]) {
+    if e.is_symlink {
+        (ICON_LINK, ICON_LINK_RGB)
+    } else if e.is_dir {
+        (ICON_FOLDER, ICON_FOLDER_RGB)
+    } else {
+        (ICON_FILE, ICON_FILE_RGB)
+    }
+}
 
 /// 打开文件的方式（对齐 C# `SftpOpenMode`）。
 #[derive(Debug, Clone, PartialEq)]
@@ -231,82 +279,97 @@ fn draw_pane_body(
 ) -> Vec<SftpAct> {
     let mut acts: Vec<SftpAct> = Vec::new();
 
-    // ── 工具条（C# SftpPane.axaml 同款：纯图标行 + 分隔线 + 两个开关）──
-    ui.horizontal_wrapped(|ui| {
-        ui.set_height(23.0);
-        let ready = pane.is_ready();
-        if sftp_tool_btn(ui, '\u{f021}', [0x2e, 0x7d, 0x32], ready && !pane.transferring, "刷新当前目录").clicked()
-        {
-            pane.refresh();
-        }
-        if sftp_tool_btn(ui, '\u{f019}', [0x19, 0x76, 0xd2], ready && !pane.transferring && pane.selected.is_some(), "下载到本地").clicked()
-        {
-            acts.push(download_target_request());
-        }
-        if sftp_tool_btn(ui, '\u{f093}', [0x19, 0x76, 0xd2], ready && !pane.transferring, "上传到当前文件夹").clicked()
-        {
-            acts.push(SftpAct::UploadFiles(vec![])); // 空 = 触发文件选择流程
-        }
-        sftp_sep(ui);
-        if sftp_tool_btn(ui, '\u{f07b}', [0xf9, 0xa8, 0x25], ready, "新建文件夹").clicked()
-        {
-            pane.prompt = Some(crate::sftp_pane::Prompt {
-                mode: PromptMode::NewFolder,
-                title: "新建文件夹".into(),
-                ok_label: "确定".into(),
-                cancel_label: "取消".into(),
-                text: String::new(),
-            });
-        }
-        if sftp_tool_btn(ui, '\u{f044}', [0x19, 0x76, 0xd2], ready && pane.selected.is_some(), "重命名").clicked()
-            && let Some(e) = pane.selected_entry().cloned()
-        {
-            pane.prompt = Some(crate::sftp_pane::Prompt {
-                mode: PromptMode::Rename,
-                title: "重命名".into(),
-                ok_label: "确定".into(),
-                cancel_label: "取消".into(),
-                text: e.name,
-            });
-        }
-        // 删除：二次确认（armed）时图标转红 #c00000（C# SftpTool.Armed 同）。
-        let del_color: [u8; 3] = if pane.delete_armed {
-            [0xc0, 0x00, 0x00]
-        } else {
-            [0xc6, 0x28, 0x28]
-        };
-        if sftp_tool_btn(ui, '\u{f014}', del_color, ready && pane.selected.is_some(), if pane.delete_armed {
-            "再次点击确认删除（目录含内容一并删除）"
-        } else {
-            "删除"
+    let toolbar = egui::Frame::new()
+        .fill(rgb(TOOLBAR_BG_RGB))
+        .inner_margin(egui::Margin {
+            left: 2,
+            right: 2,
+            top: 1,
+            bottom: 1,
         })
-        .clicked()
-        {
-            if pane.delete_armed {
-                pane.delete_armed = false;
-                pane.delete_selected();
-            } else {
-                pane.delete_armed = true;
-            }
-        }
-        if sftp_tool_btn(ui, '\u{f084}', [0xf5, 0x7c, 0x00], ready && pane.selected.is_some(), "修改权限").clicked()
-            && let Some(e) = pane.selected_entry().cloned()
-        {
-            acts.push(SftpAct::Perm(e));
-        }
-        sftp_sep(ui);
-        // 跟随符号链接/显示隐藏文件：图标 toggle，与 C# 同（27×23、checked 蓝底）。
-        let toggles = sftp_toggle_icons();
-        if sftp_toggle_btn(ui, toggles[0].0, toggles[0].1, pane.follow_links, toggles[0].2).clicked()
-        {
-            pane.follow_links = !pane.follow_links;
-        }
-        if sftp_toggle_btn(ui, toggles[1].0, toggles[1].1, pane.show_hidden, toggles[1].2).clicked()
-        {
-            pane.show_hidden = !pane.show_hidden;
-            pane.apply_entries();
-        }
-    });
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.set_height(23.0);
+                let ready = pane.is_ready();
+                if sftp_tool_btn(ui, '\u{f021}', [0x2e, 0x7d, 0x32], ready && !pane.transferring, "刷新当前目录").clicked()
+                {
+                    pane.refresh();
+                }
+                if sftp_tool_btn(ui, '\u{f019}', [0x19, 0x76, 0xd2], ready && !pane.transferring && pane.selected.is_some(), "下载到本地").clicked()
+                {
+                    acts.push(download_target_request());
+                }
+                if sftp_tool_btn(ui, '\u{f093}', [0x19, 0x76, 0xd2], ready && !pane.transferring, "上传到当前文件夹").clicked()
+                {
+                    acts.push(SftpAct::UploadFiles(vec![])); // 空 = 触发文件选择流程
+                }
+                sftp_sep(ui);
+                if sftp_tool_btn(ui, '\u{f07b}', [0xf9, 0xa8, 0x25], ready, "新建文件夹").clicked()
+                {
+                    pane.prompt = Some(crate::sftp_pane::Prompt {
+                        mode: PromptMode::NewFolder,
+                        title: "新建文件夹".into(),
+                        ok_label: "确定".into(),
+                        cancel_label: "取消".into(),
+                        text: String::new(),
+                    });
+                }
+                if sftp_tool_btn(ui, '\u{f044}', [0x19, 0x76, 0xd2], ready && pane.selected.is_some(), "重命名").clicked()
+                    && let Some(e) = pane.selected_entry().cloned()
+                {
+                    pane.prompt = Some(crate::sftp_pane::Prompt {
+                        mode: PromptMode::Rename,
+                        title: "重命名".into(),
+                        ok_label: "确定".into(),
+                        cancel_label: "取消".into(),
+                        text: e.name,
+                    });
+                }
+                // 删除：二次确认（armed）时图标转红 #c00000（C# SftpTool.Armed 同）。
+                let del_color: [u8; 3] = if pane.delete_armed {
+                    [0xc0, 0x00, 0x00]
+                } else {
+                    [0xc6, 0x28, 0x28]
+                };
+                if sftp_tool_btn(ui, '\u{f014}', del_color, ready && pane.selected.is_some(), if pane.delete_armed {
+                    "再次点击确认删除（目录含内容一并删除）"
+                } else {
+                    "删除"
+                })
+                .clicked()
+                {
+                    if pane.delete_armed {
+                        pane.delete_armed = false;
+                        pane.delete_selected();
+                    } else {
+                        pane.delete_armed = true;
+                    }
+                }
+                if sftp_tool_btn(ui, '\u{f084}', [0xf5, 0x7c, 0x00], ready && pane.selected.is_some(), "修改权限").clicked()
+                    && let Some(e) = pane.selected_entry().cloned()
+                {
+                    acts.push(SftpAct::Perm(e));
+                }
+                sftp_sep(ui);
+                // 跟随符号链接/显示隐藏文件：图标 toggle，与 C# 同（27×23、checked 蓝底）。
+                let toggles = sftp_toggle_icons();
+                if sftp_toggle_btn(ui, toggles[0].0, toggles[0].1, pane.follow_links, toggles[0].2).clicked()
+                {
+                    pane.follow_links = !pane.follow_links;
+                }
+                if sftp_toggle_btn(ui, toggles[1].0, toggles[1].1, pane.show_hidden, toggles[1].2).clicked()
+                {
+                    pane.show_hidden = !pane.show_hidden;
+                    pane.apply_entries();
+                }
+            });
+        });
+    // C# `BorderThickness="0,0,0,1"`：只画下边框。
+    ui.painter().hline(
+        toolbar.response.rect.x_range(),
+        toolbar.response.rect.bottom(),
+        egui::Stroke::new(1.0, rgb(TOOLBAR_LINE_RGB)),
+    );
 
     // ── 行内输入（新建/重命名/上传路径/下载目录/打开方式）──
     if pane.prompt.is_some() {
@@ -431,57 +494,103 @@ fn draw_pane_body(
         });
     }
 
-    // ── 列头（点击排序，当前列显示 ▲/▼；所有者列不可排序，C# 同）──
-    let name_w = (ui.available_width() - COL_FIXED).max(80.0);
+    // ── 列头（#f7f7f7 底、下边框；点击排序，当前列显示 ▲/▼）──
+    // 列宽在表头与列表之间共用：两处必须按同一整宽计算，否则列不对齐。
+    let list_name_w = name_col_width(ui.available_width());
     {
         let cur = pane.sort_col;
         let desc = pane.sort_desc;
-        let glyph = |col: SortColumn| -> String {
+        let glyph = |col: SortColumn| -> &'static str {
             if cur == col {
                 if desc { "▼" } else { "▲" }
             } else {
                 ""
             }
-            .to_string()
         };
-        ui.horizontal(|ui| {
-            ui.set_height(ROW_H);
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let name_btn = egui::Button::new(
-                RichText::new(format!("名称 {}", glyph(SortColumn::Name))).small(),
-            )
-            .frame(false);
-            fixed_col(ui, name_w, |ui| {
-                if ui.add(name_btn).clicked() {
-                    pane.set_sort(SortColumn::Name);
-                }
-            });
-            for (col, w, title) in [
-                (SortColumn::Size, COL_SIZE, "大小 (KB)"),
-                (SortColumn::Modified, COL_MODIFIED, "最后修改"),
-                (SortColumn::Permissions, COL_PERM, "权限"),
-            ] {
-                let g = glyph(col);
-                let btn =
-                    egui::Button::new(RichText::new(format!("{title} {g}")).small()).frame(false);
-                fixed_col(ui, w, |ui| {
-                    if ui.add(btn).clicked() {
-                        pane.set_sort(col);
+        let text_color = ui.visuals().text_color();
+        let header = egui::Frame::new()
+            .fill(rgb(HEADER_BG_RGB))
+            .inner_margin(egui::Margin {
+                left: 0,
+                right: 0,
+                top: 2,
+                bottom: 2,
+            })
+            .show(ui, |ui| {
+                let name_w = list_name_w;
+                let mut clicked: Option<SortColumn> = None;
+                ui.horizontal(|ui| {
+                    ui.set_height(HEADER_H);
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_space(ROW_PAD);
+                    // 首列图标位：表头为空（C# 网格列 0 无内容）。
+                    ui.allocate_exact_size(egui::vec2(COL_ICON, HEADER_H), Sense::hover());
+                    let cells: [(Option<SortColumn>, f32, &str); 4] = [
+                        (Some(SortColumn::Name), name_w, "名称"),
+                        (Some(SortColumn::Size), COL_SIZE, "大小 (KB)"),
+                        (Some(SortColumn::Modified), COL_MODIFIED, "最后修改"),
+                        (Some(SortColumn::Permissions), COL_PERM, "权限"),
+                    ];
+                    for (col, w, title) in cells {
+                        let (rect, resp) =
+                            ui.allocate_exact_size(egui::vec2(w, HEADER_H), Sense::click());
+                        if resp.hovered() {
+                            ui.painter().rect_filled(rect, 0.0, rgb(HEADER_HOVER_RGB));
+                        }
+                        let r = ui.painter().text(
+                            egui::pos2(rect.left(), rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            title,
+                            egui::FontId::proportional(11.0),
+                            text_color,
+                        );
+                        if let Some(col) = col {
+                            let g = glyph(col);
+                            if !g.is_empty() {
+                                ui.painter().text(
+                                    egui::pos2(r.right() + 2.0, rect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    g,
+                                    egui::FontId::proportional(8.0),
+                                    rgb(SORT_GLYPH_RGB),
+                                );
+                            }
+                            if resp.clicked() {
+                                clicked = Some(col);
+                            }
+                        }
                     }
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(COL_OWNER, HEADER_H), Sense::hover());
+                    ui.painter().text(
+                        egui::pos2(rect.left() + 2.0, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        "所有者",
+                        egui::FontId::proportional(11.0),
+                        text_color,
+                    );
+                    ui.add_space(ROW_PAD);
                 });
-            }
-            fixed_col(ui, COL_OWNER, |ui| {
-                ui.label(RichText::new("所有者").small());
+                clicked
             });
-        });
+        // C# Border 仅下边框 1px（`SftpPane.axaml:292-295`）。
+        let rect = header.response.rect;
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 0.5,
+            egui::Stroke::new(1.0, rgb(HEADER_LINE_RGB)),
+        );
+        if let Some(col) = header.inner {
+            pane.set_sort(col);
+        }
     }
-    ui.separator();
 
     // ── 状态行 + 进度 + 取消 / 冲突面板（固定在面板底部；列表占其余高度）──
     egui::Panel::bottom("sftp_footer")
         .show(ui, |ui| draw_footer(pane, ui, &mut acts, theme));
 
     // ── 列表区（含 .. 行；空白处右键 = 目录级菜单）──
+    // 列宽按滚动区外的整宽计算：C# 的滚动条覆盖在列表上，不压缩列宽。
     let prev_selected = pane.selected.clone();
     let list_scope = ui.scope(|ui| {
         egui::ScrollArea::vertical()
@@ -489,48 +598,89 @@ fn draw_pane_body(
             .stick_to_right(false)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                // .. 行
-                if pane.path_input != "/" && ui.button("…").on_hover_text("返回上级目录").clicked()
-                {
-                    pane.up();
+                let name_w = list_name_w;
+                // .. 行（C# `SftpPane.axaml:361-382`：18px 平铺行、
+                // 绿色 f148 + ".."，按 18px 图标列对齐）。
+                if pane.path_input != "/" {
+                    let (rect, resp) = ui
+                        .allocate_exact_size(egui::vec2(ui.available_width(), ROW_H), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(rect, 0.0, rgb(PARENT_HOVER_RGB));
+                    }
+                    ui.painter().text(
+                        egui::pos2(rect.left() + ROW_PAD, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        PARENT_ICON.to_string(),
+                        egui::FontId::new(
+                            11.0,
+                            egui::FontFamily::Name(crate::fonts::FA_FAMILY.into()),
+                        ),
+                        rgb(PARENT_ICON_RGB),
+                    );
+                    ui.painter().text(
+                        egui::pos2(rect.left() + ROW_PAD + COL_ICON, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        "..",
+                        egui::FontId::proportional(11.0),
+                        rgb(PARENT_TEXT_RGB),
+                    );
+                    if resp.on_hover_text("返回上级目录").clicked() {
+                        pane.up();
+                    }
                 }
                 // 快照列表再遍历：循环内要改 pane 的选中态，
                 // 不能一边持有 &pane.entries 一边可变借用 pane。
                 for entry in &pane.entries.clone() {
                     let e = entry.clone();
                     let is_sel = pane.selected.as_deref() == Some(e.path.as_str());
-                    let name_rt = RichText::new(display_name(&e)).small();
-                    let name_rt = if e.is_dir || e.is_symlink {
-                        name_rt.color(theme.link_text)
-                    } else {
-                        name_rt
-                    };
+                    let (icon, icon_rgb) = entry_icon(&e);
+                    let row_w = ui.available_width();
                     let resp = ui
-                        .horizontal(|ui| {
-                            ui.set_height(ROW_H);
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            // 选中背景先画，避免盖住文字（egui 后画覆盖先画）。
-                            if is_sel {
-                                let r = egui::Rect::from_min_max(
-                                    ui.cursor().min,
-                                    ui.cursor().min + egui::vec2(name_w + COL_FIXED, ROW_H),
-                                );
-                                ui.painter().rect_filled(r, 0.0, theme.row_sel_bg);
-                            }
-                            fixed_col(ui, name_w, |ui| {
-                                ui.add(egui::Label::new(name_rt).truncate());
-                            });
-                            for (w, txt) in [
-                                (COL_SIZE, size_kb_text(&e)),
-                                (COL_MODIFIED, modified_text(&e)),
-                                (COL_PERM, permission_text(&e)),
-                                (COL_OWNER, e.owner.clone()),
-                            ] {
-                                fixed_col(ui, w, |ui| {
-                                    ui.add(egui::Label::new(RichText::new(txt).small()).truncate());
+                        .allocate_ui_with_layout(
+                            egui::vec2(row_w, ROW_H),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                // 行底色先画，避免盖住文字（egui 后画覆盖先画）。
+                                // C# 默认 ListBoxItem 底色 #f2f2f2（Theme.sftp_row_bg）。
+                                let bg = if is_sel {
+                                    theme.row_sel_bg
+                                } else {
+                                    theme.sftp_row_bg
+                                };
+                                ui.painter().rect_filled(ui.max_rect(), 0.0, bg);
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                ui.add_space(ROW_PAD);
+                                fixed_col(ui, COL_ICON, |ui| {
+                                    ui.label(
+                                        RichText::new(icon.to_string())
+                                            .font(egui::FontId::new(
+                                                11.0,
+                                                egui::FontFamily::Name(
+                                                    crate::fonts::FA_FAMILY.into(),
+                                                ),
+                                            ))
+                                            .color(rgb(icon_rgb)),
+                                    );
                                 });
-                            }
-                        })
+                                fixed_col(ui, name_w, |ui| {
+                                    ui.add(
+                                        egui::Label::new(RichText::new(display_name(&e)).small())
+                                            .truncate(),
+                                    );
+                                });
+                                for (w, txt) in [
+                                    (COL_SIZE, size_kb_text(&e)),
+                                    (COL_MODIFIED, modified_text(&e)),
+                                    (COL_PERM, permission_text(&e)),
+                                    (COL_OWNER, e.owner.clone()),
+                                ] {
+                                    fixed_col(ui, w, |ui| {
+                                        ui.add(egui::Label::new(RichText::new(txt).small()).truncate());
+                                    });
+                                }
+                                ui.add_space(ROW_PAD);
+                            },
+                        )
                         .response
                         .interact(Sense::click());
                     if resp.secondary_clicked() {
@@ -858,6 +1008,55 @@ mod tests {
         assert_eq!(PATH_MENU, '\u{f078}');
         assert_eq!(PATH_GLOBE_RGB, [0xff, 0x98, 0x00]);
         assert_eq!(PATH_MENU_RGB, [0x55, 0x55, 0x55]);
+    }
+
+    #[test]
+    fn sftp_list_metrics_match_csharp() {
+        // C# SftpPane.axaml:419 网格 18,*,58,98,54,70、MinHeight 18；
+        // ListBoxItem Padding="6,0"（:111-114）。
+        assert_eq!(COL_ICON, 18.0);
+        assert_eq!(COL_SIZE, 58.0);
+        assert_eq!(COL_MODIFIED, 98.0);
+        assert_eq!(COL_PERM, 54.0);
+        assert_eq!(COL_OWNER, 70.0);
+        assert_eq!(ROW_H, 18.0);
+        assert_eq!(ROW_PAD, 6.0);
+        // 内容宽 470：名称 = 470 - 12 - 298。
+        assert_eq!(name_col_width(470.0), 160.0);
+        // 窄面板保底 80px。
+        assert_eq!(name_col_width(300.0), 80.0);
+        // 工具条底色/下边框（C# SftpPane.axaml:121-127）。
+        assert_eq!(TOOLBAR_BG_RGB, [0xf4, 0xf4, 0xf4]);
+        assert_eq!(TOOLBAR_LINE_RGB, [0xd4, 0xd4, 0xd4]);
+    }
+
+    #[test]
+    fn sftp_entry_icons_and_colors_match_csharp() {
+        // C# SftpConverters.cs:101-157：f114 #d99820、f016 #6d6d6d、f0c1 #2b579a。
+        let mut e = Entry {
+            name: "dir".into(),
+            path: "/dir".into(),
+            is_dir: true,
+            is_symlink: false,
+            size: 0,
+            modified: None,
+            permission: Default::default(),
+            owner: String::new(),
+        };
+        assert_eq!(entry_icon(&e), (ICON_FOLDER, ICON_FOLDER_RGB));
+        assert_eq!(entry_icon(&e), ('\u{f114}', [0xd9, 0x98, 0x20]));
+        e.is_dir = false;
+        assert_eq!(entry_icon(&e), (ICON_FILE, ICON_FILE_RGB));
+        assert_eq!(entry_icon(&e), ('\u{f016}', [0x6d, 0x6d, 0x6d]));
+        e.is_symlink = true;
+        assert_eq!(entry_icon(&e), (ICON_LINK, ICON_LINK_RGB));
+        assert_eq!(entry_icon(&e), ('\u{f0c1}', [0x2b, 0x57, 0x9a]));
+        // 上级行与列头色值（SftpPane.axaml:98-113,292-306）。
+        assert_eq!(PARENT_ICON, '\u{f148}');
+        assert_eq!(PARENT_ICON_RGB, [0x43, 0xa0, 0x47]);
+        assert_eq!(HEADER_BG_RGB, [0xf7, 0xf7, 0xf7]);
+        assert_eq!(HEADER_LINE_RGB, [0xd4, 0xd4, 0xd4]);
+        assert_eq!(HEADER_HOVER_RGB, [0xe4, 0xed, 0xf7]);
     }
 
     #[test]
