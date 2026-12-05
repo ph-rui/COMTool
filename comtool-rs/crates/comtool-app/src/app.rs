@@ -24,6 +24,7 @@ use comtool_sftp::conflict::ConflictAction;
 use comtool_sftp::{Direction, Entry, Permission};
 use comtool_term::{FontSet, HighlightScheme};
 
+use crate::field_style::{checkbox_row, combo_chevron, with_field_style};
 use crate::net_ui::{NetDemo, NetworkScanState, PortScanState, parse_net_demo};
 use crate::servers_ui::{ServerKind, ServerManager};
 use crate::sftp_pane::{CompletedRead, ReadTarget, SftpPane};
@@ -3320,24 +3321,28 @@ impl ComtoolApp {
                             DialogMode::Telnet => "Telnet",
                             DialogMode::Tcp => "TCP",
                         };
-                        egui::ComboBox::from_id_salt("conn_type")
-                            .selected_text(current)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut self.dialog.mode,
-                                    DialogMode::Serial,
-                                    "Serial",
-                                );
-                                ui.selectable_value(&mut self.dialog.mode, DialogMode::Ssh, "SSH");
-                                ui.selectable_value(
-                                    &mut self.dialog.mode,
-                                    DialogMode::Telnet,
-                                    "Telnet",
-                                );
-                                ui.selectable_value(&mut self.dialog.mode, DialogMode::Tcp, "TCP");
-                            });
+                        with_field_style(ui, |ui| {
+                            egui::ComboBox::from_id_salt("conn_type")
+                                .icon(combo_chevron)
+                                .selected_text(current)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut self.dialog.mode,
+                                        DialogMode::Serial,
+                                        "Serial",
+                                    );
+                                    ui.selectable_value(&mut self.dialog.mode, DialogMode::Ssh, "SSH");
+                                    ui.selectable_value(
+                                        &mut self.dialog.mode,
+                                        DialogMode::Telnet,
+                                        "Telnet",
+                                    );
+                                    ui.selectable_value(&mut self.dialog.mode, DialogMode::Tcp, "TCP");
+                                });
+                        });
                     });
                     ui.separator();
+                    with_field_style(ui, |ui| {
                     match self.dialog.mode {
                         DialogMode::Serial => {
                             // Port：实时枚举下拉（选中才写回）+ 手动输入框（文本为准）
@@ -3354,6 +3359,7 @@ impl ComtoolApp {
                                         sel.map(|i| port_options[i].0.clone()).unwrap_or_default();
                                     let mut chosen = None;
                                     egui::ComboBox::from_id_salt("port_combo")
+                                        .icon(combo_chevron)
                                         .selected_text(btn_text)
                                         .show_ui(ui, |ui| {
                                             for (i, (disp, _)) in port_options.iter().enumerate() {
@@ -3408,8 +3414,8 @@ impl ComtoolApp {
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.checkbox(&mut self.dialog.rts, "rts");
-                                ui.checkbox(&mut self.dialog.dtr, "dtr");
+                                checkbox_row(ui, &mut self.dialog.rts, "rts");
+                                checkbox_row(ui, &mut self.dialog.dtr, "dtr");
                             });
                         }
                         DialogMode::Ssh => {
@@ -3441,7 +3447,8 @@ impl ComtoolApp {
                                         .desired_width(FIELD_W),
                                 );
                             });
-                            ui.checkbox(
+                            checkbox_row(
+                                ui,
                                 &mut self.dialog.remember_password,
                                 "Remember password",
                             );
@@ -3471,7 +3478,8 @@ impl ComtoolApp {
                                         .desired_width(FIELD_W),
                                 );
                             });
-                            ui.checkbox(
+                            checkbox_row(
+                                ui,
                                 &mut self.dialog.remember_password,
                                 "Remember password",
                             );
@@ -3488,6 +3496,7 @@ impl ComtoolApp {
                             ui.horizontal(|ui| {
                                 ui.label("Mode");
                                 egui::ComboBox::from_id_salt("tcp_mode")
+                                    .icon(combo_chevron)
                                     .selected_text(if is_server { "Server" } else { "Client" })
                                     .show_ui(ui, |ui| {
                                         ui.selectable_value(
@@ -3514,7 +3523,7 @@ impl ComtoolApp {
                                 });
                                 ui.horizontal(|ui| {
                                     ui.label("Auto reconnect");
-                                    ui.checkbox(&mut self.dialog.tcp_auto_reconnect, "Enable");
+                                    checkbox_row(ui, &mut self.dialog.tcp_auto_reconnect, "Enable");
                                 });
                                 ui.horizontal(|ui| {
                                     ui.label("Interval (s)");
@@ -3523,6 +3532,7 @@ impl ComtoolApp {
                             }
                         }
                     }
+                    });
                     if let Some(err) = &self.dialog.error {
                         ui.label(egui::RichText::new(err).color(self.theme.danger));
                     }

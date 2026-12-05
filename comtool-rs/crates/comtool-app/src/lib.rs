@@ -5,6 +5,7 @@ pub mod about;
 pub mod app;
 pub mod app_menu;
 pub mod find_ui;
+pub mod field_style;
 pub mod fonts;
 pub mod iperf_binary;
 pub mod macro_hotkey;

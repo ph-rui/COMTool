@@ -7,6 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use comtool_core::macros::{MacroRecorder, MacroRun, MacroStep};
 
+use crate::field_style::{combo_chevron, with_field_style};
+
 /// 录制横幅固定文案（照 C#）。
 pub const RECORDING_BANNER_TEXT: &str = "● 正在录制新宏: 您在当前终端中键入的所有内容都将被保存。";
 /// 横幅右侧停止按钮。
@@ -535,15 +537,18 @@ pub fn draw_macro_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) 
                 ui.horizontal(|ui| {
                     ui.label("快捷键:");
                     let current = ed.hotkey.clone().unwrap_or_else(|| "<none>".into());
-                    egui::ComboBox::from_id_salt("macro_editor_hotkey")
-                        .selected_text(&current)
-                        .width(140.0)
-                        .show_ui(ui, |ui| {
-                            for opt in crate::macro_hotkey::Hotkey::options() {
-                                let value = (opt != "<none>").then(|| opt.clone());
-                                ui.selectable_value(&mut ed.hotkey, value, &opt);
-                            }
-                        });
+                    with_field_style(ui, |ui| {
+                        egui::ComboBox::from_id_salt("macro_editor_hotkey")
+                            .icon(combo_chevron)
+                            .selected_text(&current)
+                            .width(140.0)
+                            .show_ui(ui, |ui| {
+                                for opt in crate::macro_hotkey::Hotkey::options() {
+                                    let value = (opt != "<none>").then(|| opt.clone());
+                                    ui.selectable_value(&mut ed.hotkey, value, &opt);
+                                }
+                            });
+                    });
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.label(
                             egui::RichText::new("或使用 Ctrl+SPACE 显示宏弹出菜单")
@@ -605,14 +610,20 @@ pub fn draw_step_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
                 ui.radio_value(&mut se.kind, StepKind::Text, "文本");
                 if se.kind == StepKind::Text {
                     ui.indent("macro_step_text", |ui| {
-                        ui.add(
-                            egui::TextEdit::multiline(&mut se.text)
-                                .desired_width(f32::INFINITY)
-                                .hint_text("要发送的文本"),
-                        );
+                        with_field_style(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut se.text)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text("要发送的文本"),
+                            );
+                        });
                         ui.horizontal(|ui| {
                             ui.label("按键之间的延迟:");
-                            ui.add(egui::DragValue::new(&mut se.key_delay_ms).range(0..=5000));
+                            with_field_style(ui, |ui| {
+                                ui.add(
+                                    egui::DragValue::new(&mut se.key_delay_ms).range(0..=5000),
+                                );
+                            });
                             ui.label("ms");
                         });
                     });
@@ -620,21 +631,26 @@ pub fn draw_step_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
                 ui.radio_value(&mut se.kind, StepKind::Key, "按键");
                 if se.kind == StepKind::Key {
                     ui.indent("macro_step_key", |ui| {
-                        egui::ComboBox::from_id_salt("macro_step_keyname")
-                            .selected_text(&se.key)
-                            .width(200.0)
-                            .show_ui(ui, |ui| {
-                                for k in comtool_core::macros::MacroKeys::ALL {
-                                    ui.selectable_value(&mut se.key, k.to_string(), k);
-                                }
-                            });
+                        with_field_style(ui, |ui| {
+                            egui::ComboBox::from_id_salt("macro_step_keyname")
+                                .icon(combo_chevron)
+                                .selected_text(&se.key)
+                                .width(200.0)
+                                .show_ui(ui, |ui| {
+                                    for k in comtool_core::macros::MacroKeys::ALL {
+                                        ui.selectable_value(&mut se.key, k.to_string(), k);
+                                    }
+                                });
+                        });
                     });
                 }
                 ui.radio_value(&mut se.kind, StepKind::Sleep, "睡眠");
                 if se.kind == StepKind::Sleep {
                     ui.indent("macro_step_sleep", |ui| {
                         ui.horizontal(|ui| {
-                            ui.add(egui::DragValue::new(&mut se.sleep_ms).range(0..=600_000));
+                            with_field_style(ui, |ui| {
+                                ui.add(egui::DragValue::new(&mut se.sleep_ms).range(0..=600_000));
+                            });
                             ui.label("ms");
                         });
                     });
@@ -642,10 +658,12 @@ pub fn draw_step_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
                 ui.radio_value(&mut se.kind, StepKind::Wait, "等待字符串");
                 if se.kind == StepKind::Wait {
                     ui.indent("macro_step_wait", |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut se.pattern)
-                                .hint_text("模式（可用 * / ? 通配符）"),
-                        );
+                        with_field_style(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut se.pattern)
+                                    .hint_text("模式（可用 * / ? 通配符）"),
+                            );
+                        });
                     });
                 }
                 ui.separator();

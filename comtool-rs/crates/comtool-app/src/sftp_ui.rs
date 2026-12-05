@@ -14,6 +14,7 @@ use comtool_sftp::conflict::ConflictAction;
 use comtool_sftp::entry::Entry;
 
 use crate::app::ComtoolApp;
+use crate::field_style::{checkbox_row, with_field_style};
 use crate::sftp_pane::{
     Prompt, PromptMode, SftpPane, SortColumn, conflict_message, display_name, modified_text,
     permission_text, progress_percent, size_kb_text,
@@ -880,12 +881,15 @@ fn draw_footer(
                 });
                 ui.horizontal(|ui| {
                     ui.label("新名称:");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut pane.conflict_rename).desired_width(140.0),
-                    );
-                    ui.checkbox(&mut pane.apply_to_all, "Apply to all")
+                    with_field_style(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut pane.conflict_rename)
+                                .desired_width(140.0),
+                        );
+                    });
+                    checkbox_row(ui, &mut pane.apply_to_all, "Apply to all")
                         .on_hover_text("本次传输后续冲突同样处理");
-                    ui.checkbox(&mut pane.never_ask_again, "Never ask again")
+                    checkbox_row(ui, &mut pane.never_ask_again, "Never ask again")
                         .on_hover_text("本会话后续冲突同样处理");
                 });
             });

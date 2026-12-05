@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use egui::{Align, Align2, Color32, FontId, Layout, RichText, Sense, Stroke, StrokeKind, pos2};
 
 use crate::app::ComtoolApp;
+use crate::field_style::{checkbox_row, with_field_style};
 use crate::servers_ui::{ServerKind, ftp_default_username, local_ip};
 
 const LABEL_W: f32 = 92.0;
@@ -440,10 +441,12 @@ fn draw_root_row(ui: &mut egui::Ui, root: &mut String, browse_title: &str) {
             [LABEL_W, 20.0],
             egui::Label::new("根目录").halign(egui::Align::RIGHT),
         );
-        ui.add_sized(
-            [FIELD_W, 20.0],
-            egui::TextEdit::singleline(root).hint_text("服务器根目录"),
-        );
+        with_field_style(ui, |ui| {
+            ui.add_sized(
+                [FIELD_W, 20.0],
+                egui::TextEdit::singleline(root).hint_text("服务器根目录"),
+            );
+        });
         let button = ui.add_enabled(cfg!(windows), egui::Button::new("浏览…"));
         if button.clicked()
             && let Some(dir) = pick_folder(browse_title, root)
@@ -459,7 +462,9 @@ fn draw_port_row(ui: &mut egui::Ui, label: &str, port: &mut u16) {
             [LABEL_W, 20.0],
             egui::Label::new(label).halign(egui::Align::RIGHT),
         );
-        ui.add(egui::DragValue::new(port).range(1..=65535).speed(1.0));
+        with_field_style(ui, |ui| {
+            ui.add(egui::DragValue::new(port).range(1..=65535).speed(1.0));
+        });
     });
 }
 
@@ -469,11 +474,13 @@ fn draw_runtime_row(ui: &mut egui::Ui, enabled: &mut bool, seconds: &mut u32) {
             [LABEL_W, 20.0],
             egui::Label::new("服务器运行时间").halign(egui::Align::RIGHT),
         );
-        ui.checkbox(enabled, "");
-        ui.add_enabled(
-            *enabled,
-            egui::DragValue::new(seconds).range(1..=86400).speed(1.0),
-        );
+        checkbox_row(ui, enabled, "");
+        with_field_style(ui, |ui| {
+            ui.add_enabled(
+                *enabled,
+                egui::DragValue::new(seconds).range(1..=86400).speed(1.0),
+            );
+        });
         ui.label("秒");
     });
 }
@@ -481,8 +488,8 @@ fn draw_runtime_row(ui: &mut egui::Ui, enabled: &mut bool, seconds: &mut u32) {
 fn draw_tftp_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     let settings = &mut app.cfg.servers.tftp;
     draw_root_row(ui, &mut settings.root_directory, "选择 TFTP 服务器根目录");
-    ui.checkbox(&mut settings.show_download_info, "下载成功后显示信息");
-    ui.checkbox(&mut settings.show_upload_info, "上传成功后显示信息");
+    checkbox_row(ui, &mut settings.show_download_info, "下载成功后显示信息");
+    checkbox_row(ui, &mut settings.show_upload_info, "上传成功后显示信息");
     draw_port_row(ui, "监听端口", &mut settings.port);
     draw_runtime_row(
         ui,
@@ -505,25 +512,32 @@ fn draw_ftp_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
             [LABEL_W, 20.0],
             egui::Label::new("用户").halign(egui::Align::RIGHT),
         );
-        ui.add_sized(
-            [110.0, 20.0],
-            egui::TextEdit::singleline(&mut settings.username),
-        );
+        with_field_style(ui, |ui| {
+            ui.add_sized(
+                [110.0, 20.0],
+                egui::TextEdit::singleline(&mut settings.username),
+            );
+        });
         ui.label("密码");
-        ui.add_sized(
-            [90.0, 20.0],
-            egui::TextEdit::singleline(&mut settings.password),
-        );
+        with_field_style(ui, |ui| {
+            ui.add_sized(
+                [90.0, 20.0],
+                egui::TextEdit::singleline(&mut settings.password),
+            );
+        });
         ui.label("端口");
-        ui.add(
-            egui::DragValue::new(&mut settings.port)
-                .range(1..=65535)
-                .speed(1.0),
-        );
+        with_field_style(ui, |ui| {
+            ui.add(
+                egui::DragValue::new(&mut settings.port)
+                    .range(1..=65535)
+                    .speed(1.0),
+            );
+        });
     });
-    ui.checkbox(&mut settings.allow_anonymous, "允许匿名连接");
-    ui.checkbox(&mut settings.use_utf8, "使用 UTF-8 字节集");
-    ui.checkbox(
+    checkbox_row(ui, &mut settings.allow_anonymous, "允许匿名连接");
+    checkbox_row(ui, &mut settings.use_utf8, "使用 UTF-8 字节集");
+    checkbox_row(
+        ui,
         &mut settings.prompt_on_connect,
         "在接受任何传入的连接前提示我",
     );
@@ -537,7 +551,8 @@ fn draw_ftp_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
 fn draw_http_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     let settings = &mut app.cfg.servers.http;
     draw_root_row(ui, &mut settings.root_directory, "选择 HTTP 服务器根目录");
-    ui.checkbox(
+    checkbox_row(
+        ui,
         &mut settings.allow_directory_listing,
         "允许用户列出文件夹内容",
     );
@@ -576,15 +591,19 @@ fn draw_telnet_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
             [LABEL_W, 20.0],
             egui::Label::new("监听端口").halign(egui::Align::RIGHT),
         );
-        ui.add(egui::DragValue::new(&mut settings.port).range(1..=65535).speed(1.0));
+        with_field_style(ui, |ui| {
+            ui.add(egui::DragValue::new(&mut settings.port).range(1..=65535).speed(1.0));
+        });
         ui.add_space(16.0);
         ui.label("密码");
-        ui.add_sized(
-            [120.0, 20.0],
-            egui::TextEdit::singleline(&mut settings.password),
-        );
+        with_field_style(ui, |ui| {
+            ui.add_sized(
+                [120.0, 20.0],
+                egui::TextEdit::singleline(&mut settings.password),
+            );
+        });
     });
-    ui.checkbox(&mut settings.prompt_on_connect, "在接受任何传入的连接前提示我");
+    checkbox_row(ui, &mut settings.prompt_on_connect, "在接受任何传入的连接前提示我");
     draw_runtime_row(
         ui,
         &mut settings.enable_runtime_limit,
@@ -622,24 +641,30 @@ fn draw_vnc_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.label("密码");
-        ui.add_sized(
-            [90.0, 20.0],
-            egui::TextEdit::singleline(&mut settings.password),
-        );
+        with_field_style(ui, |ui| {
+            ui.add_sized(
+                [90.0, 20.0],
+                egui::TextEdit::singleline(&mut settings.password),
+            );
+        });
         ui.add_space(8.0);
         ui.label("端口");
-        ui.add(
-            egui::DragValue::new(&mut settings.port)
-                .range(1..=65535)
-                .speed(1.0),
-        );
+        with_field_style(ui, |ui| {
+            ui.add(
+                egui::DragValue::new(&mut settings.port)
+                    .range(1..=65535)
+                    .speed(1.0),
+            );
+        });
         ui.add_space(8.0);
         ui.label("HTTP 端口");
-        ui.add(
-            egui::DragValue::new(&mut settings.http_port)
-                .range(1..=65535)
-                .speed(1.0),
-        );
+        with_field_style(ui, |ui| {
+            ui.add(
+                egui::DragValue::new(&mut settings.http_port)
+                    .range(1..=65535)
+                    .speed(1.0),
+            );
+        });
     });
     draw_runtime_row(
         ui,
@@ -653,7 +678,8 @@ fn draw_cron_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     ui.label("这是一个用于 COMTool 的简单 Cron 服务器。");
     ui.label("- COMTool 停止时，该服务器无法运行");
     ui.label("- 定时表达式与执行命令在下方编辑");
-    ui.checkbox(
+    checkbox_row(
+        ui,
         &mut settings.start_with_app,
         "COMTool 启动时启动 Cron 服务器",
     );
@@ -662,21 +688,25 @@ fn draw_cron_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
             [LABEL_W, 20.0],
             egui::Label::new("定时表达式").halign(egui::Align::RIGHT),
         );
-        ui.add_sized(
-            [FIELD_W, 20.0],
-            egui::TextEdit::singleline(&mut settings.cron_expression)
-                .hint_text("*/5 * * * *"),
-        );
+        with_field_style(ui, |ui| {
+            ui.add_sized(
+                [FIELD_W, 20.0],
+                egui::TextEdit::singleline(&mut settings.cron_expression)
+                    .hint_text("*/5 * * * *"),
+            );
+        });
     });
     ui.horizontal(|ui| {
         ui.add_sized(
             [LABEL_W, 20.0],
             egui::Label::new("执行命令").halign(egui::Align::RIGHT),
         );
-        ui.add_sized(
-            [FIELD_W, 20.0],
-            egui::TextEdit::singleline(&mut settings.command),
-        );
+        with_field_style(ui, |ui| {
+            ui.add_sized(
+                [FIELD_W, 20.0],
+                egui::TextEdit::singleline(&mut settings.command),
+            );
+        });
     });
     draw_runtime_row(
         ui,
