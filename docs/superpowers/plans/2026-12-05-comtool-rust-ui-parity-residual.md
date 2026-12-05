@@ -1,0 +1,95 @@
+# UI 原生修复残余项对齐（T18）
+
+处理 UI 原生修复报告 §7 中仍可由代码对齐的三项：侧栏串口列表过滤、文本输入框
+聚焦边框、终端菜单与两个模态对话框的行高/尺寸。其余环境项（1px 阴影、hinting、
+非 Windows 字体、debug 构建等）保持原披露。
+
+## 范围与约束
+
+1. 不新增 Rust 依赖，不修改 `config.json` 字段与语义。
+2. 串口过滤只影响侧栏显示，不删除配置中的串口会话。
+3. 聚焦边框颜色、菜单尺寸与对话框行高以 C# 源码和临时实例截图为依据。
+4. 每步保持本机 `cargo test --workspace` 与
+   `cargo clippy --workspace --all-targets -- -D warnings` 全绿。
+5. VM 上不触碰 C# 原实例 PID 33400；参照实例与 Rust 实例均按 PID 终止。
+
+## 串口列表过滤
+
+C# `MainViewModel.LoadSessions`（`MainViewModel.cs:486-526`）在扫描成功时只显示
+`config.PortMap.Keys` 中存在的串口，扫描失败时保留全部记忆会话。Rust 对齐方式：
+
+- `comtool-conn/src/serial.rs` 新增 `try_list_serial_ports() -> Result<Vec<(String, String)>, String>`；
+  原 `list_serial_ports()` 保留为失败返回空表的包装。
+- `ComtoolApp` 新增 `ports_scan_succeeded` 与 `port_scan_rx`：启动时同步扫描一次，
+  之后每 2 秒在后台线程扫描（对齐 C# `RefreshPorts` 的 `DispatcherTimer`）。
+  扫描成功才更新端口表并置 `true`；失败保留旧表，`ports_scan_succeeded` 不回退
+  （对齐 C# `PortScanSucceeded` 的「至少成功一次」语义）。
+- `sidebar::build_sections` 在 `ports_scan_succeeded` 为真时按
+  `session.port`（空则回退 `session.serial.port`）大小写不敏感过滤。配置与会话
+  不删除，设备重新出现后自动恢复显示。
+- 新增单测 `serial_sessions_filtered_when_scan_succeeded`，覆盖成功过滤、失败保留、
+  成功但无端口三种分支。
+
+## 输入框聚焦边框
+
+C# TextBox 聚焦边框为 2px `#0078d7`（`AppStyles.axaml` TextBox focus）。egui 0.37
+的 `DefaultStyle` 在 `WidgetState::Active` 时直接取 `Visuals::selection.stroke` 作为
+`TextEdit` 边框（`theme/default_style.rs:129-137`），因此在 `theme.rs` 设置：
+
+```rust
+v.selection.stroke = egui::Stroke::new(2.0, rgb(0x0078d7));
+```
+
+主题单测新增该字段断言。副作用是选中态可选择文本的前景色同步变为 `#0078d7`，
+与报告原先的披露一致，不额外扩散修改。
+
+## 终端菜单
+
+C# Fluent 菜单实测外框 230×615px、项中心距 30px、分隔线两侧相邻项中心距 39px。
+调整 `term_menu.rs`：
+
+- 内容宽 216（egui `Frame::popup` 内边距 6 + 1px 边框 → 外框约 230）。
+- `item_spacing.y = 0`、`interact_size.y = 30`，按钮自身最小高度即 30。
+- 分隔线上下各补 1px，使分隔线造成的间距达到 C# 的 39px。
+
+实测（1038×730）：外框 x 600–829、y 100–715，即 230×616；各文字行中心与 C#
+偏差 ≤3.5px，分隔线与末项偏差 ≤1px。
+
+## 字体设置与实时终端重配置对话框
+
+C# 源码出处：
+
+- 字体设置：客户区 420×202（`MainWindow.axaml.cs:5934-5937` `ClientSizedWindow`），
+  控件 32px 高、行距 44px，字号输入框宽 118px，按钮 80×30。
+- 重配置：`Width=560`、`Height=280`（`MainWindow.axaml.cs:3844-3853`），
+  `StackPanel` 外边距 20、间距 12，复选框行高 32、标题 14px Bold。
+
+`term_dialogs.rs` 改动：
+
+- 字体对话框 `.default_width(420)`、`item_spacing.y = 12`、`interact_size.y = 32`、
+  字体下拉宽 218、字号输入框 118×32、按钮 80×30、内容外边距 20。
+- 重配置对话框 `.default_width(560)`、`item_spacing.y = 12`、`interact_size.y = 32`、
+  按钮 80×30、内容外边距 12。
+- 两个对话框不再使用 `fixed_size`（egui 非可缩放窗口会忽略其最小/最大高度，
+  仅宽度生效），改由控件尺寸与间距决定内容高度，并用底部留白补齐到 C# 高度。
+
+实测客户区内容高度：字体 201px（C# 202px），重配置 279px（C# 280px）；
+各文字行相对位置与 C# 偏差 ≤2px，按钮行 ≤1px。
+
+## 验证
+
+- 本机 `cargo test --workspace`：53 个测试目标、579 项通过、0 失败。
+- 本机 `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
+- VM `cargo build -p comtool-app`：rc=0，无 `warning`；部署产物
+  `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`，84,945,920 B，
+  2026-12-05 13:11:23。
+- 截图（VM 会话 1，1038×730）：
+  - `shot-t18f-term-menu.png`：菜单 230×616。
+  - `shot-t18-term-font.png`：字体对话框客户区内容 420×201。
+  - `shot-t18-term-settings.png`：重配置对话框客户区内容 560×279。
+  - `shot-t18-find.png`：查找输入框 2px `#0078d7` 聚焦边框。
+  - `shot-t18-serial-filter.png`：配置含 COM202/COM9/COM210，扫描成功时仅显示
+    COM202/COM210。
+  - `shot-cs14-filter.png`：同配置的 C# 临时实例，与 Rust 侧栏一致隐藏 COM9；
+    图像 SHA-256 与此前 `shot-cs14-sessions.png` 相同，证明 C# 同样过滤且渲染未变。
+- 原 C# 实例 PID 33400 未触碰；临时实例与 Rust 实例均按 PID 终止。
