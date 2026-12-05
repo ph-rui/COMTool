@@ -84,17 +84,20 @@ pub fn draw_font_dialog(
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
-        .fixed_size(egui::vec2(420.0, 233.0))
+        .default_width(420.0)
         .show(ctx, |ui| {
+            // C# 字体对话框客户区 420×202：控件高 32、行距 44（32 + 12）、
+            // 左右内边距 20，按钮 80×30；上下留白按内容补齐到 202px。
             ui.spacing_mut().item_spacing.y = 12.0;
-            ui.add_space(4.0);
+            ui.spacing_mut().interact_size.y = 32.0;
+            ui.add_space(12.0);
             egui::Frame::NONE
-                .inner_margin(egui::Margin::symmetric(12, 0))
+                .inner_margin(egui::Margin::symmetric(20, 0))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label("字体：");
                         egui::ComboBox::from_id_salt("term_font_family")
-                            .width(220.0)
+                            .width(218.0)
                             .selected_text(dialog.family.clone())
                             .show_ui(ui, |ui| {
                                 for name in FONT_FAMILIES {
@@ -108,7 +111,8 @@ pub fn draw_font_dialog(
                     });
                     ui.horizontal(|ui| {
                         ui.label("字号：");
-                        ui.add(
+                        ui.add_sized(
+                            [118.0, 32.0],
                             egui::DragValue::new(&mut dialog.size)
                                 .range(FONT_SIZE_MIN..=FONT_SIZE_MAX)
                                 .speed(0.5)
@@ -123,11 +127,11 @@ pub fn draw_font_dialog(
                         .color(app.theme.window_text.gamma_multiply(0.7)),
                     );
                     ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), 28.0),
+                        egui::vec2(ui.available_width(), 30.0),
                         egui::Layout::right_to_left(egui::Align::Center),
                         |ui| {
                             if ui
-                                .add_sized([80.0, 28.0], egui::Button::new("确定"))
+                                .add_sized([80.0, 30.0], egui::Button::new("确定"))
                                 .clicked()
                             {
                                 outcome = Outcome::Apply((
@@ -136,13 +140,14 @@ pub fn draw_font_dialog(
                                 ));
                             }
                             if ui
-                                .add_sized([80.0, 28.0], egui::Button::new("取消"))
+                                .add_sized([80.0, 30.0], egui::Button::new("取消"))
                                 .clicked()
                             {
                                 outcome = Outcome::Cancel;
                             }
                         },
                     );
+                    ui.add_space(1.0);
                 });
         });
     if matches!(outcome, Outcome::None) && open {
@@ -169,10 +174,13 @@ pub fn draw_settings_dialog(
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
-        .fixed_size(egui::vec2(560.0, 311.0))
+        .default_width(560.0)
         .show(ctx, |ui| {
+            // C# 重配置对话框客户区 560×280：标题 14px，复选项行高 32、
+            // 行距 44，按钮 80×30；上下留白按内容补齐到 280px。
             ui.spacing_mut().item_spacing.y = 12.0;
-            ui.add_space(4.0);
+            ui.spacing_mut().interact_size.y = 32.0;
+            ui.add_space(15.0);
             egui::Frame::NONE
                 .inner_margin(egui::Margin::symmetric(12, 0))
                 .show(ui, |ui| {
@@ -195,23 +203,24 @@ pub fn draw_settings_dialog(
                         .color(app.theme.window_text.gamma_multiply(0.7)),
                     );
                     ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), 28.0),
+                        egui::vec2(ui.available_width(), 30.0),
                         egui::Layout::right_to_left(egui::Align::Center),
                         |ui| {
                             if ui
-                                .add_sized([80.0, 28.0], egui::Button::new("取消"))
+                                .add_sized([80.0, 30.0], egui::Button::new("取消"))
                                 .clicked()
                             {
                                 outcome = Outcome::Cancel;
                             }
                             if ui
-                                .add_sized([80.0, 28.0], egui::Button::new("确定"))
+                                .add_sized([80.0, 30.0], egui::Button::new("确定"))
                                 .clicked()
                             {
                                 outcome = Outcome::Apply(dialog);
                             }
                         },
                     );
+                    ui.add_space(31.0);
                 });
         });
     if matches!(outcome, Outcome::None) && open {

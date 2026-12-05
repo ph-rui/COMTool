@@ -239,11 +239,17 @@ fn port_description(t: &serialport::SerialPortType) -> String {
 
 /// 枚举串口 (name, 描述)；失败返回空表。
 pub fn list_serial_ports() -> Vec<(String, String)> {
+    try_list_serial_ports().unwrap_or_default()
+}
+
+/// 枚举串口；失败返回错误，供调用方区分「扫描失败」与「没有串口」。
+/// C# `SerialPortCatalog.Scan()` 的 `Success` 对等：失败时保留旧端口表与会话。
+pub fn try_list_serial_ports() -> Result<Vec<(String, String)>, String> {
     match serialport::available_ports() {
-        Ok(infos) => infos
+        Ok(infos) => Ok(infos
             .iter()
             .map(|i| (i.port_name.clone(), port_description(&i.port_type)))
-            .collect(),
-        Err(_) => Vec::new(),
+            .collect()),
+        Err(error) => Err(error.to_string()),
     }
 }

@@ -66,6 +66,7 @@ fn state_of(tab_states: &[(String, ConnState)], id: &str) -> ConnState {
 pub fn build_sections(
     cfg: &AppConfig,
     live_ports: &[(String, String)],
+    ports_scan_succeeded: bool,
     tab_states: &[(String, ConnState)],
 ) -> Vec<SidebarSection> {
     let mut out: Vec<SidebarSection> = Vec::new();
@@ -76,6 +77,20 @@ pub fn build_sections(
         session::natural_cmp(&a.serial.port, &b.serial.port)
             .then_with(|| session::natural_cmp(&a.name, &b.name))
     });
+    if ports_scan_succeeded {
+        // C# `MainViewModel.LoadSessions`：扫描成功时隐藏当前不存在的串口；
+        // 扫描失败时保留全部记忆会话，便于设备重新插回后恢复。
+        serials.retain(|s| {
+            let port = if s.port.trim().is_empty() {
+                s.serial.port.trim()
+            } else {
+                s.port.trim()
+            };
+            live_ports
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(port))
+        });
+    }
     if !serials.is_empty() {
         let rows = serials
             .iter()
@@ -274,7 +289,12 @@ fn sftp_panel_limits(window_w: f32) -> (f32, f32) {
 
 pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     let tab_states = app.tab_states();
-    let sections = build_sections(&app.cfg, &app.ports, &tab_states);
+    let sections = build_sections(
+        &app.cfg,
+        &app.ports,
+        app.ports_scan_succeeded,
+        &tab_states,
+    );
     let rail_bg = app.theme.rail_bg;
     let rail_active = app.theme.rail_active;
     let rail_border = app.theme.border;
@@ -1079,7 +1099,7 @@ mod tests {
     #[test]
     fn empty_cfg_no_sections() {
         let cfg = AppConfig::default();
-        assert!(build_sections(&cfg, &[], &[]).is_empty());
+        assert!(build_sections(&cfg, &[], true, &[]).is_empty());
     }
 
     #[test]
@@ -1107,7 +1127,7 @@ mod tests {
     fn serial_group_sorted_and_formatted() {
         let mut cfg = AppConfig::default();
         cfg.serial_sessions = vec![ssp("COM10", 9600, ""), ssp("COM2", 115200, "my-board")];
-        let secs = build_sections(&cfg, &[], &[]);
+        let secs = build_sections(&cfg, &[], false, &[]);
         assert_eq!(secs.len(), 1, "只有串口组");
         assert_eq!(secs[0].title, "串口");
         assert_eq!(secs[0].rows.len(), 2);
@@ -1130,15 +1150,36 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.serial_sessions = vec![ssp("COM2", 9600, "")];
         let live = vec![("COM2".into(), "USB-CH340".into())];
-        let secs = build_sections(&cfg, &live, &[]);
+        let secs = build_sections(&cfg, &live, true, &[]);
         assert_eq!(secs[0].rows[0].title, "COM2 (USB-CH340)");
+    }
+
+    #[test]
+    fn serial_sessions_filtered_when_scan_succeeded() {
+        let mut cfg = AppConfig::default();
+        cfg.serial_sessions = vec![ssp("COM2", 9600, ""), ssp("COM9", 115200, "")];
+        let live = vec![("COM2".into(), "USB-CH340".into())];
+
+        // 扫描成功：只保留当前存在的端口。
+        let secs = build_sections(&cfg, &live, true, &[]);
+        assert_eq!(secs.len(), 1);
+        assert_eq!(secs[0].rows.len(), 1);
+        assert_eq!(secs[0].rows[0].id, "com2");
+
+        // 扫描失败：保留全部记忆会话。
+        let secs = build_sections(&cfg, &live, false, &[]);
+        assert_eq!(secs[0].rows.len(), 2);
+
+        // 扫描成功但没有串口：整组省略。
+        let secs = build_sections(&cfg, &[], true, &[]);
+        assert!(secs.is_empty());
     }
 
     #[test]
     fn ssh_group_formatted() {
         let mut cfg = AppConfig::default();
         cfg.ssh_sessions = vec![ssh("10.0.0.1", "u", "b"), ssh("10.0.0.2", "u", "a")];
-        let secs = build_sections(&cfg, &[], &[]);
+        let secs = build_sections(&cfg, &[], true, &[]);
         assert_eq!(secs.len(), 1, "只有 SSH 组");
         assert_eq!(secs[0].title, "SSH");
         assert_eq!(
@@ -1154,7 +1195,7 @@ mod tests {
     fn state_priority_and_hide_empty() {
         let mut cfg = AppConfig::default();
         cfg.ssh_sessions = vec![ssh("10.0.0.1", "root", "lab")];
-        let secs = build_sections(&cfg, &[], &[]);
+        let secs = build_sections(&cfg, &[], true, &[]);
         assert_eq!(secs.len(), 1);
         assert_eq!(secs[0].rows[0].state, ConnState::Idle, "无 tab → Idle");
 
@@ -1162,7 +1203,7 @@ mod tests {
             ("root@10.0.0.1:22".to_string(), ConnState::Connecting),
             ("root@10.0.0.1:22".to_string(), ConnState::Open),
         ];
-        let secs = build_sections(&cfg, &[], &states);
+        let secs = build_sections(&cfg, &[], true, &states);
         assert_eq!(
             secs[0].rows[0].state,
             ConnState::Open,
@@ -1175,7 +1216,7 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.serial_sessions = vec![ssp("COM2", 9600, "")];
         cfg.ssh_sessions = vec![ssh("10.0.0.1", "root", "")];
-        let secs = build_sections(&cfg, &[], &[]);
+        let secs = build_sections(&cfg, &[], false, &[]);
         assert_eq!(secs.len(), 2);
         assert_eq!(secs[0].title, "串口", "组序固定：串口在前");
         assert_eq!(secs[1].title, "SSH");
@@ -1228,7 +1269,7 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let secs = build_sections(&cfg, &[], &[]);
+        let secs = build_sections(&cfg, &[], false, &[]);
         let titles: Vec<&str> = secs.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(titles, ["串口", "SSH", "Telnet", "TCP"]);
         assert_eq!(secs[2].rows[0].title, "alpha (u@a:23)");
@@ -1253,7 +1294,7 @@ mod tests {
             ..Default::default()
         }];
         let states = vec![("telnet:u@h:23".to_string(), ConnState::Connecting)];
-        let secs = build_sections(&cfg, &[], &states);
+        let secs = build_sections(&cfg, &[], true, &states);
         assert_eq!(secs[0].rows[0].state, ConnState::Connecting);
     }
 

@@ -16,7 +16,7 @@ pub mod telnet_codec;
 pub use conn::{Conn, ConnError, ConnStatus};
 pub use line_ending::{LineEndingFilter, LineEndingOptions};
 pub use local::{LocalConn, open_local, open_local_command};
-pub use serial::{list_serial_ports, open_serial};
+pub use serial::{list_serial_ports, open_serial, try_list_serial_ports};
 pub use sftp::{
     ConflictUi, SftpHandle, SftpOpen, conflict_pair, format_local, format_local_seconds, open_sftp,
 };

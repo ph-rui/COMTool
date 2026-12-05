@@ -10,8 +10,8 @@
 //!   Tab::pump_rx 直接消费 conn.rx()。
 
 use comtool_conn::{
-    Conn, ConnStatus, TcpClientOptions, TelnetOpenOptions, list_serial_ports, open_local,
-    open_serial, open_ssh, open_tcp_client, open_tcp_server, open_telnet,
+    Conn, ConnStatus, TcpClientOptions, TelnetOpenOptions, open_local, open_serial, open_ssh,
+    open_tcp_client, open_tcp_server, open_telnet, try_list_serial_ports,
 };
 use comtool_core::macros::{MacroRecorder, MacroRun, MacroRunState, MacroSink, MacroStep};
 use comtool_core::{
@@ -37,6 +37,8 @@ use crate::zmodem_dialog::ZmodemSendDialog;
 use crate::zmodem_tab::PendingSend;
 
 const SCROLLBACK: u32 = 10000;
+/// 后台串口扫描结果：成功后是 (端口名, 描述) 列表，失败是错误文案。
+type PortScanResult = Result<Vec<(String, String)>, String>;
 /// 对话框输入框统一宽度（C# ConnectionSettingsWindow 字段列 155px，取 200 便于读长主机名）。
 const FIELD_W: f32 = 200.0;
 const DEFAULT_COLS: u16 = 119;
@@ -365,6 +367,13 @@ pub struct ComtoolApp {
     pub active: usize,
     next_id: u64,
     pub ports: Vec<(String, String)>,
+    /// 最近一次串口扫描是否成功（C# `PortScanSucceeded`）。成功时侧栏按
+    /// 实际端口过滤已存会话；失败时保留旧端口表与会话，避免拔插误删。
+    pub ports_scan_succeeded: bool,
+    /// 后台串口扫描的接收端；`Some` 表示上一轮尚未结束。
+    port_scan_rx: Option<std::sync::mpsc::Receiver<PortScanResult>>,
+    /// 上一轮扫描发起时刻（2s 周期，对齐 C# `DispatcherTimer`）。
+    last_port_scan: std::time::Instant,
     pub dialog_open: bool,
     pub dialog: NewTabDialog,
     /// 配置文件路径（T8：保存新会话时写回该文件）
@@ -500,13 +509,20 @@ impl ComtoolApp {
             .session_sidebar
             .width
             .clamp(SIDEBAR_MIN_W as u32, SIDEBAR_MAX_W as u32) as f32;
+        let (ports, ports_scan_succeeded) = match try_list_serial_ports() {
+            Ok(ports) => (ports, true),
+            Err(_) => (Vec::new(), false),
+        };
         let mut app = ComtoolApp {
             cfg,
             fonts,
             tabs: Vec::new(),
             active: 0,
             next_id: 1,
-            ports: list_serial_ports(),
+            ports,
+            ports_scan_succeeded,
+            port_scan_rx: None,
+            last_port_scan: std::time::Instant::now(),
             dialog_open: false,
             dialog: NewTabDialog::default(),
             cfg_path,
@@ -1921,6 +1937,42 @@ impl ComtoolApp {
         }
     }
 
+    /// 2s 周期串口扫描（C# `RefreshPorts`）：后台线程枚举，成功后更新端口表
+    /// 并把 `ports_scan_succeeded` 置真；失败保留旧表与会话，避免拔插误删。
+    fn poll_port_scan(&mut self, ctx: &egui::Context) {
+        const INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+        if let Some(rx) = self.port_scan_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(Ok(ports)) => {
+                    self.ports = ports;
+                    self.ports_scan_succeeded = true;
+                    self.port_scan_rx = None;
+                }
+                Ok(Err(_)) => {
+                    self.port_scan_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(INTERVAL);
+                    return;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.port_scan_rx = None;
+                }
+            }
+        }
+        if self.last_port_scan.elapsed() >= INTERVAL {
+            self.last_port_scan = std::time::Instant::now();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(try_list_serial_ports());
+                ctx.request_repaint();
+            });
+            self.port_scan_rx = Some(rx);
+        }
+        ctx.request_repaint_after(INTERVAL);
+    }
+
     /// 对话框端口选项：(显示文本, 实际端口名)。检测到的端口在前，
     /// 已存会话中未检测到的端口在后。
     fn port_options(&self) -> Vec<(String, String)> {
@@ -2739,6 +2791,8 @@ impl ComtoolApp {
 
     fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        // 串口列表 2s 周期刷新（对齐 C# RefreshPorts；后台扫描，不阻塞 UI）。
+        self.poll_port_scan(&ctx);
         // 主题：启动时按配置应用；切换后下一帧重设 Visuals。
         let skin = crate::theme::normalize_skin(&self.cfg.skin);
         if self.applied_skin != Some(skin) {
@@ -2864,7 +2918,12 @@ impl ComtoolApp {
             }
             if let Ok(id) = std::env::var("COMTOOL_RS_DEMO_REMOVE") {
                 let sections =
-                    crate::sidebar::build_sections(&self.cfg, &self.ports, &self.tab_states());
+                    crate::sidebar::build_sections(
+                        &self.cfg,
+                        &self.ports,
+                        self.ports_scan_succeeded,
+                        &self.tab_states(),
+                    );
                 for sec in &sections {
                     for row in &sec.rows {
                         if row.id == id {

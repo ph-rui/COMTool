@@ -237,6 +237,9 @@ impl Theme {
         v.widgets.noninteractive.bg_fill = self.panel_bg;
         v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, self.border);
         v.selection.bg_fill = self.selection;
+        // C# TextBox 聚焦边框：2px #0078d7（`AppStyles.axaml` TextBox focus）。
+        // egui 的 TextEdit 聚焦描边直接取 `selection.stroke`，宽度一并生效。
+        v.selection.stroke = egui::Stroke::new(2.0, rgb(0x0078d7));
         // 通用按钮基样（C#：Avalonia Fluent 默认 Button，填充/悬停/按下分别为
         // 20%/10%/40% 黑；0.37 默认按钮取 widgets.<state>.weak_bg_fill +
         // corner_radius + bg_stroke）。
@@ -393,6 +396,10 @@ mod tests {
         assert_eq!(v.panel_fill, light.window_bg);
         assert_eq!(v.window_fill, light.window_bg);
         assert_eq!(v.override_text_color, Some(light.window_text));
+        assert_eq!(
+            v.selection.stroke,
+            egui::Stroke::new(2.0, egui::Color32::from_rgb(0x00, 0x78, 0xd7))
+        );
 
         let dark = Theme::for_skin(Skin::Dark);
         assert!(dark.visuals().dark_mode);

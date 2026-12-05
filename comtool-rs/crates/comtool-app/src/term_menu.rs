@@ -260,11 +260,24 @@ pub fn show(ui: &mut egui::Ui, state: &State, actions: &mut Vec<Action>) {
     show_entries(ui, &build(state), actions);
 }
 
+/// 菜单内容宽度与行高（C# Fluent 菜单实测：外框约 230×615，行距 30px、
+/// 分隔线上下共占 39px）。egui popup 的 `Frame::popup` 内边距为 6，
+/// 内容宽 216 时外框约 230。
+const MENU_CONTENT_W: f32 = 216.0;
+const MENU_ROW_H: f32 = 30.0;
+
 fn show_entries(ui: &mut egui::Ui, entries: &[Entry], actions: &mut Vec<Action>) {
+    ui.set_width(MENU_CONTENT_W);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.spacing_mut().interact_size.y = MENU_ROW_H;
     for entry in entries {
         match entry {
             Entry::Separator => {
+                // C# Fluent 分隔线前后各留 4px 左右；egui separator 自身约占 6px，
+                // 补 2px 使相邻项中心距达到 C# 的 39px。
+                ui.add_space(1.0);
                 ui.separator();
+                ui.add_space(1.0);
             }
             Entry::Item(item) => {
                 if !item.children.is_empty() {
