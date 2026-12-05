@@ -260,11 +260,30 @@ pub fn show(ui: &mut egui::Ui, state: &State, actions: &mut Vec<Action>) {
     show_entries(ui, &build(state), actions);
 }
 
-/// 菜单内容宽度与行高（C# Fluent 菜单实测：外框约 230×615，行距 30px、
-/// 分隔线上下共占 39px）。egui popup 的 `Frame::popup` 内边距为 6，
-/// 内容宽 216 时外框约 230。
-const MENU_CONTENT_W: f32 = 216.0;
+/// 菜单内容宽度与行高（C# Fluent 菜单像素实测：外框 232×615，行距 30px、
+/// 分隔线相邻项中心距 39px）。egui popup 的 `Frame::popup` 内边距为 6，
+/// 内容宽 218 时外框 232。
+const MENU_CONTENT_W: f32 = 218.0;
 const MENU_ROW_H: f32 = 30.0;
+/// C# Fluent 菜单配色：底色、1px 边框、分隔线。
+const MENU_FILL: egui::Color32 = egui::Color32::from_rgb(0xf2, 0xf2, 0xf2);
+const MENU_STROKE: egui::Color32 = egui::Color32::from_rgb(0x74, 0x74, 0x74);
+const MENU_SEPARATOR: egui::Color32 = egui::Color32::from_rgb(0x91, 0x91, 0x91);
+
+/// 终端菜单专用弹层样式；只作用于该菜单，不改全局 `window_fill`。
+/// 上边距 2px 对齐 C# 首项文字位置（其余方向沿用 popup 默认 6px）。
+pub fn frame(style: &egui::Style) -> egui::Frame {
+    egui::Frame::popup(style)
+        .fill(MENU_FILL)
+        .stroke(egui::Stroke::new(1.0, MENU_STROKE))
+        .corner_radius(4)
+        .inner_margin(egui::Margin {
+            left: 6,
+            right: 6,
+            top: 2,
+            bottom: 6,
+        })
+}
 
 fn show_entries(ui: &mut egui::Ui, entries: &[Entry], actions: &mut Vec<Action>) {
     ui.set_width(MENU_CONTENT_W);
@@ -273,11 +292,23 @@ fn show_entries(ui: &mut egui::Ui, entries: &[Entry], actions: &mut Vec<Action>)
     for entry in entries {
         match entry {
             Entry::Separator => {
-                // C# Fluent 分隔线前后各留 4px 左右；egui separator 自身约占 6px，
-                // 补 2px 使相邻项中心距达到 C# 的 39px。
-                ui.add_space(1.0);
-                ui.separator();
-                ui.add_space(1.0);
+                // C# Fluent 分隔线：1px #919191、左右各缩进 12px；上方留 5px、
+                // 下方留 3px，使分隔线落在 C# 的行间位置且相邻项中心距为 39px。
+                // 弹层左右内边距为 6，故相对内容区再缩进 6px。
+                ui.add_space(5.0);
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 1.0),
+                    egui::Sense::hover(),
+                );
+                let y = rect.center().y;
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(rect.left() + 6.0, y),
+                        egui::pos2(rect.right() - 6.0, y),
+                    ],
+                    egui::Stroke::new(1.0, MENU_SEPARATOR),
+                );
+                ui.add_space(3.0);
             }
             Entry::Item(item) => {
                 if !item.children.is_empty() {

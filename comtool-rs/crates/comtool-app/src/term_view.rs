@@ -296,6 +296,7 @@ pub fn draw_term(
     // 每帧都调用：内存中的打开状态让菜单跨帧保留，点击终端/普通右键则收起。
     let close = input_enabled && (resp.clicked() || plain_secondary);
     egui::Popup::menu(&resp)
+        .frame(crate::term_menu::frame(&ctx.global_style()))
         .open_memory(if shift_secondary {
             Some(egui::SetOpenCommand::Bool(true))
         } else if close {
