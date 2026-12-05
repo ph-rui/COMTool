@@ -113,6 +113,10 @@
 - 字体族：`load_system_family_size` 命中已安装族时用作主字体，缺失族
   回落 `PRIMARY_FAMILIES`，CJK 回退链恒保留；对话框确认后重载字体集、
   重注册 epaint 字体并写入 `terminal.fontFamily/fontSize`。
+- 双向兼容实测：把 C# 临时 config 的 `implicitCrInLf`/`implicitLfInCr`
+  置 `true` 后重启 C#，重配置对话框两项均勾选（`shot-cs-term-settings-implicit.png`）；
+  用相同 `terminal.implicit*` 结构的 config 启动 Rust，对话框同样两项勾选
+  （`shot-term-settings-implicit.png`）。两侧键名与语义一致。
 - 菜单：19 项 + 4 分隔线顺序与文案同 C#；复制/复制全部/粘贴/查找/
   字体设置/语法高亮/执行宏/录制宏/Zmodem 收发/更改终端设置/编码接通，
   RTF 复制、保存到文件、打印、录制终端输出、特殊命令、事件日志置灰。
