@@ -101,7 +101,7 @@ C# Fluent 实测：下拉框与数字框白底、1px `#666666` 描边；下拉�
 - `combo_chevron`：通过 `ComboBox::icon` 自绘 12×6 细折线箭头。
 - `checkbox_row`：自绘 18×18 复选框与文字；未勾选白底灰边，勾选整块 accent
   蓝底加 2px 白勾；文字沿用 `TextStyle::Body` 与主题文字色。
-- 未实现 C# 数字框右侧上下调节按钮；DragValue 仍居中显示数值，可拖动或点击输入。
+- T21 交付时未实现 C# 数字框右侧上下调节按钮，DragValue 居中显示数值；该差异由 T24 补齐。
 
 实测：下拉框边框 rgb(102,102,102)、箭头 12×6 且中心与 C# 一致；勾选框蓝底
 rgb(0,120,215) 与白色勾；未勾选为白底 `#666666` 描边。两个对话框的控件位置
@@ -152,13 +152,49 @@ C# 出处：
   位于 (41,54)、数字框 90×32 位于 x=134、四个单选项圆心 y 偏差 ≤1px、
   按钮 80×29 位于 y=258；客户区内容与 C# 偏差 ≤2px。
 
+## 数字框上下调节按钮（T24）
+
+C# 出处：
+
+- 默认 Fluent 模板：高 32，右侧两个 `MinWidth=34` 并排按钮，箭头为 16×8 折线；
+  字体对话框源码 `Width=120`（`MainWindow.axaml.cs:5930-5937`）。
+- `ServersManagementWindow.axaml:110-222` 的 `ClassicNum`：60×22、右侧 18px 列
+  竖排两半、列底 `#e1e1e1`、分隔线 `#a0a0a0`、8×4 三角 `#404040`、外框 `#7a7a7a`。
+
+`field_style.rs` 改动：
+
+- 新增 `Numeric` trait（`u16`/`u32`/`i32`/`f64`）、`NumField<T>` 与
+  `numeric_field`。整体自绘外框、按钮列、分隔线、箭头与悬停底色；值区为无框
+  单行 `TextEdit`，输入即时解析并把数值钳制到 `[min,max]`，失焦后非法文本回退当前值，
+  按钮点击丢弃编辑中的旧文本。
+- Fluent：高 32、两个 34px 并排按钮、16×8 折线箭头（1.5px `#303030`）、分隔线
+  `#666666`、聚焦 2px `#0078d7`、圆角 4。
+- `ClassicNum`：60×22、右侧列宽 18、直角，列底、分隔线、三角与外框配色同上。
+- 接入：字体设置字号 120；宏步骤「按键之间的延迟」90、「睡眠」120；服务器
+  窗口 6 个调用点 60（`draw_port_row`、`draw_runtime_row`、FTP、Telnet、VNC 端口、
+  VNC HTTP 端口）。
+
+实测：
+
+- 字体对话框（1038×730）：数字框外框 120×32，值区 52、两个按钮 34 与 33（C# 51、34、34），
+  箭头外接 16×8；对照图 `crop-t24-font-num-compare.png`。
+- 步骤编辑（1038×730）：90 宽数字框值区 21（C# 22），高 32，箭头 16×8；
+  对照图 `crop-t24-step-num-compare.png`。
+- 服务器 TFTP（740×472）：端口框 60×22、列 18，三角在 200 灰度阈值下外接 8×4；
+  放大图 `crop-t24-classic-num.png`。
+- 未取得当前版本 C# 服务器窗口截图，经典样式按 XAML 常量核对；箭头与三角为
+  自绘几何图形，抗锯齿边缘与 C# 的 Skia 光栅化存在细微差异。
+- 键盘 ↑/↓ 与鼠标滚轮未接入增减，调节只经右侧按钮；值区聚焦时方向键仍按文本
+  光标处理。
+
 ## 验证
 
-- 本机 `cargo test --workspace`：53 个测试目标、579 项通过、0 失败。
+- 本机 `cargo test --workspace`：53 个测试目标、581 项通过、0 失败。
 - 本机 `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
 - VM `cargo build -p comtool-app`：T18–T21 产物 84,942,336 B（2026-12-05 13:55:03）；
   T22 产物 84,965,376 B（2026-12-05 16:55:49）；T23 产物 84,974,592 B
-  （2026-12-05 17:50:23）。三次 rc=0，无 `warning`。部署路径
+  （2026-12-05 17:50:23）；T24 产物 85,022,720 B（2026-12-05 18:27:58）。
+  四次 rc=0，无 `warning`。部署路径
   `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`。
 - 截图（VM 会话 1，1038×730）：
   - `shot-t20d-term-menu.png`：菜单 232×616，底色/边框/分隔线与 C# 一致，
@@ -171,6 +207,10 @@ C# 出处：
   - `shot-t22-term-font.png`：与 T21 截图 SHA-256 相同，确认共享模块无回归。
   - `shot-t23-macro-edit.png`、`shot-t23-macro-step.png`：宏编辑与步骤编辑终版。
   - `crop-t23i-macro-side.png`、`crop-t23i-step-side.png`：C#/Rust 客户区左右对照。
+  - `shot-t24-macro-step.png`、`shot-t24-term-font.png`、`shot-t24-servers-tftp.png`：
+    T24 数字框调节按钮的步骤编辑、字体对话框与服务器 TFTP 页。
+  - `crop-t24-font-num-compare.png`、`crop-t24-step-num-compare.png`、
+    `crop-t24-classic-num.png`：数字框放大对照。
   - `shot-t18-find.png`：查找输入框 2px `#0078d7` 聚焦边框。
   - `shot-t18-serial-filter.png`：配置含 COM202/COM9/COM210，扫描成功时仅显示
     COM202/COM210。
