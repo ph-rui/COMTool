@@ -239,4 +239,4 @@ comtool-rs/crates/
 
 每里程碑独立走：细化 spec → 实施计划（writing-plans）→ TDD 实施 → VM 构建 + 自检 + 实机验收 → 提交推送。
 
-M1–M5 均已交付并同步至 `feature/rust-port`；M5 的 UI 原生修复与截图验收完成，自绘无边框标题栏已由 T15 关闭，最后两项非对等 P2（终端字体族设置菜单、`implicitCrInLf/implicitLfInCr` 行尾仿真）已由 T16 关闭，残余差异见 UI 修复报告 §7。
+M1–M5 均已交付并同步至 `feature/rust-port`；M5 的 UI 原生修复与截图验收完成，自绘无边框标题栏已由 T15 关闭，最后两项非对等 P2（终端字体族设置菜单、`implicitCrInLf/implicitLfInCr` 行尾仿真）已由 T16 关闭，Windows 目标构建告警已由 T17 清理，残余差异见 UI 修复报告 §7。
