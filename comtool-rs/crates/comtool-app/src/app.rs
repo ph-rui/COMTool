@@ -2980,6 +2980,13 @@ impl ComtoolApp {
                 && idx < self.macros.len()
             {
                 self.request_edit(idx);
+                // COMTOOL_RS_DEMO_MACRO_STEP=1：同时打开首行步骤编辑（截图验收用）。
+                if std::env::var("COMTOOL_RS_DEMO_MACRO_STEP").is_ok_and(|v| v.trim() == "1")
+                    && let Some(ed) = self.macro_editor.as_mut()
+                    && let Some(step) = ed.steps.first().cloned()
+                {
+                    ed.step_editor = Some(crate::macro_ui::StepEditor::new(Some(&step), 0));
+                }
             }
         }
 

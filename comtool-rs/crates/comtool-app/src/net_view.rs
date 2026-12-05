@@ -9,6 +9,7 @@ use comtool_core::config::{NetworkScanSettings, PortScanSettings};
 use comtool_net::services::SERVICE_COLUMNS;
 
 use crate::app::ComtoolApp;
+use crate::field_style::radio_row;
 use crate::net_ui::{NetDemo, NetDemoKind};
 
 const OPEN_COLOR: egui::Color32 = egui::Color32::from_rgb(0x43, 0xa0, 0x47);
@@ -316,8 +317,12 @@ fn draw_port_body(app: &mut ComtoolApp, ui: &mut egui::Ui) -> bool {
             );
         });
         ui.horizontal(|ui| {
-            ui.radio_value(&mut app.port_scan.range_mode, false, "仅扫描已知端口");
-            ui.radio_value(&mut app.port_scan.range_mode, true, "扫描端口范围");
+            if radio_row(ui, !app.port_scan.range_mode, "仅扫描已知端口").clicked() {
+                app.port_scan.range_mode = false;
+            }
+            if radio_row(ui, app.port_scan.range_mode, "扫描端口范围").clicked() {
+                app.port_scan.range_mode = true;
+            }
             ui.add_enabled(
                 app.port_scan.range_mode,
                 egui::TextEdit::singleline(&mut app.port_scan.from)

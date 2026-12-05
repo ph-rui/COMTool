@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use comtool_core::macros::{MacroRecorder, MacroRun, MacroStep};
 
-use crate::field_style::{combo_chevron, with_field_style};
+use crate::field_style::{combo_chevron, radio_row, with_field_style};
 
 /// 录制横幅固定文案（照 C#）。
 pub const RECORDING_BANNER_TEXT: &str = "● 正在录制新宏: 您在当前终端中键入的所有内容都将被保存。";
@@ -459,118 +459,178 @@ pub fn draw_macro_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) 
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .open(&mut open)
         .resizable(false)
-        // C# `MacroEditorWindow` 固定 560×400；固定尺寸同时避免按钮随步骤数漂移。
-        .fixed_size(egui::vec2(560.0, 400.0))
+        // C# `MacroEditorWindow` 客户区固定 560×400；egui 的 `fixed_size` 计外框，
+        // 补上标题栏（约 32）后内容高度与 C# 一致，列表随之为 308。
+        .fixed_size(egui::vec2(560.0, 432.0))
         .show(ctx, |ui| {
             ui.set_min_size(egui::vec2(530.0, 360.0));
+            let card_bg = app.theme.card_bg;
+            let border = app.theme.border;
             if let Some(ed) = app.macro_editor.as_mut() {
-                ui.label(egui::RichText::new(&ed.name).size(13.0).strong());
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(ui.available_width() - 142.0);
-                        // 固定高度：步骤行数变化不推移下方的快捷键行与按钮
-                        // （C# 窗口为固定布局，自动化验收也依赖该稳定性）。
-                        egui::ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .max_height(120.0)
-                            .min_scrolled_height(120.0)
-                            .show(ui, |ui| {
-                                for (i, step) in ed.steps.iter().enumerate() {
+                // C# `Grid Margin="12"`：egui 窗口自带 6px 内边距，这里再补 6px。
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin::same(6))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().interact_size.y = 32.0;
+                        ui.label(egui::RichText::new(&ed.name).size(13.0).strong());
+                        // C# 名称行 Margin="0,0,0,8"；egui 已含 8px 行距，再补 6。
+                        ui.add_space(6.0);
+                        // C# 第 1 行为 `*`：列表占满剩余高度；底部行为 32px 控件加 10px 间距。
+                        let list_h = (ui.available_height() - 46.0).max(120.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            ui.vertical(|ui| {
+                                ui.set_width(ui.available_width() - 142.0);
+                                egui::Frame::new()
+                                    .fill(card_bg)
+                                    .stroke(egui::Stroke::new(1.0, border))
+                                    .inner_margin(egui::Margin::same(1))
+                                    .show(ui, |ui| {
+                                        egui::ScrollArea::vertical()
+                                            .auto_shrink([false, false])
+                                            .max_height(list_h - 2.0)
+                                            .min_scrolled_height(list_h - 2.0)
+                                            .show(ui, |ui| {
+                                                // C# ListBoxItem：整行高 40、选中底色 #99c9ef、
+                                                // 文本左距 15（截图像素实测）。
+                                                let row_w = ui.available_width();
+                                                let font = egui::TextStyle::Body.resolve(ui.style());
+                                                let color = ui.visuals().text_color();
+                                                for (i, step) in ed.steps.iter().enumerate() {
+                                                    let (rect, resp) = ui.allocate_exact_size(
+                                                        egui::vec2(row_w, 40.0),
+                                                        egui::Sense::click(),
+                                                    );
+                                                    let painter = ui.painter();
+                                                    if ed.selected == Some(i) {
+                                                        painter.rect_filled(
+                                                            rect,
+                                                            0.0,
+                                                            egui::Color32::from_rgb(
+                                                                0x99, 0xc9, 0xef,
+                                                            ),
+                                                        );
+                                                    }
+                                                    let galley = painter.layout_no_wrap(
+                                                        step.summary(),
+                                                        font.clone(),
+                                                        color,
+                                                    );
+                                                    painter.galley(
+                                                        egui::pos2(
+                                                            rect.left() + 15.0,
+                                                            rect.center().y
+                                                                - galley.size().y * 0.5,
+                                                        ),
+                                                        galley,
+                                                        color,
+                                                    );
+                                                    if resp.clicked() {
+                                                        ed.selected = Some(i);
+                                                    }
+                                                }
+                                            });
+                                    });
+                            });
+                            ui.vertical(|ui| {
+                                // C# `StackPanel Spacing="6"`；按钮实测外框高 29。
+                                ui.spacing_mut().item_spacing.y = 6.0;
+                                ui.spacing_mut().interact_size.y = 29.0;
+                                let has_sel = ed.selected.is_some_and(|i| i < ed.steps.len());
+                                if ui
+                                    .add_enabled(
+                                        has_sel,
+                                        egui::Button::new("编辑选定的行")
+                                            .min_size(egui::vec2(132.0, 29.0)),
+                                    )
+                                    .clicked()
+                                    && let Some(i) = ed.selected
+                                {
+                                    ed.step_editor = Some(StepEditor::new(ed.steps.get(i), i));
+                                }
+                                if ui
+                                    .add(
+                                        egui::Button::new("在上方插入新行")
+                                            .min_size(egui::vec2(132.0, 29.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    let idx = ed.selected.unwrap_or(0).min(ed.steps.len());
+                                    ed.step_editor = Some(StepEditor::new(None, idx));
+                                }
+                                if ui
+                                    .add(
+                                        egui::Button::new("在下方插入新行")
+                                            .min_size(egui::vec2(132.0, 29.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    let idx = ed
+                                        .selected
+                                        .map(|i| i + 1)
+                                        .unwrap_or(ed.steps.len())
+                                        .min(ed.steps.len());
+                                    ed.step_editor = Some(StepEditor::new(None, idx));
+                                }
+                                if ui
+                                    .add_enabled(
+                                        has_sel,
+                                        egui::Button::new("删除行")
+                                            .min_size(egui::vec2(132.0, 29.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    ed.delete_selected();
+                                }
+                            });
+                        });
+                        // C# 底行 Margin="0,10,0,0"；egui 已含 8px 行距，再补 7。
+                        ui.add_space(7.0);
+                        ui.horizontal(|ui| {
+                            ui.label("快捷键:");
+                            let current = ed.hotkey.clone().unwrap_or_else(|| "<none>".into());
+                            with_field_style(ui, |ui| {
+                                egui::ComboBox::from_id_salt("macro_editor_hotkey")
+                                    .icon(combo_chevron)
+                                    .selected_text(&current)
+                                    .width(140.0)
+                                    .show_ui(ui, |ui| {
+                                        for opt in crate::macro_hotkey::Hotkey::options() {
+                                            let value = (opt != "<none>").then(|| opt.clone());
+                                            ui.selectable_value(&mut ed.hotkey, value, &opt);
+                                        }
+                                    });
+                            });
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        egui::RichText::new("或使用 Ctrl+SPACE 显示宏弹出菜单")
+                                            .size(10.0)
+                                            .color(egui::Color32::from_rgb(0x9e, 0x9e, 0x9e)),
+                                    );
+                                },
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().interact_size.y = 29.0;
                                     if ui
-                                        .selectable_label(ed.selected == Some(i), step.summary())
+                                        .add_sized([80.0, 29.0], egui::Button::new("取消"))
                                         .clicked()
                                     {
-                                        ed.selected = Some(i);
+                                        discard = true;
                                     }
-                                }
-                            });
+                                    if ui
+                                        .add_sized([80.0, 29.0], egui::Button::new("确定"))
+                                        .clicked()
+                                    {
+                                        apply = true;
+                                    }
+                                },
+                            );
+                        });
                     });
-                    ui.vertical(|ui| {
-                        let has_sel = ed.selected.is_some_and(|i| i < ed.steps.len());
-                        if ui
-                            .add_enabled(
-                                has_sel,
-                                egui::Button::new("编辑选定的行").min_size(egui::vec2(132.0, 26.0)),
-                            )
-                            .clicked()
-                            && let Some(i) = ed.selected
-                        {
-                            ed.step_editor = Some(StepEditor::new(ed.steps.get(i), i));
-                        }
-                        if ui
-                            .add(
-                                egui::Button::new("在上方插入新行")
-                                    .min_size(egui::vec2(132.0, 26.0)),
-                            )
-                            .clicked()
-                        {
-                            let idx = ed.selected.unwrap_or(0).min(ed.steps.len());
-                            ed.step_editor = Some(StepEditor::new(None, idx));
-                        }
-                        if ui
-                            .add(
-                                egui::Button::new("在下方插入新行")
-                                    .min_size(egui::vec2(132.0, 26.0)),
-                            )
-                            .clicked()
-                        {
-                            let idx = ed
-                                .selected
-                                .map(|i| i + 1)
-                                .unwrap_or(ed.steps.len())
-                                .min(ed.steps.len());
-                            ed.step_editor = Some(StepEditor::new(None, idx));
-                        }
-                        if ui
-                            .add_enabled(
-                                has_sel,
-                                egui::Button::new("删除行").min_size(egui::vec2(132.0, 26.0)),
-                            )
-                            .clicked()
-                        {
-                            ed.delete_selected();
-                        }
-                    });
-                });
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    ui.label("快捷键:");
-                    let current = ed.hotkey.clone().unwrap_or_else(|| "<none>".into());
-                    with_field_style(ui, |ui| {
-                        egui::ComboBox::from_id_salt("macro_editor_hotkey")
-                            .icon(combo_chevron)
-                            .selected_text(&current)
-                            .width(140.0)
-                            .show_ui(ui, |ui| {
-                                for opt in crate::macro_hotkey::Hotkey::options() {
-                                    let value = (opt != "<none>").then(|| opt.clone());
-                                    ui.selectable_value(&mut ed.hotkey, value, &opt);
-                                }
-                            });
-                    });
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.label(
-                            egui::RichText::new("或使用 Ctrl+SPACE 显示宏弹出菜单")
-                                .size(10.0)
-                                .color(egui::Color32::from_rgb(0x9e, 0x9e, 0x9e)),
-                        );
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add_sized([80.0, 26.0], egui::Button::new("取消"))
-                            .clicked()
-                        {
-                            discard = true;
-                        }
-                        if ui
-                            .add_sized([80.0, 26.0], egui::Button::new("确定"))
-                            .clicked()
-                        {
-                            apply = true;
-                        }
-                    });
-                });
             }
         });
     if apply {
@@ -607,80 +667,112 @@ pub fn draw_step_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
                 .as_mut()
                 .and_then(|e| e.step_editor.as_mut())
             {
-                ui.radio_value(&mut se.kind, StepKind::Text, "文本");
-                if se.kind == StepKind::Text {
-                    ui.indent("macro_step_text", |ui| {
-                        with_field_style(ui, |ui| {
-                            ui.add(
-                                egui::TextEdit::multiline(&mut se.text)
-                                    .desired_width(f32::INFINITY)
-                                    .hint_text("要发送的文本"),
-                            );
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("按键之间的延迟:");
-                            with_field_style(ui, |ui| {
-                                ui.add(
-                                    egui::DragValue::new(&mut se.key_delay_ms).range(0..=5000),
-                                );
-                            });
-                            ui.label("ms");
-                        });
-                    });
-                }
-                ui.radio_value(&mut se.kind, StepKind::Key, "按键");
-                if se.kind == StepKind::Key {
-                    ui.indent("macro_step_key", |ui| {
-                        with_field_style(ui, |ui| {
-                            egui::ComboBox::from_id_salt("macro_step_keyname")
-                                .icon(combo_chevron)
-                                .selected_text(&se.key)
-                                .width(200.0)
-                                .show_ui(ui, |ui| {
-                                    for k in comtool_core::macros::MacroKeys::ALL {
-                                        ui.selectable_value(&mut se.key, k.to_string(), k);
-                                    }
+                // C# `Grid Margin="14"`：窗口自带 6px，再补 8px。
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().interact_size.y = 32.0;
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        // C# 子面板 `Margin="24,0,0,0"`。
+                        ui.spacing_mut().indent = 24.0;
+                        if radio_row(ui, se.kind == StepKind::Text, "文本").clicked() {
+                            se.kind = StepKind::Text;
+                        }
+                        if se.kind == StepKind::Text {
+                            ui.indent("macro_step_text", |ui| {
+                                ui.spacing_mut().item_spacing.y = 6.0;
+                                with_field_style(ui, |ui| {
+                                    ui.add_sized(
+                                        [ui.available_width(), 32.0],
+                                        egui::TextEdit::singleline(&mut se.text)
+                                            .hint_text("要发送的文本"),
+                                    );
                                 });
-                        });
-                    });
-                }
-                ui.radio_value(&mut se.kind, StepKind::Sleep, "睡眠");
-                if se.kind == StepKind::Sleep {
-                    ui.indent("macro_step_sleep", |ui| {
-                        ui.horizontal(|ui| {
-                            with_field_style(ui, |ui| {
-                                ui.add(egui::DragValue::new(&mut se.sleep_ms).range(0..=600_000));
+                                ui.horizontal(|ui| {
+                                    ui.label("按键之间的延迟:");
+                                    with_field_style(ui, |ui| {
+                                        ui.add_sized(
+                                            [90.0, 32.0],
+                                            egui::DragValue::new(&mut se.key_delay_ms)
+                                                .range(0..=5000),
+                                        );
+                                    });
+                                    ui.label("ms");
+                                });
                             });
-                            ui.label("ms");
+                        }
+                        if radio_row(ui, se.kind == StepKind::Key, "按键").clicked() {
+                            se.kind = StepKind::Key;
+                        }
+                        if se.kind == StepKind::Key {
+                            ui.indent("macro_step_key", |ui| {
+                                ui.spacing_mut().item_spacing.y = 6.0;
+                                let combo_w = ui.available_width();
+                                with_field_style(ui, |ui| {
+                                    egui::ComboBox::from_id_salt("macro_step_keyname")
+                                        .icon(combo_chevron)
+                                        .selected_text(&se.key)
+                                        .width(combo_w)
+                                        .show_ui(ui, |ui| {
+                                            for k in comtool_core::macros::MacroKeys::ALL {
+                                                ui.selectable_value(&mut se.key, k.to_string(), k);
+                                            }
+                                        });
+                                });
+                            });
+                        }
+                        if radio_row(ui, se.kind == StepKind::Sleep, "睡眠").clicked() {
+                            se.kind = StepKind::Sleep;
+                        }
+                        if se.kind == StepKind::Sleep {
+                            ui.indent("macro_step_sleep", |ui| {
+                                ui.spacing_mut().item_spacing.y = 6.0;
+                                ui.horizontal(|ui| {
+                                    with_field_style(ui, |ui| {
+                                        ui.add_sized(
+                                            [120.0, 32.0],
+                                            egui::DragValue::new(&mut se.sleep_ms)
+                                                .range(0..=600_000),
+                                        );
+                                    });
+                                    ui.label("ms");
+                                });
+                            });
+                        }
+                        if radio_row(ui, se.kind == StepKind::Wait, "等待字符串").clicked() {
+                            se.kind = StepKind::Wait;
+                        }
+                        if se.kind == StepKind::Wait {
+                            ui.indent("macro_step_wait", |ui| {
+                                ui.spacing_mut().item_spacing.y = 6.0;
+                                with_field_style(ui, |ui| {
+                                    ui.add_sized(
+                                        [ui.available_width(), 32.0],
+                                        egui::TextEdit::singleline(&mut se.pattern)
+                                            .hint_text("模式（可用 * / ? 通配符）"),
+                                    );
+                                });
+                            });
+                        }
+                        // C# 按钮行 `Margin="0,12,0,0"`，无分隔线。
+                        // 上一个单选项已推进 8px item_spacing，这里再补 4px 凑 12。
+                        ui.add_space(4.0);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().interact_size.y = 29.0;
+                            if ui
+                                .add_sized([80.0, 29.0], egui::Button::new("取消"))
+                                .clicked()
+                            {
+                                cancel = true;
+                            }
+                            if ui
+                                .add_sized([80.0, 29.0], egui::Button::new("确定"))
+                                .clicked()
+                            {
+                                confirm = true;
+                            }
                         });
                     });
-                }
-                ui.radio_value(&mut se.kind, StepKind::Wait, "等待字符串");
-                if se.kind == StepKind::Wait {
-                    ui.indent("macro_step_wait", |ui| {
-                        with_field_style(ui, |ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut se.pattern)
-                                    .hint_text("模式（可用 * / ? 通配符）"),
-                            );
-                        });
-                    });
-                }
-                ui.separator();
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add_sized([80.0, 26.0], egui::Button::new("取消"))
-                        .clicked()
-                    {
-                        cancel = true;
-                    }
-                    if ui
-                        .add_sized([80.0, 26.0], egui::Button::new("确定"))
-                        .clicked()
-                    {
-                        confirm = true;
-                    }
-                });
             }
         });
     if confirm {

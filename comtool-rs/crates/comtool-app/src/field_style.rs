@@ -104,3 +104,41 @@ pub(crate) fn checkbox_row(
     );
     resp
 }
+
+/// C# Fluent 单选框：20×20 圆形，未选中白底 1px `#666666` 描边；
+/// 选中为整块 `#0078d7` 圆环加白色圆心。行高取 `interact_size.y`（至少 20）。
+pub(crate) fn radio_row(ui: &mut egui::Ui, checked: bool, text: &str) -> egui::Response {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let width = (20.0 + 8.0 + galley.size().x + 2.0).min(ui.available_width());
+    let row_h = ui.spacing().interact_size.y.max(20.0);
+    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(width, row_h), egui::Sense::click());
+    if resp.clicked() {
+        resp.mark_changed();
+    }
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), checked, text)
+    });
+    let center = egui::pos2(rect.left() + 10.0, rect.center().y);
+    let painter = ui.painter();
+    painter.circle(
+        center,
+        9.5,
+        if checked {
+            CHECK_BLUE
+        } else {
+            egui::Color32::WHITE
+        },
+        egui::Stroke::new(1.0, FIELD_BORDER),
+    );
+    if checked {
+        painter.circle(center, 4.0, egui::Color32::WHITE, egui::Stroke::NONE);
+    }
+    painter.galley(
+        egui::pos2(rect.left() + 28.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        color,
+    );
+    resp
+}
