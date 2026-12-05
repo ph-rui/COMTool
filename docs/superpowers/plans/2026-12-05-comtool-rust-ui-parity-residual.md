@@ -1,8 +1,9 @@
-# UI 原生修复残余项对齐（T18–T19）
+# UI 原生修复残余项对齐（T18–T21）
 
-处理 UI 原生修复报告 §7 中仍可由代码对齐的三项：侧栏串口列表过滤、文本输入框
-聚焦边框、终端菜单（尺寸、行高与配色）与两个模态对话框的行高/尺寸。其余环境项
-（1px 阴影、hinting、非 Windows 字体、debug 构建等）保持原披露。
+处理 UI 原生修复报告 §7 中仍可由代码对齐的差异：侧栏串口列表过滤、文本输入框
+聚焦边框、终端菜单（尺寸、行高、配色与子菜单箭头）、两个模态对话框的行高/尺寸
+及对话框内下拉框、数字框与复选框外观。其余环境项（1px 阴影、hinting、非 Windows
+字体、debug 构建等）保持原披露。
 
 ## 范围与约束
 
@@ -59,6 +60,10 @@ C# Fluent 菜单像素实测外框 232×615px（左/右/上边框 `#747474`）�
 19 个文字行中心与 C# 偏差 ≤1px，4 条分隔线偏差 1px，分隔线左右端点 x 613/818
 与 C# 相同。
 
+子菜单箭头：C# 为 8×16、2px 细折线，egui 默认画实心三角。`term_menu.rs` 新增
+`chevron_atom()`，按 16×16 图标位自绘折线（半宽 3、半高 7、1.3px 描边），替换
+`SubMenuButton` 的默认右箭头。实测箭头外接矩形 x 812–819、y 300–315，与 C# 相同。
+
 ## 字体设置与实时终端重配置对话框
 
 C# 源码出处：
@@ -80,17 +85,40 @@ C# 源码出处：
 实测客户区内容高度：字体 201px（C# 202px），重配置 279px（C# 280px）；
 各文字行相对位置与 C# 偏差 ≤2px，按钮行 ≤1px。
 
+### 对话框输入控件外观
+
+C# Fluent 实测：下拉框与数字框白底、1px `#666666` 描边；下拉箭头为 12×6、
+1px 细折线；复选框 18×18，未勾选白底 `#666666` 描边，勾选为整块 `#0078d7`
+填充加白色勾。egui 的下拉框与数字框复用 `Button` 的 `weak_bg_fill`，复选框
+填充取 `widgets.*.bg_fill` 且勾选线与文字同色，无法只改勾选色。
+
+`term_dialogs.rs` 改动：
+
+- `with_field_style`：仅在闭包内把 `widgets.{inactive,hovered,active}` 改为白底、
+  1px `#666666` 描边、2px 圆角，之后恢复原 `Visuals`；只影响下拉框与数字框，
+  不影响按钮与其余界面。
+- `combo_chevron`：通过 `ComboBox::icon` 自绘 12×6 细折线箭头。
+- `checkbox_row`：自绘 18×18 复选框与文字；未勾选白底灰边，勾选整块 accent
+  蓝底加 2px 白勾；文字沿用 `TextStyle::Body` 与主题文字色。
+- 未实现 C# 数字框右侧上下调节按钮；DragValue 仍居中显示数值，可拖动或点击输入。
+
+实测：下拉框边框 rgb(102,102,102)、箭头 12×6 且中心与 C# 一致；勾选框蓝底
+rgb(0,120,215) 与白色勾；未勾选为白底 `#666666` 描边。两个对话框的控件位置
+与 C# 偏差 ≤2px。
+
 ## 验证
 
 - 本机 `cargo test --workspace`：53 个测试目标、579 项通过、0 失败。
 - 本机 `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
 - VM `cargo build -p comtool-app`：rc=0，无 `warning`；部署产物
-  `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`，84,947,456 B，
-  2026-12-05 13:22:53。
+  `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`，84,942,336 B，
+  2026-12-05 13:55:03。
 - 截图（VM 会话 1，1038×730）：
-  - `shot-t19c-term-menu.png`：菜单 232×616，底色/边框/分隔线与 C# 一致。
-  - `shot-t18-term-font.png`：字体对话框客户区内容 420×201。
-  - `shot-t18-term-settings.png`：重配置对话框客户区内容 560×279。
+  - `shot-t20d-term-menu.png`：菜单 232×616，底色/边框/分隔线与 C# 一致，
+    子菜单箭头与 C# 同形。
+  - `shot-t21b-term-font.png`：字体对话框，下拉框/数字框白底 `#666666` 描边。
+  - `shot-t21b-term-settings.png`：重配置对话框，未勾选复选框白底灰边。
+  - `shot-t21b-settings-implicit.png`：行尾开关为 true 的 config，复选框蓝底白勾。
   - `shot-t18-find.png`：查找输入框 2px `#0078d7` 聚焦边框。
   - `shot-t18-serial-filter.png`：配置含 COM202/COM9/COM210，扫描成功时仅显示
     COM202/COM210。
