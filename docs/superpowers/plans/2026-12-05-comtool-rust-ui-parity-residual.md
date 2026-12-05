@@ -1,9 +1,10 @@
-# UI 原生修复残余项对齐（T18–T21）
+# UI 原生修复残余项对齐（T18–T23）
 
 处理 UI 原生修复报告 §7 中仍可由代码对齐的差异：侧栏串口列表过滤、文本输入框
 聚焦边框、终端菜单（尺寸、行高、配色与子菜单箭头）、两个模态对话框的行高/尺寸
-及对话框内下拉框、数字框与复选框外观。其余环境项（1px 阴影、hinting、非 Windows
-字体、debug 构建等）保持原披露。
+及对话框内下拉框、数字框与复选框外观，并把输入控件样式推广到其余窗口，最后
+按 C# XAML 常量对齐宏编辑与步骤编辑对话框的内部布局。其余环境项（1px 阴影、
+hinting、非 Windows 字体、debug 构建等）保持原披露。
 
 ## 范围与约束
 
@@ -106,19 +107,69 @@ C# Fluent 实测：下拉框与数字框白底、1px `#666666` 描边；下拉�
 rgb(0,120,215) 与白色勾；未勾选为白底 `#666666` 描边。两个对话框的控件位置
 与 C# 偏差 ≤2px。
 
+## 输入控件样式推广（T22）
+
+- 新增 `comtool-app/src/field_style.rs`，把 `with_field_style`、`combo_chevron`、
+  `checkbox_row` 从 `term_dialogs.rs` 移入共享模块；各窗口只在闭包内临时覆盖
+  `Visuals` 并恢复，不改全局 `WidgetVisuals`。
+- 接入：新建连接（`conn_type`/`port_combo`/`tcp_mode` 下拉框，
+  `rts`/`dtr`/`remember_password`/`tcp_auto_reconnect` 复选框）、宏编辑与步骤编辑
+  下拉框/数字框、SFTP 冲突提示复选框、服务器设置文本框/数字框/复选框。
+- 实测：连接对话框下拉框与复选框边框 `#666666`、复选框 18×18；宏编辑快捷键
+  下拉框箭头 12×6，外接矩形与 C# 相同；`shot-t22-term-font.png` 与 T21 截图
+  SHA-256 相同，终端对话框无回归。
+
+## 宏编辑与步骤编辑布局（T23）
+
+C# 出处：
+
+- `MacroEditorWindow.axaml`：`Width=560`、`Height=400`、`Grid Margin="12"`、
+  名称行 `0,0,0,8`、列表列 `*`、右列 `Auto` 间距 6、底行 `0,10,0,0`；
+  右侧按钮 `MinWidth=132`、快捷键下拉 `Width=140`、底部按钮 `Width=80`。
+- `MacroStepEditorDialog.axaml`：`Width=440`、`Height=300`、`Grid Margin="14"`、
+  子面板 `Margin="24,0,0,0"`、间距 8/6、数字框 `Width=90/120`、按钮 `Width=80`。
+
+`macro_ui.rs` 改动：
+
+- 宏编辑：名称行下补 6px、底行上补 7px（egui 已推进 8px 行距，合计为 C# 的
+  8/10px）；列表白底、1px `#b4b4b4` 边框、内边距 1，行高 40、选中 `#99c9ef`、
+  文本左距 15；右侧按钮 132×29 间距 6，快捷键下拉 140×32，底部按钮 80×29。
+  egui `Button` 的高度受 `interact_size.y` 控制，右侧列与底部按钮闭包内设为 29。
+- 步骤编辑：内容外边距 6（窗口）+ 8、子面板缩进 24、控件高 32，数字框 90/120、
+  按钮 80×29，移除多余分隔线；文本框由多行改为单行。按钮行前补 4px
+  （上一个单选项已推进 8px），合计 12px。
+- `field_style.rs` 新增 `radio_row`：20×20 圆形、未选中白底 1px `#666666`、
+  选中 `#0078d7` 圆环加白色圆心。宏步骤四个单选项与端口扫描两个单选项改用该控件。
+- `app.rs` 新增 `COMTOOL_RS_DEMO_MACRO_STEP=1`，与 `COMTOOL_RS_DEMO_MACRO_EDIT=0`
+  同用时首帧打开首行步骤编辑。
+
+实测（1038×730）：
+
+- 宏编辑：列表 392×305（C# 394×308）、行高 40、选中 40、右侧按钮 132×29
+  间距 6、快捷键下拉 140×32、底部按钮 80×29；相对位置偏差 ≤3px。
+- 步骤编辑：窗口总高 331（标题栏 31、客户区内容 300）；客户区文本框 382×32
+  位于 (41,54)、数字框 90×32 位于 x=134、四个单选项圆心 y 偏差 ≤1px、
+  按钮 80×29 位于 y=258；客户区内容与 C# 偏差 ≤2px。
+
 ## 验证
 
 - 本机 `cargo test --workspace`：53 个测试目标、579 项通过、0 失败。
 - 本机 `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
-- VM `cargo build -p comtool-app`：rc=0，无 `warning`；部署产物
-  `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`，84,942,336 B，
-  2026-12-05 13:55:03。
+- VM `cargo build -p comtool-app`：T18–T21 产物 84,942,336 B（2026-12-05 13:55:03）；
+  T22 产物 84,965,376 B（2026-12-05 16:55:49）；T23 产物 84,974,592 B
+  （2026-12-05 17:50:23）。三次 rc=0，无 `warning`。部署路径
+  `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`。
 - 截图（VM 会话 1，1038×730）：
   - `shot-t20d-term-menu.png`：菜单 232×616，底色/边框/分隔线与 C# 一致，
     子菜单箭头与 C# 同形。
   - `shot-t21b-term-font.png`：字体对话框，下拉框/数字框白底 `#666666` 描边。
   - `shot-t21b-term-settings.png`：重配置对话框，未勾选复选框白底灰边。
   - `shot-t21b-settings-implicit.png`：行尾开关为 true 的 config，复选框蓝底白勾。
+  - `shot-t22-conn-serial.png`、`shot-t22-macro-edit.png`、`shot-t22-servers-panel.png`：
+    连接、宏编辑、服务器设置中的下拉框/数字框/复选框样式。
+  - `shot-t22-term-font.png`：与 T21 截图 SHA-256 相同，确认共享模块无回归。
+  - `shot-t23-macro-edit.png`、`shot-t23-macro-step.png`：宏编辑与步骤编辑终版。
+  - `crop-t23i-macro-side.png`、`crop-t23i-step-side.png`：C#/Rust 客户区左右对照。
   - `shot-t18-find.png`：查找输入框 2px `#0078d7` 聚焦边框。
   - `shot-t18-serial-filter.png`：配置含 COM202/COM9/COM210，扫描成功时仅显示
     COM202/COM210。
