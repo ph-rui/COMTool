@@ -476,11 +476,13 @@ pub fn draw_macro_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) 
                         // C# 名称行 Margin="0,0,0,8"；egui 已含 8px 行距，再补 6。
                         ui.add_space(6.0);
                         // C# 第 1 行为 `*`：列表占满剩余高度；底部行为 32px 控件加 10px 间距。
-                        let list_h = (ui.available_height() - 46.0).max(120.0);
+                        // 实测列表外框 308、底行控件高 32，间距 10，预留 43 与 C# 对齐。
+                        let list_h = (ui.available_height() - 43.0).max(120.0);
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 10.0;
+                            // C# 列表与右列按钮间距 7px（`shot-cs-macro-editor.png` 实测）。
+                            ui.spacing_mut().item_spacing.x = 7.0;
                             ui.vertical(|ui| {
-                                ui.set_width(ui.available_width() - 142.0);
+                                ui.set_width(ui.available_width() - 140.0);
                                 egui::Frame::new()
                                     .fill(card_bg)
                                     .stroke(egui::Stroke::new(1.0, border))
