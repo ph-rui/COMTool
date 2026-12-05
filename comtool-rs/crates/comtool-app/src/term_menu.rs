@@ -285,6 +285,31 @@ pub fn frame(style: &egui::Style) -> egui::Frame {
         })
 }
 
+/// C# Fluent 子菜单箭头：8×16 的 `>` 折线，2px 描边。
+fn chevron_atom() -> egui::Atom<'static> {
+    egui::AtomKind::closure(|_ui, _args| {
+        let size = egui::vec2(16.0, 16.0);
+        egui::IntoSizedResult {
+            intrinsic_size: size,
+            sized: egui::SizedAtomKind::Paint {
+                paint: std::sync::Arc::new(|ui: &egui::Ui, args: egui::AtomPaintArgs| {
+                    let c = args.rect.center() + egui::vec2(1.0, 1.0);
+                    ui.painter().add(egui::Shape::line(
+                        vec![
+                            egui::pos2(c.x - 3.0, c.y - 7.0),
+                            egui::pos2(c.x + 3.0, c.y),
+                            egui::pos2(c.x - 3.0, c.y + 7.0),
+                        ],
+                        egui::Stroke::new(1.3, args.fallback_text_color),
+                    ));
+                }),
+                size,
+            },
+        }
+    })
+    .into()
+}
+
 fn show_entries(ui: &mut egui::Ui, entries: &[Entry], actions: &mut Vec<Action>) {
     ui.set_width(MENU_CONTENT_W);
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -312,9 +337,10 @@ fn show_entries(ui: &mut egui::Ui, entries: &[Entry], actions: &mut Vec<Action>)
             }
             Entry::Item(item) => {
                 if !item.children.is_empty() {
-                    ui.menu_button(&item.label, |ui| {
-                        show_entries(ui, &item.children, actions);
-                    });
+                    // C# 子菜单箭头为 8×16、2px 细折线；egui 默认画实心三角，这里自绘。
+                    let button = egui::Button::new(&item.label).right_text(chevron_atom());
+                    egui::containers::menu::SubMenuButton::from_button(button)
+                        .ui(ui, |ui| show_entries(ui, &item.children, actions));
                     continue;
                 }
                 let button = egui::Button::new(&item.label)
