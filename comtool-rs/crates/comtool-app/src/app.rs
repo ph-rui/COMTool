@@ -26,7 +26,9 @@ use comtool_term::{FontSet, HighlightScheme};
 
 use crate::net_ui::{NetDemo, NetworkScanState, PortScanState, parse_net_demo};
 use crate::servers_ui::{ServerKind, ServerManager};
-use crate::sftp_pane::{CompletedRead, Prompt, PromptMode, ReadTarget, SftpPane};
+use crate::sftp_pane::{CompletedRead, ReadTarget, SftpPane};
+#[cfg(not(windows))]
+use crate::sftp_pane::{Prompt, PromptMode};
 use crate::sftp_ui::{OpenMode, SftpAct};
 use crate::sftp_windows::{self, SftpWindows};
 use crate::sidebar::{ConnState, SessionKind, SidebarTab};
@@ -2258,6 +2260,7 @@ impl ComtoolApp {
         }
     }
 
+    #[cfg(not(windows))]
     fn set_pane_prompt(&mut self, tab_id: u64, mode: PromptMode, title: &str) {
         if let Some(p) = self.tab_pane_mut(tab_id) {
             p.prompt = Some(Prompt {
@@ -2499,6 +2502,7 @@ impl ComtoolApp {
     fn sftp_pick_files(&mut self, tab_id: u64) -> Vec<String> {
         #[cfg(windows)]
         {
+            let _ = tab_id; // Windows 原生对话框不依赖 tab。
             rfd::FileDialog::new()
                 .set_title("上传到当前文件夹")
                 .pick_files()
@@ -2524,6 +2528,7 @@ impl ComtoolApp {
     fn sftp_pick_folder(&mut self, tab_id: u64) -> String {
         #[cfg(windows)]
         {
+            let _ = tab_id; // Windows 原生对话框不依赖 tab。
             rfd::FileDialog::new()
                 .set_title("选择下载到本地目录")
                 .pick_folder()

@@ -665,6 +665,9 @@ async fn read_capped(fs: &RemoteFs<'_>, path: &str, max_bytes: u64) -> Result<Ve
 // 时间格式化：远端 UTC 秒 → 本地 `yyyy-MM-dd HH:mm[:ss]`（无第三方日期库）
 // ---------------------------------------------------------------------------
 
+/// Windows 走 `FileTimeToSystemTime`，Unix 走 `localtime_r`；该换算只在
+/// Unix 回退路径与单测中使用，Windows 非测试构建不编译，避免死代码告警。
+#[cfg(any(unix, test))]
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
@@ -751,7 +754,7 @@ pub fn local_datetime(unix_secs: i64) -> (i64, u32, u32, u32, u32, u32) {
     let mut local = FileTime { low: 0, high: 0 };
     let mut sys = unsafe { std::mem::zeroed::<SystemTime>() };
     unsafe {
-        let mut ft = FileTime {
+        let ft = FileTime {
             low: utc_100ns as u32,
             high: (utc_100ns >> 32) as u32,
         };

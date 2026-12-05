@@ -5,10 +5,13 @@
 //!       ④ 开第 2 个 tab 切回第 1 个 tab 内容保留。exit 0 通过 / 2 失败。
 //! Windows 无 pty：改为直写 Term（串口数据面由 T5 pty 测试与 VM 实机覆盖）。
 
+#[cfg(unix)]
 use std::io::Write;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 use comtool_conn::open_serial;
+#[cfg(unix)]
 use comtool_core::SerialParams;
 use comtool_term::{CjkOffset, FontSet, RasterMetrics, build_frame, ink_center_em, rasterize};
 
