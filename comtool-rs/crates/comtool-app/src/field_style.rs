@@ -162,6 +162,60 @@ const CLASSIC_LINE: egui::Color32 = egui::Color32::from_rgb(0xa0, 0xa0, 0xa0);
 const CLASSIC_ARROW: egui::Color32 = egui::Color32::from_rgb(0x40, 0x40, 0x40);
 /// Fluent 数字框调节箭头色（`shot-cs-term-font.png` 实测核心像素 `#303030`）。
 const FLUENT_ARROW: egui::Color32 = egui::Color32::from_rgb(0x30, 0x30, 0x30);
+/// egui 将滚轮一行折算为 40 点（`InputOptions::line_scroll_speed` 默认值）；
+/// 触控板逐点累计，满一档折算一次。
+const WHEEL_NOTCH_POINTS: f32 = 40.0;
+
+/// 触控板滚轮按点数累计到整档；余量保留到下一帧，慢速滑动不丢步。
+fn wheel_points_to_steps(acc: f32, delta: f32) -> (f32, i32) {
+    let acc = acc + delta;
+    if acc >= WHEEL_NOTCH_POINTS {
+        (acc - WHEEL_NOTCH_POINTS, 1)
+    } else if acc <= -WHEEL_NOTCH_POINTS {
+        (acc + WHEEL_NOTCH_POINTS, -1)
+    } else {
+        (acc, 0)
+    }
+}
+
+/// 指针位于控件矩形内且未被其它图层遮挡（`rect_contains_pointer` 已含图层判断）。
+fn pointer_over_self(ui: &egui::Ui, rect: egui::Rect) -> bool {
+    ui.rect_contains_pointer(rect)
+}
+
+/// 本帧滚轮增量折算为档数：鼠标滚轮每个事件一档，触控板按点数累积。
+fn wheel_steps(ui: &mut egui::Ui, id: egui::Id) -> i32 {
+    let mut line_steps = 0i32;
+    let mut points = 0.0;
+    ui.input(|i| {
+        for event in &i.events {
+            if let egui::Event::MouseWheel { unit, delta, .. } = event {
+                match unit {
+                    egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => {
+                        line_steps += delta.y.signum() as i32;
+                    }
+                    egui::MouseWheelUnit::Point => points += delta.y,
+                }
+            }
+        }
+    });
+    let steps = if line_steps != 0 {
+        line_steps
+    } else if points != 0.0 {
+        let acc_id = id.with("wheel");
+        let acc = ui.data(|d| d.get_temp::<f32>(acc_id).unwrap_or(0.0));
+        let (acc, steps) = wheel_points_to_steps(acc, points);
+        ui.data_mut(|d| d.insert_temp(acc_id, acc));
+        steps
+    } else {
+        0
+    };
+    if steps != 0 {
+        // 数字框已处理该滚轮事件，不再交给父级滚动区域。
+        ui.input_mut(|i| i.smooth_scroll_delta.y = 0.0);
+    }
+    steps
+}
 
 /// 数字框数值类型：文本格式化、解析、按步进增减与范围钳制。
 pub(crate) trait Numeric: Copy + PartialOrd {
@@ -304,24 +358,31 @@ pub(crate) fn numeric_field<T: Numeric>(
 
     let up = ui.interact(up_rect, response.id.with("up"), egui::Sense::click());
     let down = ui.interact(down_rect, response.id.with("down"), egui::Sense::click());
-    let mut stepped = false;
-    if up.clicked() {
-        *value = value.stepped(cfg.step, true).clamped(cfg.min, cfg.max);
-        response.mark_changed();
-        stepped = true;
-    }
-    if down.clicked() {
-        *value = value.stepped(cfg.step, false).clamped(cfg.min, cfg.max);
-        response.mark_changed();
-        stepped = true;
-    }
-    if stepped {
-        // 丢弃编辑中的旧文本，下一帧显示新值。
-        ui.data_mut(|d| d.remove_temp::<String>(edit_id));
-        ui.ctx().request_repaint();
-    }
 
     let focused = ui.memory(|m| m.has_focus(edit_id));
+
+    // C# `NumericUpDown`：按钮、键盘 ↑/↓ 与滚轮均可调节。
+    // 键盘只在值区获得焦点时生效；先消费按键，避免 `TextEdit` 把光标移到行首/行尾。
+    let mut steps = 0i32;
+    if up.clicked() {
+        steps += 1;
+    }
+    if down.clicked() {
+        steps -= 1;
+    }
+    if focused {
+        let (up_n, down_n) = ui.input_mut(|i| {
+            (
+                i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+            )
+        });
+        steps += up_n as i32 - down_n as i32;
+    }
+    if steps == 0 && pointer_over_self(ui, rect) {
+        steps = wheel_steps(ui, edit_id);
+    }
+
     let painter = ui.painter().clone();
     let radius = if cfg.classic {
         egui::CornerRadius::ZERO
@@ -436,8 +497,23 @@ pub(crate) fn numeric_field<T: Numeric>(
             response.mark_changed();
         }
     }
+
+    if steps != 0 {
+        let before = *value;
+        for _ in 0..steps.unsigned_abs() {
+            *value = value
+                .stepped(cfg.step, steps > 0)
+                .clamped(cfg.min, cfg.max);
+        }
+        if *value != before {
+            response.mark_changed();
+        }
+        // 丢弃编辑中的旧文本（含无效输入），下一帧显示当前值。
+        ui.data_mut(|d| d.remove_temp::<String>(edit_id));
+        ui.ctx().request_repaint();
+    }
     if edit.has_focus() {
-        if !stepped {
+        if steps == 0 {
             ui.data_mut(|d| d.insert_temp(edit_id, text));
         }
     } else {
@@ -451,7 +527,7 @@ pub(crate) fn numeric_field<T: Numeric>(
 
 #[cfg(test)]
 mod tests {
-    use super::Numeric;
+    use super::{Numeric, wheel_points_to_steps};
 
     #[test]
     fn integer_numeric_clamps_and_parses() {
@@ -471,5 +547,15 @@ mod tests {
         assert_eq!(14.5f64.stepped(0.5, true), 15.0);
         assert_eq!(8.0f64.stepped(0.5, false), 7.5);
         assert_eq!(60.0f64.clamped(8.0, 48.0), 48.0);
+    }
+
+    #[test]
+    fn wheel_points_accumulate_to_whole_notches() {
+        assert_eq!(wheel_points_to_steps(0.0, 30.0), (30.0, 0));
+        assert_eq!(wheel_points_to_steps(30.0, 20.0), (10.0, 1));
+        assert_eq!(wheel_points_to_steps(0.0, -55.0), (-15.0, -1));
+        assert_eq!(wheel_points_to_steps(-15.0, 15.0), (0.0, 0));
+        assert_eq!(wheel_points_to_steps(0.0, 20.0), (20.0, 0));
+        assert_eq!(wheel_points_to_steps(20.0, 20.0), (0.0, 1));
     }
 }
