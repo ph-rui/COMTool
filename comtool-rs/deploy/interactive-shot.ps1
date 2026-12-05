@@ -21,6 +21,7 @@ param(
     [string]$Size = "",
     [string]$Find = "",
     [string]$ShiftRightClick = "",
+    [string]$Click = "",
     [switch]$Zmodem
 )
 
@@ -78,6 +79,13 @@ public class W32 {
     public static void LClick(int x, int y) {
         SetCursorPos(x, y); System.Threading.Thread.Sleep(250);
         mouse_event(0x2, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(80);
+        mouse_event(0x4, 0, 0, 0, UIntPtr.Zero);
+    }
+    public static void DblClick(int x, int y) {
+        SetCursorPos(x, y); System.Threading.Thread.Sleep(250);
+        mouse_event(0x2, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(60);
+        mouse_event(0x4, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(70);
+        mouse_event(0x2, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(60);
         mouse_event(0x4, 0, 0, 0, UIntPtr.Zero);
     }
     public static void ShiftRClick(int x, int y) {
@@ -253,6 +261,26 @@ if ($hwnd -ne [IntPtr]::Zero) {
         Start-Sleep -Seconds 1
         [void][W32]::SetCursorPos(5, 5)
         W ("find query: $Find")
+    }
+    if ($Click) {
+        $parts = $Click.Split(',')
+        if ($parts.Length -ge 2) {
+            $pt3 = New-Object W32+P
+            [void][W32]::ClientToScreen($hwnd, [ref]$pt3)
+            $kx = $pt3.X + [int]$parts[0]
+            $ky = $pt3.Y + [int]$parts[1]
+            $count = 1
+            if ($parts.Length -ge 3) { $count = [int]$parts[2] }
+            if ($count -ge 2) {
+                [W32]::DblClick($kx, $ky)
+            } else {
+                [W32]::LClick($kx, $ky)
+            }
+            W ("click ${kx},${ky} count=$count")
+            Start-Sleep -Milliseconds 700
+            [void][W32]::SetCursorPos(5, 5)
+            Start-Sleep -Seconds 1
+        }
     }
     if ($ShiftRightClick) {
         $parts = $ShiftRightClick.Split(',')
