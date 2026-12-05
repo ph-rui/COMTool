@@ -49,6 +49,19 @@ const MORE_SIGNAL_ITEMS: [&str; 14] = [
     "SIGQUIT（注销）",
 ];
 
+/// 子菜单标签（对齐 C# `SyntaxHighlightMenuItems`）。
+pub(crate) fn scheme_label(scheme: HighlightScheme) -> &'static str {
+    match scheme {
+        HighlightScheme::Default => "默认",
+        HighlightScheme::ErrorWarning => "错误/警告/成功关键字",
+        HighlightScheme::UnixShell => "Unix shell 脚本",
+        HighlightScheme::Cisco => "Cisco（网络配置）",
+        HighlightScheme::Sql => "SQL 语法",
+        HighlightScheme::Standard => "标准关键字",
+        HighlightScheme::PerLine => "逐行",
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Copy,
@@ -180,7 +193,7 @@ pub fn build(state: &State) -> Vec<Entry> {
             .iter()
             .map(|&scheme| {
                 checkable(
-                    crate::app_menu::scheme_label(scheme),
+                    scheme_label(scheme),
                     scheme == state.scheme,
                     Some(Action::SetScheme(scheme)),
                 )

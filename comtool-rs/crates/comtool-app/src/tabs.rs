@@ -83,6 +83,10 @@ pub struct Tab {
     pub monitor_enabled: bool,
     /// SSH 首次连上后已自动切到浏览器页（只做一次）。
     pub ssh_browser_auto_opened: bool,
+    /// 串口参数快照：标签右键「Reconnect now」按此重新打开（C# `SerialTabState.Config`）。
+    pub serial: Option<comtool_core::SerialParams>,
+    /// 标签已分离为独立窗口（C# `_detachedTabs`）：主窗口标签条与内容区跳过该标签。
+    pub detached: bool,
 }
 
 impl Tab {
@@ -112,6 +116,8 @@ impl Tab {
             sftp: None,
             monitor_enabled: false,
             ssh_browser_auto_opened: false,
+            serial: None,
+            detached: false,
         }
     }
 

@@ -59,10 +59,14 @@ pub const TAB_PAD_R: f32 = 8.0;
 pub const STATUS_H: f32 = 34.0;
 /// 中央区左内边距（C# ContentArea Margin="32,0,0,0"）。
 pub const CONTENT_MARGIN_L: f32 = 32.0;
-/// 按侧栏页返回内容列左内边距（C# `ApplySidebarMode`：SSH 浏览器页
-/// `ContentArea.Margin=0`，其余页 32；`MainWindow.axaml.cs:4156`）。
-pub fn content_left_margin(tab: SidebarTab) -> f32 {
-    if tab == SidebarTab::SshBrowser {
+/// 侧栏折叠时中央区左内边距（C# `ApplySidebarMode`：`ContentArea.Margin=8`）。
+pub const CONTENT_MARGIN_COLLAPSED: f32 = 8.0;
+/// 按侧栏状态返回内容列左内边距（C# `ApplySidebarMode`：折叠为 8px；
+/// SSH 浏览器页 0；其余页 32；`MainWindow.axaml.cs:4149-4162`）。
+pub fn content_left_margin(tab: SidebarTab, sidebar_visible: bool) -> f32 {
+    if !sidebar_visible {
+        CONTENT_MARGIN_COLLAPSED
+    } else if tab == SidebarTab::SshBrowser {
         0.0
     } else {
         CONTENT_MARGIN_L
@@ -399,6 +403,10 @@ pub struct ComtoolApp {
     pub pinned: bool,
     /// 侧栏宽度（C# `_sidebarWidth`，260–360，持久化到 `sessionSidebar.width`）。
     pub sidebar_width: f32,
+    /// 侧栏内容面板是否展开；折叠时只留 40px 轨道（C# `_sidebarVisible`）。
+    pub sidebar_visible: bool,
+    /// 正在拖动换位的标签 id；None = 未拖拽（C# r67 标签拖动）。
+    tab_drag: Option<u64>,
     /// 分隔条拖拽起点宽度；None = 未拖拽。
     splitter_drag_start: Option<f32>,
     /// 标题栏 logo 纹理（懒加载；窗口图标另由 eframe 设置）。
@@ -510,6 +518,7 @@ impl ComtoolApp {
             .session_sidebar
             .width
             .clamp(SIDEBAR_MIN_W as u32, SIDEBAR_MAX_W as u32) as f32;
+        let sidebar_visible = cfg.session_sidebar.visible;
         let (ports, ports_scan_succeeded) = match try_list_serial_ports() {
             Ok(ports) => (ports, true),
             Err(_) => (Vec::new(), false),
@@ -537,6 +546,8 @@ impl ComtoolApp {
             theme,
             pinned: false,
             sidebar_width,
+            sidebar_visible,
+            tab_drag: None,
             splitter_drag_start: None,
             logo_texture: None,
             applied_skin: None,
@@ -685,29 +696,167 @@ impl ComtoolApp {
     }
 
     /// 处理终端 Shift+右键菜单的动作（C# `OpenTerminalContextMenu` 的已接通项）。
+    /// 绘制所有已脱离的标签窗口（C# `ShowDetachedTab`：850×500，最小 500×320）。
+    /// 每帧用 `show_viewport_immediate` 渲染；关闭窗口时回到标签条并选中。
+    fn draw_detached_tabs(&mut self, ctx: &egui::Context) {
+        let indices: Vec<usize> = (0..self.tabs.len())
+            .filter(|&i| self.tabs[i].detached)
+            .collect();
+        for idx in indices {
+            if idx >= self.tabs.len() || !self.tabs[idx].detached {
+                continue;
+            }
+            let tab_id = self.tabs[idx].id;
+            let title = self.tabs[idx].title.clone();
+            let viewport_id =
+                egui::ViewportId::from_hash_of(format!("comtool_detached_{tab_id}"));
+            let builder = egui::ViewportBuilder::default()
+                .with_title(title)
+                .with_inner_size([850.0, 500.0])
+                .with_min_inner_size([500.0, 320.0])
+                .with_resizable(true);
+            let mut close_requested = false;
+            ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
+                if ctx.input(|i| i.viewport().close_requested()) {
+                    close_requested = true;
+                    return;
+                }
+                let style = ctx.style_of(ctx.theme());
+                let frame =
+                    egui::Frame::central_panel(&style).inner_margin(egui::Margin::ZERO);
+                let draw_ctx = ctx.clone();
+                egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+                    self.draw_tab_terminal(&draw_ctx, ui, idx, false);
+                });
+            });
+            if close_requested {
+                self.reattach_detached(idx);
+            }
+        }
+    }
+
+    /// 绘制一个标签的终端区（主窗口与分离窗口共用）。`with_find` 为假时
+    /// 不读写主窗口的查找状态，避免分离窗口抢走活动标签的查找索引。
+    fn draw_tab_terminal(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        idx: usize,
+        with_find: bool,
+    ) {
+        let input_enabled = !self.keyboard_captured();
+        // Ctrl+滚轮字号缩放（C# TerminalFontSize 8–48、±1、全局、写 config）
+        let mut term_zoom: Option<i32> = None;
+        let can_record = self.macro_recording.is_some()
+            || (self.macro_recording.is_none() && self.macro_execution.is_none());
+        let menu_state = self
+            .tabs
+            .get(idx)
+            .map(|t| crate::term_menu::State {
+                has_selection: t.sel.is_some(),
+                live: matches!(t.status, ConnStatus::Open),
+                zmodem_active: t.zmodem.is_active(),
+                macro_count: self.macros.len(),
+                can_record,
+                scheme: self.highlight_scheme,
+                encoding: self.cfg.encoding.clone(),
+            })
+            .unwrap_or_else(|| crate::term_menu::State {
+                has_selection: false,
+                live: false,
+                zmodem_active: false,
+                macro_count: self.macros.len(),
+                can_record,
+                scheme: self.highlight_scheme,
+                encoding: self.cfg.encoding.clone(),
+            });
+        let mut menu_actions = Vec::new();
+        if let Some(tab) = self.tabs.get_mut(idx) {
+            let highlights = if with_find {
+                if self.find.tab_id != Some(tab.id) {
+                    self.find.tab_id = Some(tab.id);
+                    if self.find.open {
+                        self.find.refresh(&mut tab.term);
+                    }
+                }
+                self.find.highlight_rows(&tab.term)
+            } else {
+                Vec::new()
+            };
+            let hl = crate::term_view::Highlights {
+                rows: &highlights,
+                hit: self.theme.search_hit,
+                current: self.theme.search_current,
+            };
+            // 录制旁路：只有目标 tab 仍是活动 tab 时才采集输入。
+            let recording = self
+                .macro_recording
+                .as_ref()
+                .is_some_and(|r| r.target_tab_id == tab.id);
+            let record = if recording {
+                self.macro_recording.as_mut().map(|r| &mut r.recorder)
+            } else {
+                None
+            };
+            crate::term_view::draw_term(
+                ctx,
+                ui,
+                tab,
+                &self.fonts,
+                input_enabled,
+                &hl,
+                record,
+                &mut term_zoom,
+                &menu_state,
+                &mut menu_actions,
+            );
+        }
+        for action in std::mem::take(&mut menu_actions) {
+            self.apply_term_menu_action_at(ctx, idx, action);
+        }
+        if let Some(step) = term_zoom {
+            self.zoom_terminal_font(step);
+        }
+    }
+
     pub fn apply_term_menu_action(
         &mut self,
         ctx: &egui::Context,
         action: crate::term_menu::Action,
     ) {
+        self.apply_term_menu_action_at(ctx, self.active, action);
+    }
+
+    /// 按标签下标执行终端菜单动作（分离窗口用自己的标签下标）。
+    pub fn apply_term_menu_action_at(
+        &mut self,
+        ctx: &egui::Context,
+        idx: usize,
+        action: crate::term_menu::Action,
+    ) {
         use crate::term_menu::Action;
         match action {
             Action::Copy => {
-                if let Some(tab) = self.tabs.get_mut(self.active)
+                if let Some(tab) = self.tabs.get_mut(idx)
                     && let Some(text) = tab.selection_text()
                 {
                     ctx.copy_text(text);
                 }
             }
             Action::CopyAll => {
-                if let Some(text) = self.tabs.get_mut(self.active).map(|tab| tab.copy_all_text()) {
+                if let Some(text) = self.tabs.get_mut(idx).map(|tab| tab.copy_all_text()) {
                     ctx.copy_text(text);
                 }
             }
             Action::Paste => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
             }
-            Action::Find => self.find.open(),
+            Action::Find => {
+                // 查找条属于主窗口，且只查活动标签；分离窗口不打开主窗口的查找条。
+                if idx == self.active {
+                    self.find.open();
+                }
+            }
             Action::OpenFont => {
                 self.term_font_dialog = Some(crate::term_dialogs::FontDialog::from_config(self));
             }
@@ -722,16 +871,16 @@ impl ComtoolApp {
                         });
                     }
                 } else {
-                    self.start_recording();
+                    self.start_recording_for(idx);
                 }
             }
             Action::ZmodemReceive => {
-                if let Some(tab) = self.tabs.get_mut(self.active) {
+                if let Some(tab) = self.tabs.get_mut(idx) {
                     tab.send_text("sz\r");
                 }
             }
             Action::ZmodemSend => {
-                if let Some(tab) = self.tabs.get_mut(self.active) {
+                if let Some(tab) = self.tabs.get_mut(idx) {
                     tab.send_text("rz\r");
                 }
             }
@@ -1122,10 +1271,15 @@ impl ComtoolApp {
 
     /// 开始录制：需要活动 tab，且不在录制/回放中。
     pub fn start_recording(&mut self) -> bool {
+        self.start_recording_for(self.active)
+    }
+
+    /// 为指定标签开始录制；分离窗口的终端菜单用它避免录到主窗口活动标签。
+    pub fn start_recording_for(&mut self, idx: usize) -> bool {
         if self.macro_recording.is_some() || self.macro_execution.is_some() {
             return false;
         }
-        let Some(tab) = self.tabs.get(self.active) else {
+        let Some(tab) = self.tabs.get(idx) else {
             return false;
         };
         self.macro_recording = Some(crate::macro_ui::MacroRecording {
@@ -1538,6 +1692,7 @@ impl ComtoolApp {
         self.inherit_line_ending(&mut tab);
         tab.session_id = Some(comtool_core::normalize_port_name(&port));
         tab.kind = Some(SessionKind::Serial);
+        tab.serial = Some(s.serial.clone());
         self.tabs.push(tab);
         match open_serial(&s.serial) {
             Ok(conn) => {
@@ -1551,6 +1706,149 @@ impl ComtoolApp {
             }
         }
         self.active = idx;
+    }
+
+    /// 标签右键「Reconnect now」：按串口参数快照重新打开（C# `ReconnectSerialNow`）。
+    /// 已连接的标签不重连；失败记录在状态里，沿用标签原有内容。
+    pub fn reconnect_serial(&mut self, idx: usize) {
+        let Some(params) = self.tabs.get(idx).and_then(|t| t.serial.clone()) else {
+            return;
+        };
+        if self.tabs.get(idx).is_some_and(|t| matches!(t.status, ConnStatus::Open)) {
+            return;
+        }
+        let Some(tab) = self.tabs.get_mut(idx) else {
+            return;
+        };
+        if let Some(mut old) = tab.conn.take() {
+            old.close();
+        }
+        match open_serial(&params) {
+            Ok(conn) => {
+                tab.conn = Some(conn);
+                tab.sync_status();
+            }
+            Err(e) => tab.status = ConnStatus::Closed(e.to_string()),
+        }
+    }
+
+    /// 标签双击脱离：只对已连接的标签生效（C# `OnTabDoubleTapped` 的 `IsAlive`）。
+    /// 标签保留在 `tabs` 中并标记 `detached`，独立视口每帧渲染；关闭窗口时回到标签条。
+    pub fn detach_tab(&mut self, idx: usize) {
+        let Some(tab) = self.tabs.get_mut(idx) else {
+            return;
+        };
+        if tab.detached || !matches!(tab.status, ConnStatus::Open) {
+            return;
+        }
+        tab.detached = true;
+        if self.active == idx {
+            self.active = (0..self.tabs.len())
+                .find(|&i| i != idx && !self.tabs[i].detached)
+                .unwrap_or(0);
+        }
+    }
+
+    /// 标签拖动换位（C# r67 `MoveTab`）：指针落在哪个标签上就把拖动中的标签
+    /// 移到该位置，选中态跟随标签本身而不是下标。
+    fn reorder_dragged_tab(&mut self, ctx: &egui::Context, rects: &[(u64, egui::Rect)]) {
+        let Some(drag_id) = self.tab_drag else {
+            return;
+        };
+        if !ctx.input(|i| i.pointer.primary_down()) {
+            self.tab_drag = None;
+            return;
+        }
+        let Some(pos) = ctx.pointer_hover_pos().or_else(|| ctx.pointer_latest_pos()) else {
+            return;
+        };
+        let Some(&(target_id, _)) = rects.iter().find(|(_, rect)| rect.contains(pos)) else {
+            return;
+        };
+        if target_id == drag_id {
+            return;
+        }
+        let (Some(from), Some(to)) = (
+            self.tabs.iter().position(|t| t.id == drag_id),
+            self.tabs.iter().position(|t| t.id == target_id),
+        ) else {
+            self.tab_drag = None;
+            return;
+        };
+        let active_id = self.tabs.get(self.active).map(|t| t.id);
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        if let Some(id) = active_id
+            && let Some(pos) = self.tabs.iter().position(|t| t.id == id)
+        {
+            self.active = pos;
+        }
+        ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+
+    /// 关闭独立标签窗口：连接仍在线时回到标签条并选中（C# `InsertDetachedTab`），
+    /// 已断开的标签随窗口关闭而移除（C# `DisposeDetachedTab`）。
+    fn reattach_detached(&mut self, idx: usize) {
+        if idx >= self.tabs.len() || !self.tabs[idx].detached {
+            return;
+        }
+        if matches!(self.tabs[idx].status, ConnStatus::Open) {
+            self.tabs[idx].detached = false;
+            self.active = idx;
+        } else {
+            self.tabs[idx].detached = false;
+            self.close_tab(idx);
+        }
+    }
+
+    /// 侧栏轨道图标点击（C# `OnRailTabRequested`）：已展开且就在该页 → 折叠；
+    /// 否则切到该页并展开。轨道本身始终显示。
+    pub fn rail_click(&mut self, tab: SidebarTab) {
+        if self.sidebar_visible && self.sidebar_tab == tab {
+            self.set_sidebar_visible(false);
+            return;
+        }
+        self.sidebar_tab = tab;
+        if !self.sidebar_visible {
+            self.set_sidebar_visible(true);
+        }
+    }
+
+    /// SSH 浏览器轨道图标点击（C# `OnSshBrowserRequested`）：浏览器已展开 → 折叠；
+    /// 否则选中当前（或最近一个）已连接的 SSH tab 并展开浏览器页。
+    pub fn ssh_browser_click(&mut self) {
+        if self.sidebar_visible && self.sidebar_tab == SidebarTab::SshBrowser {
+            self.set_sidebar_visible(false);
+            return;
+        }
+        let current_ok = self
+            .tabs
+            .get(self.active)
+            .is_some_and(|t| crate::sftp_ui::sftp_rail_visible(Some(t)));
+        let target = if current_ok {
+            Some(self.active)
+        } else {
+            (0..self.tabs.len())
+                .find(|&i| crate::sftp_ui::sftp_rail_visible(self.tabs.get(i)))
+        };
+        let Some(idx) = target else {
+            return;
+        };
+        self.active = idx;
+        self.sidebar_tab = SidebarTab::SshBrowser;
+        if !self.sidebar_visible {
+            self.set_sidebar_visible(true);
+        }
+    }
+
+    /// 展开/折叠侧栏内容面板，并持久化 `sessionSidebar.visible`（C# `SetSidebarVisible`）。
+    pub fn set_sidebar_visible(&mut self, visible: bool) {
+        if self.sidebar_visible == visible {
+            return;
+        }
+        self.sidebar_visible = visible;
+        self.cfg.session_sidebar.visible = visible;
+        self.save_config();
     }
 
     /// 按 SSH 会话连接：无私钥且无可用已存密码（未存/解密失败）→ 弹密码重输框（T8）。
@@ -1797,6 +2095,9 @@ impl ComtoolApp {
         self.tabs
             .iter()
             .filter_map(|t| {
+                if t.detached {
+                    return None;
+                }
                 let id = t.session_id.as_ref()?;
                 let st = match &t.status {
                     ConnStatus::Open => ConnState::Open,
@@ -2821,7 +3122,8 @@ impl ComtoolApp {
         // 远程监控：消费事件、按活动标签启停轮询、同步 SFTP 开关。
         crate::monitor_ui::reconcile(self);
         // SFTP：SSH 断开后侧栏退回会话页；驱动验收钩子；取回查看器字节。
-        let rail = crate::sftp_ui::sftp_rail_visible(self.tabs.get(self.active));
+        let active_tab = self.tabs.get(self.active).filter(|t| !t.detached);
+        let rail = crate::sftp_ui::sftp_rail_visible(active_tab);
         if rail && (self.sftp_demo_tab || self.sftp_demo.is_some()) {
             // 验收钩子期间固定显示 SSH 浏览器页：连接就绪前侧栏会被回退到会话页，
             // 钩子消费完就摘除，若只在钩子存续期切换会漏掉后到的就绪时点。
@@ -2990,7 +3292,7 @@ impl ComtoolApp {
             }
         }
 
-        let has_tab = !self.tabs.is_empty();
+        let has_tab = self.tabs.iter().any(|t| !t.detached);
 
         // ── 自绘标题栏（C# RootGrid 第 0 行，35px）──
         // 无边框窗口的边缘缩放先于所有面板处理，热区只在窗口最外 5px。
@@ -3014,48 +3316,56 @@ impl ComtoolApp {
         crate::sidebar::draw_sidebar(self, ui);
 
         // ── 3px GridSplitter（C# 第 1 列；可拖拽调整侧栏宽度 260–360）──
-        let splitter_frame = egui::Frame::default().fill(self.theme.window_bg);
-        egui::Panel::left("comtool_sidebar_splitter")
-            .frame(splitter_frame)
-            .show_separator_line(false)
-            .exact_size(SPLITTER_W)
-            .show(ui, |ui| {
-                let grip = ui
-                    .interact(
-                        ui.max_rect(),
-                        ui.scope_id().with("sidebar_splitter_grip"),
-                        egui::Sense::drag(),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-                if grip.drag_started() {
-                    self.splitter_drag_start = Some(self.sidebar_width);
-                }
-                if grip.dragged()
-                    && let Some(start) = self.splitter_drag_start
-                    && self.sidebar_tab != SidebarTab::SshBrowser
-                {
-                    self.sidebar_width = (start + grip.drag_delta().x)
-                        .clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
-                }
-                if grip.drag_stopped()
-                    && let Some(start) = self.splitter_drag_start.take()
-                    && start != self.sidebar_width
-                    && self.sidebar_tab != SidebarTab::SshBrowser
-                {
-                    self.cfg.session_sidebar.width = self.sidebar_width.round() as u32;
-                    self.save_config();
-                }
-            });
+        // 侧栏折叠时 C# 把分隔条列宽设为 0（`SidebarSplitter.IsVisible = false`）。
+        if self.sidebar_visible {
+            let splitter_frame = egui::Frame::default().fill(self.theme.window_bg);
+            egui::Panel::left("comtool_sidebar_splitter")
+                .frame(splitter_frame)
+                .show_separator_line(false)
+                .exact_size(SPLITTER_W)
+                .show(ui, |ui| {
+                    let grip = ui
+                        .interact(
+                            ui.max_rect(),
+                            ui.scope_id().with("sidebar_splitter_grip"),
+                            egui::Sense::drag(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+                    if grip.drag_started() {
+                        self.splitter_drag_start = Some(self.sidebar_width);
+                    }
+                    if grip.dragged()
+                        && let Some(start) = self.splitter_drag_start
+                        && self.sidebar_tab != SidebarTab::SshBrowser
+                    {
+                        self.sidebar_width = (start + grip.drag_delta().x)
+                            .clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
+                    }
+                    if grip.drag_stopped()
+                        && let Some(start) = self.splitter_drag_start.take()
+                        && start != self.sidebar_width
+                        && self.sidebar_tab != SidebarTab::SshBrowser
+                    {
+                        self.cfg.session_sidebar.width = self.sidebar_width.round() as u32;
+                        self.save_config();
+                    }
+                });
+        }
 
         // C# `ApplySidebarMode`：SSH 浏览器（SFTP）页时 `ContentArea.Margin`
         // 清零，其余页左内边距 32px（`MainWindow.axaml.cs:4156`）。侧栏页
         // 切换会立即改变内容列起点，标签条、状态栏、查找条随之对齐。
-        let content_left = content_left_margin(self.sidebar_tab);
+        let content_left = content_left_margin(self.sidebar_tab, self.sidebar_visible);
 
         // ── 顶部 tab 条（C# TabHost：内容列内、高 36、下沿 1px 分隔线）──
-        // C# `TabHost.IsVisible="{Binding HasTabs}"`：无标签时整条隐藏，
-        // 连汉堡菜单按钮也不存在。
+        // C# `TabHost.IsVisible="{Binding HasTabs}"`：无标签时整条隐藏。
+        // C# 标签条没有应用菜单按钮，也没有标签条级右键菜单；主题/关于在
+        // 标题栏右键，宏与语法高亮在终端右键菜单与侧栏。分离到独立窗口的
+        // 标签不占标签条（C# `RemoveTabForDetach`），但仍保留在 `tabs` 中。
         let mut close_idx: Option<usize> = None;
+        let mut detach_idx: Option<usize> = None;
+        let mut reconnect_idx: Option<usize> = None;
+        let mut tab_rects: Vec<(u64, egui::Rect)> = Vec::new();
         if has_tab {
             // C# `TabBarBackgroundBrush`：深色标签条比窗口底色浅一档（#2b2b2b）。
             let tab_frame = egui::Frame::side_top_panel(ui.style())
@@ -3072,20 +3382,35 @@ impl ComtoolApp {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = TAB_RIGHT_MARGIN;
-                        crate::app_menu::menu_button(self, ui);
                         for i in 0..self.tabs.len() {
-                            draw_tab_item(self, ui, i, &mut close_idx);
+                            if self.tabs[i].detached {
+                                continue;
+                            }
+                            draw_tab_item(
+                                self,
+                                ui,
+                                i,
+                                &mut close_idx,
+                                &mut detach_idx,
+                                &mut reconnect_idx,
+                                &mut tab_rects,
+                            );
                         }
                         // M2-WP1：新建入口移至侧栏头部「＋」（C# 对齐），tab 条只留 tab。
                         // ZMODEM 进度在状态栏右列绘制（C# `MainWindow.axaml:548-576`）。
                     });
-                })
-                .response
-                .context_menu(|ui| crate::app_menu::menu_body(self, ui));
+                });
         }
         if let Some(i) = close_idx {
             self.close_tab(i);
         }
+        if let Some(i) = detach_idx {
+            self.detach_tab(i);
+        }
+        if let Some(i) = reconnect_idx {
+            self.reconnect_serial(i);
+        }
+        self.reorder_dragged_tab(&ctx, &tab_rects);
 
         // ── 底部状态栏（C# StatusBar：34px 高，位于内容列内；无 tab 时 C# 整块隐藏）──
         if has_tab {
@@ -3119,75 +3444,8 @@ impl ComtoolApp {
                 .show(ui, |ui| {
                 draw_tcp_client_bar(self, ui);
                 crate::macro_ui::draw_recording_banner(self, ui);
-                let input_enabled = !self.keyboard_captured();
-                // Ctrl+滚轮字号缩放（C# TerminalFontSize 8–48、±1、全局、写 config）
-                let mut term_zoom: Option<i32> = None;
-                let can_record = self.macro_recording.is_some()
-                    || (self.macro_recording.is_none() && self.macro_execution.is_none());
-                let menu_state = self
-                    .tabs
-                    .get(self.active)
-                    .map(|t| crate::term_menu::State {
-                        has_selection: t.sel.is_some(),
-                        live: matches!(t.status, ConnStatus::Open),
-                        zmodem_active: t.zmodem.is_active(),
-                        macro_count: self.macros.len(),
-                        can_record,
-                        scheme: self.highlight_scheme,
-                        encoding: self.cfg.encoding.clone(),
-                    })
-                    .unwrap_or_else(|| crate::term_menu::State {
-                        has_selection: false,
-                        live: false,
-                        zmodem_active: false,
-                        macro_count: self.macros.len(),
-                        can_record,
-                        scheme: self.highlight_scheme,
-                        encoding: self.cfg.encoding.clone(),
-                    });
-                let mut menu_actions = Vec::new();
-                if let Some(tab) = self.tabs.get_mut(self.active) {
-                    if self.find.tab_id != Some(tab.id) {
-                        self.find.tab_id = Some(tab.id);
-                        if self.find.open {
-                            self.find.refresh(&mut tab.term);
-                        }
-                    }
-                    let highlights = self.find.highlight_rows(&tab.term);
-                    let hl = crate::term_view::Highlights {
-                        rows: &highlights,
-                        hit: self.theme.search_hit,
-                        current: self.theme.search_current,
-                    };
-                    // 录制旁路：只有目标 tab 仍是活动 tab 时才采集输入。
-                    let recording = self
-                        .macro_recording
-                        .as_ref()
-                        .is_some_and(|r| r.target_tab_id == tab.id);
-                    let record = if recording {
-                        self.macro_recording.as_mut().map(|r| &mut r.recorder)
-                    } else {
-                        None
-                    };
-                    crate::term_view::draw_term(
-                        &ctx,
-                        ui,
-                        tab,
-                        &self.fonts,
-                        input_enabled,
-                        &hl,
-                        record,
-                        &mut term_zoom,
-                        &menu_state,
-                        &mut menu_actions,
-                    );
-                }
-                for action in std::mem::take(&mut menu_actions) {
-                    self.apply_term_menu_action(&ctx, action);
-                }
-                if let Some(step) = term_zoom {
-                    self.zoom_terminal_font(step);
-                }
+                let active = self.active;
+                self.draw_tab_terminal(&ctx, ui, active, true);
                 crate::find_ui::draw_find_bar(self, ui);
             });
         } else {
@@ -3232,6 +3490,9 @@ impl ComtoolApp {
 
         // ── SFTP 附属窗口（查看器/属性/权限，独立 viewport）──
         crate::sftp_windows::draw_sftp_windows(self, &ctx);
+
+        // ── 双击脱离的标签窗口（独立 viewport；关窗回到标签条）──
+        self.draw_detached_tabs(&ctx);
 
         // ── 关于对话框 ──
         // 关于、宏对话框与非 Windows 保存路径框都按模态处理：先铺一层透明
@@ -3736,11 +3997,15 @@ fn truncate_title(ctx: &egui::Context, text: &str, font_id: &egui::FontId, max_w
 /// 高 36、MinWidth 112、内边距左 14/右 8、右边距 2、圆角 4,4,0,0；
 /// 类型图标 13px（类型色恒定，选中不变色，C# r48）；标题 12px；
 /// 关闭钮 16×16、✕ 10px、hover 底 #d9d9d9（选中 tab 上 #5a5a5a）。
+#[allow(clippy::too_many_arguments)]
 fn draw_tab_item(
     app: &mut ComtoolApp,
     ui: &mut egui::Ui,
     i: usize,
     close_idx: &mut Option<usize>,
+    detach_idx: &mut Option<usize>,
+    reconnect_idx: &mut Option<usize>,
+    rects: &mut Vec<(u64, egui::Rect)>,
 ) {
     let tab = &app.tabs[i];
     let selected = i == app.active;
@@ -3773,7 +4038,11 @@ fn draw_tab_item(
     // C# TabItemBorder：Height 36、MinWidth 112、Padding 14,0,8,0、Margin 0,0,2,0。
     let content_w = TAB_PAD_L + icon_w + 4.0 + title_w + 6.0 + 16.0 + TAB_PAD_R;
     let w = TAB_MIN_W.max(content_w).min(240.0);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, TAB_BAR_H), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(w, TAB_BAR_H),
+        egui::Sense::click_and_drag(),
+    );
+    rects.push((tab.id, rect));
     let rounding = egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 };
     ui.painter().rect(
         rect,
@@ -3832,7 +4101,27 @@ fn draw_tab_item(
     } else if resp.clicked() {
         app.active = i;
     }
-    resp.on_hover_text(format!("{} ({:?})", tab.title, tab.status));
+    if resp.drag_started() {
+        app.tab_drag = Some(tab.id);
+    }
+    // C# `OnTabDoubleTapped`：只对已连接的标签脱离；关闭钮上的双击不算。
+    if resp.double_clicked() && !close_resp.hovered() {
+        *detach_idx = Some(i);
+    }
+    // C# 标签右键菜单：仅串口标签有「Reconnect now」，断线时启用。
+    if tab.kind == Some(SessionKind::Serial) {
+        let connected = matches!(tab.status, ConnStatus::Open);
+        resp.context_menu(|ui| {
+            if ui
+                .add_enabled(!connected, egui::Button::new("Reconnect now"))
+                .clicked()
+            {
+                *reconnect_idx = Some(i);
+                ui.close();
+            }
+        });
+    }
+    resp.on_hover_text("Double click to detach as a window");
 }
 
 /// 「＋」新建会话按钮（accent 底白字，C# SidebarAddButton 24×24 圆角 4 /
@@ -3876,26 +4165,26 @@ fn new_session_button(ui: &mut egui::Ui, app: &mut ComtoolApp, size: f32, radius
 
 /// 新建会话菜单条目（C# 空态/侧栏 MenuFlyout 同款：Serial/SSH/Telnet/TCP/Local terminal）。
 pub fn new_session_menu_items(app: &mut ComtoolApp, ui: &mut egui::Ui) {
-    if ui.button("Serial").clicked() {
+    if new_session_item(ui, '\u{f1e6}', [0x43, 0xa0, 0x47], "Serial").clicked() {
         app.dialog = NewTabDialog::default();
         app.dialog.mode = DialogMode::Serial;
         app.dialog_open = true;
         ui.close();
     }
-    if ui.button("SSH").clicked() {
+    if new_session_item(ui, '\u{f084}', [0xf0, 0xb4, 0x29], "SSH").clicked() {
         app.dialog = NewTabDialog::default();
         app.dialog.mode = DialogMode::Ssh;
         app.dialog_open = true;
         ui.close();
     }
-    if ui.button("Telnet").clicked() {
+    if new_session_item(ui, '\u{f120}', [0x00, 0x89, 0x7b], "Telnet").clicked() {
         app.dialog = NewTabDialog::default();
         app.dialog.mode = DialogMode::Telnet;
         app.dialog.telnet_port = "23".into();
         app.dialog_open = true;
         ui.close();
     }
-    if ui.button("TCP").clicked() {
+    if new_session_item(ui, '\u{f0ac}', [0xf5, 0x7c, 0x00], "TCP").clicked() {
         app.dialog = NewTabDialog::default();
         app.dialog.mode = DialogMode::Tcp;
         app.dialog.tcp_mode = "client".into();
@@ -3905,10 +4194,43 @@ pub fn new_session_menu_items(app: &mut ComtoolApp, ui: &mut egui::Ui) {
         app.dialog_open = true;
         ui.close();
     }
-    if ui.button("Local terminal").clicked() {
+    if new_session_item(ui, '\u{f108}', [0x60, 0x7d, 0x8b], "Local terminal").clicked() {
         app.open_local_terminal();
         ui.close();
     }
+}
+
+/// 菜单行：14px FontAwesome 类型图标（C# `MenuItem.Icon` 颜色）+ 正文。
+fn new_session_item(
+    ui: &mut egui::Ui,
+    glyph: char,
+    color: [u8; 3],
+    label: &str,
+) -> egui::Response {
+    use egui::text::{LayoutJob, TextFormat};
+    let mut job = LayoutJob::default();
+    job.append(
+        &glyph.to_string(),
+        0.0,
+        TextFormat {
+            font_id: egui::FontId::new(
+                14.0,
+                egui::FontFamily::Name(crate::fonts::FA_FAMILY.into()),
+            ),
+            color: egui::Color32::from_rgb(color[0], color[1], color[2]),
+            ..Default::default()
+        },
+    );
+    job.append(
+        label,
+        8.0,
+        TextFormat {
+            font_id: egui::FontId::new(13.0, egui::FontFamily::Proportional),
+            color: ui.visuals().text_color(),
+            ..Default::default()
+        },
+    );
+    ui.add(egui::Button::new(job))
 }
 
 /// 调试钩子里的服务器类型名（大小写不敏感）。
@@ -4043,10 +4365,108 @@ mod tests {
     #[test]
     fn content_margin_follows_sidebar_tab() {
         // C# `ApplySidebarMode`：SSH 浏览器页内容列贴左，其余页内缩 32px。
-        assert_eq!(super::content_left_margin(SidebarTab::SshBrowser), 0.0);
+        assert_eq!(
+            super::content_left_margin(SidebarTab::SshBrowser, true),
+            0.0
+        );
         for tab in [SidebarTab::Sessions, SidebarTab::Tools, SidebarTab::Macros] {
-            assert_eq!(super::content_left_margin(tab), CONTENT_MARGIN_L);
+            assert_eq!(super::content_left_margin(tab, true), CONTENT_MARGIN_L);
+            assert_eq!(
+                super::content_left_margin(tab, false),
+                CONTENT_MARGIN_COLLAPSED
+            );
         }
+        assert_eq!(
+            super::content_left_margin(SidebarTab::SshBrowser, false),
+            CONTENT_MARGIN_COLLAPSED
+        );
+    }
+
+    #[test]
+    fn rail_icon_toggles_panel_and_persists_visibility() {
+        let (mut app, path) = test_app();
+        assert!(app.sidebar_visible);
+        assert_eq!(app.sidebar_tab, SidebarTab::Sessions);
+
+        // 另一个图标切页并保持展开。
+        app.rail_click(SidebarTab::Tools);
+        assert!(app.sidebar_visible);
+        assert_eq!(app.sidebar_tab, SidebarTab::Tools);
+
+        // 同一个图标再次点击折叠，页面保持。
+        app.rail_click(SidebarTab::Tools);
+        assert!(!app.sidebar_visible);
+        assert_eq!(app.sidebar_tab, SidebarTab::Tools);
+        assert!(!app.cfg.session_sidebar.visible);
+        let saved = AppConfig::load(&path).unwrap();
+        assert!(!saved.session_sidebar.visible);
+
+        // 第三次点击重新展开同一页。
+        app.rail_click(SidebarTab::Tools);
+        assert!(app.sidebar_visible);
+        assert_eq!(app.sidebar_tab, SidebarTab::Tools);
+        assert!(app.cfg.session_sidebar.visible);
+    }
+
+    #[test]
+    fn ssh_browser_icon_toggles_panel() {
+        let (mut app, _path) = test_app();
+        let session = app.cfg.ssh_sessions[0].clone();
+        let mut tab = crate::tabs::Tab::new(
+            99,
+            "ssh",
+            DEFAULT_COLS,
+            DEFAULT_ROWS,
+            SCROLLBACK,
+            HighlightScheme::Default,
+        );
+        tab.kind = Some(SessionKind::Ssh);
+        tab.status = ConnStatus::Open;
+        tab.sftp = Some(crate::sftp_pane::SftpPane::new(session));
+        app.tabs.push(tab);
+        app.active = app.tabs.len() - 1;
+
+        app.ssh_browser_click();
+        assert!(app.sidebar_visible);
+        assert_eq!(app.sidebar_tab, SidebarTab::SshBrowser);
+
+        // 再点一次折叠，浏览器页保留，轨道仍在。
+        app.ssh_browser_click();
+        assert!(!app.sidebar_visible);
+        assert_eq!(app.sidebar_tab, SidebarTab::SshBrowser);
+
+        app.ssh_browser_click();
+        assert!(app.sidebar_visible);
+    }
+
+    #[test]
+    fn detached_tab_reattaches_and_dead_tab_closes() {
+        let (mut app, _path) = test_app();
+        let mut tab = crate::tabs::Tab::new(
+            77,
+            "serial",
+            DEFAULT_COLS,
+            DEFAULT_ROWS,
+            SCROLLBACK,
+            HighlightScheme::Default,
+        );
+        tab.kind = Some(SessionKind::Serial);
+        tab.status = ConnStatus::Open;
+        app.tabs.push(tab);
+        app.active = 0;
+        app.detach_tab(0);
+        assert!(app.tabs[0].detached);
+        assert_eq!(app.active, 0); // 无其它标签时保留下标，主窗口显示空态
+
+        app.reattach_detached(0);
+        assert!(!app.tabs[0].detached);
+        assert_eq!(app.active, 0);
+
+        // 分离期间断线的标签，关窗即移除。
+        app.tabs[0].detached = true;
+        app.tabs[0].status = ConnStatus::Closed("gone".into());
+        app.reattach_detached(0);
+        assert!(app.tabs.is_empty());
     }
 
     #[test]

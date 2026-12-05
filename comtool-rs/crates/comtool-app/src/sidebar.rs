@@ -313,7 +313,20 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
             top: 5,
             bottom: 0,
         });
-    let panel = if app.sidebar_tab == SidebarTab::SshBrowser {
+    let panel = if !app.sidebar_visible {
+        // C# 折叠时 `Sidebar.IsVisible = true`、第 0 列宽 40：只留轨道。
+        // 沿用当前页的面板 id，展开后宽度与滚动状态不丢。
+        let id = if app.sidebar_tab == SidebarTab::SshBrowser {
+            "comtool_sftp_browser"
+        } else {
+            "comtool_sidebar"
+        };
+        egui::Panel::left(id)
+            .frame(frame)
+            .show_separator_line(false)
+            .exact_size(RAIL_W)
+            .resizable(false)
+    } else if app.sidebar_tab == SidebarTab::SshBrowser {
         let (min_w, max_w) = sftp_panel_limits(ui.available_width());
         egui::Panel::left("comtool_sftp_browser")
             .frame(frame)
@@ -351,7 +364,7 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                         ui,
                         RAIL_GLYPH_SESSIONS,
                         RAIL_COLOR_SESSIONS,
-                        app.sidebar_tab == SidebarTab::Sessions,
+                        app.sidebar_visible && app.sidebar_tab == SidebarTab::Sessions,
                         rail_bg,
                         rail_active,
                         rail_border,
@@ -359,13 +372,13 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                     .on_hover_text("会话（保存的会话列表）")
                     .clicked()
                     {
-                        app.sidebar_tab = SidebarTab::Sessions;
+                        app.rail_click(SidebarTab::Sessions);
                     }
                     if rail_button(
                         ui,
                         RAIL_GLYPH_TOOLS,
                         RAIL_COLOR_TOOLS,
-                        app.sidebar_tab == SidebarTab::Tools,
+                        app.sidebar_visible && app.sidebar_tab == SidebarTab::Tools,
                         rail_bg,
                         rail_active,
                         rail_border,
@@ -373,13 +386,13 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                     .on_hover_text("工具（网络服务器/扫描仪）")
                     .clicked()
                     {
-                        app.sidebar_tab = SidebarTab::Tools;
+                        app.rail_click(SidebarTab::Tools);
                     }
                     if rail_button(
                         ui,
                         RAIL_GLYPH_MACROS,
                         RAIL_COLOR_MACROS,
-                        app.sidebar_tab == SidebarTab::Macros,
+                        app.sidebar_visible && app.sidebar_tab == SidebarTab::Macros,
                         rail_bg,
                         rail_active,
                         rail_border,
@@ -387,7 +400,7 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                     .on_hover_text("宏（命令一键发送）")
                     .clicked()
                     {
-                        app.sidebar_tab = SidebarTab::Macros;
+                        app.rail_click(SidebarTab::Macros);
                     }
                     // C# rail 的「SSH browser」图标：只有选中 SSH tab 且已连接时出现。
                     let sftp_visible = crate::sftp_ui::sftp_rail_visible(app.tabs.get(app.active));
@@ -396,7 +409,7 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                             ui,
                             RAIL_GLYPH_SFTP,
                             RAIL_COLOR_SFTP,
-                            app.sidebar_tab == SidebarTab::SshBrowser,
+                            app.sidebar_visible && app.sidebar_tab == SidebarTab::SshBrowser,
                             rail_bg,
                             rail_active,
                             rail_border,
@@ -404,16 +417,18 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                         .on_hover_text("SSH 浏览器（SFTP 文件）")
                         .clicked()
                     {
-                        app.sidebar_tab = SidebarTab::SshBrowser;
+                        app.ssh_browser_click();
                     }
                 },
             );
-            ui.vertical(|ui| match app.sidebar_tab {
-                SidebarTab::Sessions => draw_sessions(app, ui, &sections),
-                SidebarTab::Tools => draw_tools(app, ui),
-                SidebarTab::Macros => draw_macros(app, ui),
-                SidebarTab::SshBrowser => crate::sftp_ui::draw_sftp_pane(app, ui),
-            });
+            if app.sidebar_visible {
+                ui.vertical(|ui| match app.sidebar_tab {
+                    SidebarTab::Sessions => draw_sessions(app, ui, &sections),
+                    SidebarTab::Tools => draw_tools(app, ui),
+                    SidebarTab::Macros => draw_macros(app, ui),
+                    SidebarTab::SshBrowser => crate::sftp_ui::draw_sftp_pane(app, ui),
+                });
+            }
         });
     });
 }
