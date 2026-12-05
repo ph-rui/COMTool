@@ -1,10 +1,11 @@
-# UI 原生修复残余项对齐（T18–T26）
+# UI 原生修复残余项对齐（T18–T27）
 
 处理 UI 原生修复报告 §7 中仍可由代码对齐的差异：侧栏串口列表过滤、文本输入框
 聚焦边框、终端菜单（尺寸、行高、配色与子菜单箭头）、两个模态对话框的行高/尺寸
 及对话框内下拉框、数字框与复选框外观，并把输入控件样式推广到其余窗口，最后
 按 C# XAML 常量对齐宏编辑与步骤编辑对话框的内部布局。T24 补齐数字框上下调节
-按钮，T25 接入键盘 ↑/↓ 与鼠标滚轮调节，T26 对齐宏编辑列表尺寸与底行位置。
+按钮，T25 接入键盘 ↑/↓ 与鼠标滚轮调节，T26 对齐宏编辑列表尺寸与底行位置，
+T27 对齐主窗口外壳（删除应用菜单、rail 折叠、标签脱离/换位与串口右键重连）。
 其余环境项（1px 阴影、hinting、非 Windows 字体、debug 构建等）保持原披露。
 
 ## 范围与约束
@@ -233,15 +234,46 @@ C# `MacroEditorWindow.axaml` 客户区 560×400：列表外框 394×308，右列
 终端菜单以活动 tab 存在为条件，两者等价。报告 §7 原先「TCP 会话下 C# 禁用
 录制宏」的表述有误，已更正；本项无代码改动。
 
+## 主窗口外壳（T27）
+
+C# `MainWindow.axaml:244-251` 的标签条只有 `TabStripGrid` 的指针事件，没有
+应用菜单按钮，也没有标签条级右键菜单。主题与 About 在标题栏右键菜单，查找与
+语法高亮在终端右键菜单，宏入口在侧栏宏页。
+
+- 删除 `app_menu.rs`（`☰` 菜单与标签条右键菜单），`lib.rs` 移除模块声明；
+  `scheme_label` 迁入 `term_menu.rs`。
+- rail 图标点击：面板已展开且为当前页时收起，否则切页并展开
+  （C# `OnRailTabRequested`）；SSH 浏览器图标在浏览器页已展开时收起，否则
+  选中当前或最近一个已连接 SSH 标签并展开（C# `OnSshBrowserRequested`）。
+  rail 高亮仅在面板展开且该页选中时出现。
+- 折叠时侧栏只保留 40px 轨道，隐藏 3px 分隔条，内容列左距 32→8
+  （C# `ApplySidebarMode`）；`sessionSidebar.visible` 读入并写回配置。
+- 标签双击脱离为独立窗口（850×500，min 500×320）；关窗时在线标签回到标签条
+  并选中，断线标签移除。独立窗口用 `show_viewport_immediate` 渲染，终端绘制
+  与主窗口共用；查找条只作用于主窗口活动标签。
+- 标签拖动换位；标签 tooltip 改为 “Double click to detach as a window”；
+  串口标签右键 “Reconnect now” 在断线时启用（C# r67）。
+- 新建会话菜单补 14px FontAwesome 类型图标与固定颜色（串口 `f1e6` `#43a047`、
+  SSH `f084` `#f0b429`、Telnet `f120` `#00897b`、TCP `f0ac` `#f57c00`、
+  本地 `f108` `#607d8b`）。
+
+实测（VM 会话 1，1038×730）：`shot-t27-tabbar.png` 标签条无菜单按钮；
+`shot-t27-rail-collapsed.png` 折叠后 rail 0–39 为 `#e6e6e6`、内容列起点 48；
+`shot-t27-sftp-collapsed.png` 与 `shot-t27-sftp-reopened.png` 验证 SSH 浏览器
+图标点击收起/再展开；`shot-t27-detach.png` 双击标签后主窗口空态，SHA-256 与
+T15 空态截图相同。拖动换位、脱离窗口内容与串口右键菜单启用态未采集截图，
+由代码与单测核对。
+
 ## 验证
 
-- 本机 `cargo test --workspace`：53 个测试目标、582 项通过、0 失败。
+- 本机 `cargo test --workspace`：53 个测试目标、585 项通过、0 失败。
 - 本机 `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
 - VM `cargo build -p comtool-app`：T18–T21 产物 84,942,336 B（2026-12-05 13:55:03）；
   T22 产物 84,965,376 B（2026-12-05 16:55:49）；T23 产物 84,974,592 B
   （2026-12-05 17:50:23）；T24 产物 85,022,720 B（2026-12-05 18:27:58）；
   T25 产物 85,030,912 B（2026-12-05 18:58:39）；T26 产物 85,030,912 B
-  （2026-12-05 22:29:38）。六次 rc=0，无 `warning`。部署路径
+  （2026-12-05 22:29:38）；T27 产物 84,896,256 B（2026-12-05 23:12:44）。
+  七次 rc=0，无 `warning`。部署路径
   `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`。
 - 截图（VM 会话 1，1038×730）：
   - `shot-t20d-term-menu.png`：菜单 232×616，底色/边框/分隔线与 C# 一致，
@@ -262,6 +294,11 @@ C# `MacroEditorWindow.axaml` 客户区 560×400：列表外框 394×308，右列
     （14.5→16→13.5→14.5→12.5）。
   - `shot-t26d.png`、`crop-t26-macro-edit.png`：T26 宏编辑列表终版与
     C#/Rust 客户区左右对照。
+  - `shot-t27-tabbar.png`、`shot-t27-rail-collapsed.png`：T27 标签条无菜单按钮；
+    点击会话 rail 图标折叠为 40px 轨道。
+  - `shot-t27-sftp-collapsed.png`、`shot-t27-sftp-reopened.png`：T27 SFTP 图标
+    点击收起与再次展开。
+  - `shot-t27-detach.png`：T27 双击标签脱离后主窗口空态。
   - `shot-t18-find.png`：查找输入框 2px `#0078d7` 聚焦边框。
   - `shot-t18-serial-filter.png`：配置含 COM202/COM9/COM210，扫描成功时仅显示
     COM202/COM210。
