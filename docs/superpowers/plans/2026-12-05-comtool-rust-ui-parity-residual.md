@@ -1,8 +1,8 @@
-# UI 原生修复残余项对齐（T18）
+# UI 原生修复残余项对齐（T18–T19）
 
 处理 UI 原生修复报告 §7 中仍可由代码对齐的三项：侧栏串口列表过滤、文本输入框
-聚焦边框、终端菜单与两个模态对话框的行高/尺寸。其余环境项（1px 阴影、hinting、
-非 Windows 字体、debug 构建等）保持原披露。
+聚焦边框、终端菜单（尺寸、行高与配色）与两个模态对话框的行高/尺寸。其余环境项
+（1px 阴影、hinting、非 Windows 字体、debug 构建等）保持原披露。
 
 ## 范围与约束
 
@@ -45,15 +45,19 @@ v.selection.stroke = egui::Stroke::new(2.0, rgb(0x0078d7));
 
 ## 终端菜单
 
-C# Fluent 菜单实测外框 230×615px、项中心距 30px、分隔线两侧相邻项中心距 39px。
-调整 `term_menu.rs`：
+C# Fluent 菜单像素实测外框 232×615px（左/右/上边框 `#747474`）、项中心距 30px、
+分隔线两侧相邻项中心距 39px。调整 `term_menu.rs`：
 
-- 内容宽 216（egui `Frame::popup` 内边距 6 + 1px 边框 → 外框约 230）。
+- 内容宽 218（egui `Frame::popup` 内边距 6 + 1px 边框 → 外框 232）。
 - `item_spacing.y = 0`、`interact_size.y = 30`，按钮自身最小高度即 30。
-- 分隔线上下各补 1px，使分隔线造成的间距达到 C# 的 39px。
+- 分隔线改为自绘 1px `#919191`，左右各缩进 12px，上方留 5px、下方留 3px，
+  使相邻项中心距为 39px 且分隔线落在 C# 的行间位置。
+- 弹层单独设置 `Frame::popup` 的底色 `#f2f2f2`、边框 `#747474`、圆角 4，
+  不改全局 `window_fill`，其余界面不受影响。
 
-实测（1038×730）：外框 x 600–829、y 100–715，即 230×616；各文字行中心与 C#
-偏差 ≤3.5px，分隔线与末项偏差 ≤1px。
+实测（1038×730）：外框 x 600–831、y 100–715，即 232×616（C# 232×615）；
+19 个文字行中心与 C# 偏差 ≤1px，4 条分隔线偏差 1px，分隔线左右端点 x 613/818
+与 C# 相同。
 
 ## 字体设置与实时终端重配置对话框
 
@@ -81,10 +85,10 @@ C# 源码出处：
 - 本机 `cargo test --workspace`：53 个测试目标、579 项通过、0 失败。
 - 本机 `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
 - VM `cargo build -p comtool-app`：rc=0，无 `warning`；部署产物
-  `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`，84,945,920 B，
-  2026-12-05 13:11:23。
+  `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`，84,947,456 B，
+  2026-12-05 13:22:53。
 - 截图（VM 会话 1，1038×730）：
-  - `shot-t18f-term-menu.png`：菜单 230×616。
+  - `shot-t19c-term-menu.png`：菜单 232×616，底色/边框/分隔线与 C# 一致。
   - `shot-t18-term-font.png`：字体对话框客户区内容 420×201。
   - `shot-t18-term-settings.png`：重配置对话框客户区内容 560×279。
   - `shot-t18-find.png`：查找输入框 2px `#0078d7` 聚焦边框。
