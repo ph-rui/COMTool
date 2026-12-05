@@ -3,8 +3,9 @@
 //!
 //! egui 的下拉框、数字框与文本框复用 `Button`/`WidgetVisuals` 的填充与描边，
 //! 复选框填充取 `widgets.*.bg_fill` 且勾选线与文字同色，无法只改勾选色。
-//! 因此这里用闭包内临时替换 `Visuals` 的方式改输入控件，并在退出时恢复，
-//! 不影响同一窗口内的普通按钮及其余界面。
+//! 因此这里用闭包内临时替换 `Visuals` 的方式改下拉框与文本框，并在退出时恢复，
+//! 不影响同一窗口内的普通按钮及其余界面；复选框、单选项与带上下调节按钮的
+//! 数字框则整体自绘。
 
 /// 输入类控件边框色（C# Fluent 截图像素实测 `#666666`）。
 pub(crate) const FIELD_BORDER: egui::Color32 = egui::Color32::from_rgb(0x66, 0x66, 0x66);
@@ -141,4 +142,334 @@ pub(crate) fn radio_row(ui: &mut egui::Ui, checked: bool, text: &str) -> egui::R
         color,
     );
     resp
+}
+
+// ---------------------------------------------------------------------------
+// 数字框：C# `NumericUpDown`
+// ---------------------------------------------------------------------------
+
+/// C# 默认 Fluent 数字框右侧单个调节按钮的宽度（`shot-cs-term-font.png` 实测 34）。
+const FLUENT_BTN_W: f32 = 34.0;
+/// C# 默认 Fluent 数字框高度。
+const FLUENT_HEIGHT: f32 = 32.0;
+/// C# 服务器窗口 `ClassicNum` 数字框高度与右侧按钮列宽（`ServersManagementWindow.axaml`）。
+const CLASSIC_HEIGHT: f32 = 22.0;
+const CLASSIC_COL_W: f32 = 18.0;
+/// `ClassicNum` 外框与按钮列配色（同上 XAML：`#7a7a7a` / `#e1e1e1` / `#a0a0a0` / `#404040`）。
+const CLASSIC_BORDER: egui::Color32 = egui::Color32::from_rgb(0x7a, 0x7a, 0x7a);
+const CLASSIC_COL_BG: egui::Color32 = egui::Color32::from_rgb(0xe1, 0xe1, 0xe1);
+const CLASSIC_LINE: egui::Color32 = egui::Color32::from_rgb(0xa0, 0xa0, 0xa0);
+const CLASSIC_ARROW: egui::Color32 = egui::Color32::from_rgb(0x40, 0x40, 0x40);
+/// Fluent 数字框调节箭头色（`shot-cs-term-font.png` 实测核心像素 `#303030`）。
+const FLUENT_ARROW: egui::Color32 = egui::Color32::from_rgb(0x30, 0x30, 0x30);
+
+/// 数字框数值类型：文本格式化、解析、按步进增减与范围钳制。
+pub(crate) trait Numeric: Copy + PartialOrd {
+    fn to_text(self) -> String;
+    fn parse_text(text: &str) -> Option<Self>;
+    fn stepped(self, step: Self, up: bool) -> Self;
+    fn clamped(self, min: Self, max: Self) -> Self;
+}
+
+macro_rules! impl_int_numeric {
+    ($($t:ty),* $(,)?) => {$(
+        impl Numeric for $t {
+            fn to_text(self) -> String {
+                self.to_string()
+            }
+
+            fn parse_text(text: &str) -> Option<Self> {
+                text.trim().parse().ok()
+            }
+
+            fn stepped(self, step: Self, up: bool) -> Self {
+                if up {
+                    self.saturating_add(step)
+                } else {
+                    self.saturating_sub(step)
+                }
+            }
+
+            fn clamped(self, min: Self, max: Self) -> Self {
+                self.max(min).min(max)
+            }
+        }
+    )*};
+}
+
+impl_int_numeric!(u16, u32, i32);
+
+impl Numeric for f64 {
+    fn to_text(self) -> String {
+        // C# 字体对话框整数显示为 `14`、半磅显示为 `14.5`。
+        if self.fract().abs() < 1e-9 {
+            format!("{self:.0}")
+        } else {
+            format!("{self:.1}")
+        }
+    }
+
+    fn parse_text(text: &str) -> Option<Self> {
+        text.trim().replace(',', ".").parse().ok()
+    }
+
+    fn stepped(self, step: Self, up: bool) -> Self {
+        let v = if up { self + step } else { self - step };
+        (v * 10.0).round() / 10.0
+    }
+
+    fn clamped(self, min: Self, max: Self) -> Self {
+        self.max(min).min(max)
+    }
+}
+
+/// 数字框样式：Fluent（宏步骤、字体设置）或 `ClassicNum`（服务器窗口）。
+pub(crate) struct NumField<T> {
+    width: f32,
+    height: f32,
+    min: T,
+    max: T,
+    step: T,
+    classic: bool,
+}
+
+impl<T> NumField<T> {
+    /// C# 默认 `NumericUpDown`：32 高，右侧两个 34px 并排按钮。
+    pub(crate) fn fluent(width: f32, min: T, max: T, step: T) -> Self {
+        Self {
+            width,
+            height: FLUENT_HEIGHT,
+            min,
+            max,
+            step,
+            classic: false,
+        }
+    }
+
+    /// C# `ClassicNum`：22 高，右侧 18px 列内竖排两个按钮。
+    pub(crate) fn classic(width: f32, min: T, max: T, step: T) -> Self {
+        Self {
+            width,
+            height: CLASSIC_HEIGHT,
+            min,
+            max,
+            step,
+            classic: true,
+        }
+    }
+}
+
+/// C# `NumericUpDown` 同款数字框：左侧数值可直接编辑，右侧为上下调节按钮。
+///
+/// 值区用单行 `TextEdit`（无框），键盘输入即时生效并钳制到 `[min, max]`；
+/// 失去焦点时非法文本回退为当前值。按钮按 `step` 增减，禁用态沿用调用方
+/// 的 `ui.add_enabled_ui` 上下文。
+pub(crate) fn numeric_field<T: Numeric>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    cfg: NumField<T>,
+) -> egui::Response {
+    let (rect, mut response) =
+        ui.allocate_exact_size(egui::vec2(cfg.width, cfg.height), egui::Sense::hover());
+    let edit_id = response.id.with("input");
+
+    // 几何：Fluent 两个并排按钮；ClassicNum 右侧窄列内上下两半。
+    let (value_rect, up_rect, down_rect) = if cfg.classic {
+        let col_x = rect.right() - CLASSIC_COL_W;
+        (
+            egui::Rect::from_min_max(rect.min, egui::pos2(col_x, rect.bottom())),
+            egui::Rect::from_min_max(
+                egui::pos2(col_x, rect.top()),
+                egui::pos2(rect.right(), rect.center().y),
+            ),
+            egui::Rect::from_min_max(
+                egui::pos2(col_x, rect.center().y),
+                egui::pos2(rect.right(), rect.bottom()),
+            ),
+        )
+    } else {
+        let right = rect.right();
+        (
+            egui::Rect::from_min_max(rect.min, egui::pos2(right - 2.0 * FLUENT_BTN_W, rect.bottom())),
+            egui::Rect::from_min_max(
+                egui::pos2(right - 2.0 * FLUENT_BTN_W, rect.top()),
+                egui::pos2(right - FLUENT_BTN_W, rect.bottom()),
+            ),
+            egui::Rect::from_min_max(
+                egui::pos2(right - FLUENT_BTN_W, rect.top()),
+                rect.max,
+            ),
+        )
+    };
+
+    let up = ui.interact(up_rect, response.id.with("up"), egui::Sense::click());
+    let down = ui.interact(down_rect, response.id.with("down"), egui::Sense::click());
+    let mut stepped = false;
+    if up.clicked() {
+        *value = value.stepped(cfg.step, true).clamped(cfg.min, cfg.max);
+        response.mark_changed();
+        stepped = true;
+    }
+    if down.clicked() {
+        *value = value.stepped(cfg.step, false).clamped(cfg.min, cfg.max);
+        response.mark_changed();
+        stepped = true;
+    }
+    if stepped {
+        // 丢弃编辑中的旧文本，下一帧显示新值。
+        ui.data_mut(|d| d.remove_temp::<String>(edit_id));
+        ui.ctx().request_repaint();
+    }
+
+    let focused = ui.memory(|m| m.has_focus(edit_id));
+    let painter = ui.painter().clone();
+    let radius = if cfg.classic {
+        egui::CornerRadius::ZERO
+    } else {
+        // C# Fluent 控件默认 4px 圆角（`shot-cs-term-font.png` 角部实测偏移 3px）。
+        egui::CornerRadius::same(4)
+    };
+    let (border, border_w) = if cfg.classic {
+        (CLASSIC_BORDER, 1.0)
+    } else if focused {
+        (CHECK_BLUE, 2.0)
+    } else {
+        (FIELD_BORDER, 1.0)
+    };
+    // 先铺底与按钮列，再画分隔线与箭头，最后描外框，避免列底色盖住外框。
+    painter.rect_filled(rect, radius, egui::Color32::WHITE);
+
+    let hover = egui::Color32::from_rgb(0xd8, 0xd8, 0xd8);
+    if cfg.classic {
+        painter.rect_filled(up_rect.union(down_rect), egui::CornerRadius::ZERO, CLASSIC_COL_BG);
+        for (r, resp) in [(up_rect, &up), (down_rect, &down)] {
+            if resp.hovered() || resp.is_pointer_button_down_on() {
+                painter.rect_filled(r, egui::CornerRadius::ZERO, hover);
+            }
+        }
+        painter.line_segment(
+            [
+                egui::pos2(up_rect.left(), rect.top()),
+                egui::pos2(up_rect.left(), rect.bottom()),
+            ],
+            egui::Stroke::new(1.0, CLASSIC_LINE),
+        );
+        painter.line_segment(
+            [
+                egui::pos2(up_rect.left(), rect.center().y),
+                egui::pos2(rect.right(), rect.center().y),
+            ],
+            egui::Stroke::new(1.0, CLASSIC_LINE),
+        );
+        for (r, up_arrow) in [(up_rect, true), (down_rect, false)] {
+            let c = r.center();
+            let (dy, tip) = if up_arrow { (2.0, -2.0) } else { (-2.0, 2.0) };
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    egui::pos2(c.x - 4.0, c.y + dy),
+                    egui::pos2(c.x, c.y + tip),
+                    egui::pos2(c.x + 4.0, c.y + dy),
+                ],
+                CLASSIC_ARROW,
+                egui::Stroke::NONE,
+            ));
+        }
+    } else {
+        for (r, resp) in [(up_rect, &up), (down_rect, &down)] {
+            if resp.hovered() || resp.is_pointer_button_down_on() {
+                painter.rect_filled(r, radius, hover);
+            }
+        }
+        for x in [up_rect.left(), down_rect.left()] {
+            painter.line_segment(
+                [
+                    egui::pos2(x, rect.top() + border_w),
+                    egui::pos2(x, rect.bottom() - border_w),
+                ],
+                egui::Stroke::new(1.0, FIELD_BORDER),
+            );
+        }
+        for (r, up_arrow) in [(up_rect, true), (down_rect, false)] {
+            let c = r.center();
+            let (tip, base) = if up_arrow { (-4.0, 4.0) } else { (4.0, -4.0) };
+            painter.add(egui::Shape::line(
+                vec![
+                    egui::pos2(c.x - 8.0, c.y + base),
+                    egui::pos2(c.x, c.y + tip),
+                    egui::pos2(c.x + 8.0, c.y + base),
+                ],
+                egui::Stroke::new(1.5, FLUENT_ARROW),
+            ));
+        }
+    }
+    painter.rect_stroke(
+        rect,
+        radius,
+        egui::Stroke::new(border_w, border),
+        egui::StrokeKind::Inside,
+    );
+
+    // 值区：无框单行编辑，文本左对齐、垂直居中。
+    let mut text = if focused {
+        ui.data_mut(|d| d.get_temp::<String>(edit_id))
+    } else {
+        None
+    }
+    .unwrap_or_else(|| value.to_text());
+    let edit_rect = value_rect.shrink(1.0);
+    let edit = ui.place(
+        edit_rect,
+        egui::TextEdit::singleline(&mut text)
+            .id(edit_id)
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(3, 0)))
+            .align(egui::Align2::LEFT_CENTER)
+            .desired_width(edit_rect.width() - 2.0)
+            .min_size(egui::vec2(0.0, edit_rect.height() - 2.0))
+            .clip_text(true),
+    );
+    if edit.changed()
+        && let Some(parsed) = T::parse_text(&text)
+    {
+        let clamped = parsed.clamped(cfg.min, cfg.max);
+        if clamped != *value {
+            *value = clamped;
+            response.mark_changed();
+        }
+    }
+    if edit.has_focus() {
+        if !stepped {
+            ui.data_mut(|d| d.insert_temp(edit_id, text));
+        }
+    } else {
+        ui.data_mut(|d| d.remove_temp::<String>(edit_id));
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::SpinButton, ui.is_enabled(), value.to_text())
+    });
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Numeric;
+
+    #[test]
+    fn integer_numeric_clamps_and_parses() {
+        assert_eq!(u16::parse_text(" 65535 "), Some(65535));
+        assert_eq!(u16::parse_text("70000"), None);
+        assert_eq!(u32::MAX.stepped(1, true), u32::MAX);
+        assert_eq!(0u32.stepped(1, false), 0);
+        assert_eq!(70000u32.clamped(1, 65535), 65535);
+        assert_eq!((-5i32).clamped(1, 65535), 1);
+    }
+
+    #[test]
+    fn float_numeric_formats_like_cs() {
+        assert_eq!(14.0f64.to_text(), "14");
+        assert_eq!(14.5f64.to_text(), "14.5");
+        assert_eq!(f64::parse_text("14,5"), Some(14.5));
+        assert_eq!(14.5f64.stepped(0.5, true), 15.0);
+        assert_eq!(8.0f64.stepped(0.5, false), 7.5);
+        assert_eq!(60.0f64.clamped(8.0, 48.0), 48.0);
+    }
 }

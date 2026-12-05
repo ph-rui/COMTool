@@ -6,7 +6,7 @@
 //! 并立即应用到全部终端；「取消」直接丢弃副本（C# 同语义）。
 
 use crate::app::ComtoolApp;
-use crate::field_style::{checkbox_row, combo_chevron, with_field_style};
+use crate::field_style::{NumField, checkbox_row, combo_chevron, numeric_field, with_field_style};
 
 /// 字体族列表（C# `TerminalFontFamilies`，顺序一致）。
 pub const FONT_FAMILIES: [&str; 5] = [
@@ -115,15 +115,11 @@ pub fn draw_font_dialog(
                     });
                     ui.horizontal(|ui| {
                         ui.label("字号：");
-                        with_field_style(ui, |ui| {
-                            ui.add_sized(
-                                [118.0, 32.0],
-                                egui::DragValue::new(&mut dialog.size)
-                                    .range(FONT_SIZE_MIN..=FONT_SIZE_MAX)
-                                    .speed(0.5)
-                                    .fixed_decimals(1),
-                            );
-                        });
+                        numeric_field(
+                            ui,
+                            &mut dialog.size,
+                            NumField::fluent(120.0, FONT_SIZE_MIN, FONT_SIZE_MAX, 0.5),
+                        );
                     });
                     ui.label(
                         egui::RichText::new(

@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use comtool_core::macros::{MacroRecorder, MacroRun, MacroStep};
 
-use crate::field_style::{combo_chevron, radio_row, with_field_style};
+use crate::field_style::{NumField, combo_chevron, numeric_field, radio_row, with_field_style};
 
 /// 录制横幅固定文案（照 C#）。
 pub const RECORDING_BANNER_TEXT: &str = "● 正在录制新宏: 您在当前终端中键入的所有内容都将被保存。";
@@ -690,13 +690,11 @@ pub fn draw_step_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
                                 });
                                 ui.horizontal(|ui| {
                                     ui.label("按键之间的延迟:");
-                                    with_field_style(ui, |ui| {
-                                        ui.add_sized(
-                                            [90.0, 32.0],
-                                            egui::DragValue::new(&mut se.key_delay_ms)
-                                                .range(0..=5000),
-                                        );
-                                    });
+                                    numeric_field(
+                                        ui,
+                                        &mut se.key_delay_ms,
+                                        NumField::fluent(90.0, 0, 5000, 1),
+                                    );
                                     ui.label("ms");
                                 });
                             });
@@ -728,13 +726,11 @@ pub fn draw_step_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
                             ui.indent("macro_step_sleep", |ui| {
                                 ui.spacing_mut().item_spacing.y = 6.0;
                                 ui.horizontal(|ui| {
-                                    with_field_style(ui, |ui| {
-                                        ui.add_sized(
-                                            [120.0, 32.0],
-                                            egui::DragValue::new(&mut se.sleep_ms)
-                                                .range(0..=600_000),
-                                        );
-                                    });
+                                    numeric_field(
+                                        ui,
+                                        &mut se.sleep_ms,
+                                        NumField::fluent(120.0, 0, 600_000, 1),
+                                    );
                                     ui.label("ms");
                                 });
                             });
