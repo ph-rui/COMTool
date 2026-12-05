@@ -1,6 +1,6 @@
 # Windows 目标构建告警清理
 
-清理 UI 原生修复报告 §7 第 7 项登记的 Windows-only 告警。这些代码路径只在
+清理 UI 原生修复报告 §7 曾登记的 Windows-only 告警（原第 7 项）。这些代码路径只在
 Windows target 编译时暴露，本机 Linux `clippy -D warnings` 不覆盖。
 
 ## 范围与约束
