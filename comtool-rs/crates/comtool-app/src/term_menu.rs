@@ -1,9 +1,10 @@
 //! 终端 Shift+右键菜单（C# `OpenTerminalContextMenu`）。
 //!
 //! 结构、顺序、文案与 C# 19 项 + 4 条分隔线一致。COMTool 已实现的能力接通；
-//! RTF 复制、打印、保存到文件、输出录制、事件日志、特殊命令等仍置灰（与 C#
-//! 对不适用会话的置灰惯例一致），后续任务逐项接通。终端显示子菜单（重置输出、
-//! 清除回滚、设置标题、滚动条、全屏、只读）已接通。
+//! RTF 复制与打印仍置灰（C# 依赖 Win32 剪贴板格式与 PowerShell 打印，
+//! Rust 侧暂无等价实现），后续任务逐项处理。终端显示子菜单（重置输出、
+//! 清除回滚、设置标题、滚动条、全屏、只读）、录制终端输出、保存到文件、
+//! 事件日志已接通。
 //!
 //! 菜单内容先构造成纯数据 [`Entry`] 列表，便于单测锁定顺序与启用条件；
 //! [`show`] 只负责把数据画成 egui 菜单。
@@ -73,6 +74,9 @@ pub enum Action {
     SetScheme(HighlightScheme),
     MacroPopup,
     ToggleRecording,
+    ToggleOutputRecording,
+    SaveTranscript,
+    EventLog,
     ZmodemReceive,
     ZmodemSend,
     OpenSettings,
@@ -93,6 +97,10 @@ pub struct State {
     pub zmodem_active: bool,
     pub macro_count: usize,
     pub can_record: bool,
+    /// 该终端存在（决定「录制终端输出」「保存到文件」是否可用）。
+    pub has_tab: bool,
+    /// 该终端正在录制输出（菜单文案切换为「停止录制终端输出」）。
+    pub recording_output: bool,
     pub scheme: HighlightScheme,
     pub encoding: String,
     pub read_only: bool,
@@ -234,8 +242,22 @@ pub fn build(state: &State) -> Vec<Entry> {
         state.can_record,
         Some(Action::ToggleRecording),
     ));
-    out.push(disabled("录制终端输出到文件"));
-    out.push(item("保存到文件", Some("Ctrl+Shift+S"), false, None));
+    out.push(item(
+        if state.recording_output {
+            "停止录制终端输出"
+        } else {
+            "录制终端输出到文件"
+        },
+        None,
+        state.has_tab,
+        Some(Action::ToggleOutputRecording),
+    ));
+    out.push(item(
+        "保存到文件",
+        Some("Ctrl+Shift+S"),
+        state.live,
+        Some(Action::SaveTranscript),
+    ));
     out.push(item("打印", Some("Ctrl+Shift+P"), false, None));
     out.push(Entry::Separator);
 
@@ -283,7 +305,7 @@ pub fn build(state: &State) -> Vec<Entry> {
             )))
             .collect(),
     ));
-    out.push(disabled("事件日志"));
+    out.push(item("事件日志", None, true, Some(Action::EventLog)));
 
     out
 }
@@ -419,6 +441,8 @@ mod tests {
             zmodem_active: false,
             macro_count: 0,
             can_record: false,
+            has_tab: true,
+            recording_output: false,
             scheme: HighlightScheme::Default,
             encoding: "UTF-8".into(),
             read_only: false,
@@ -490,6 +514,9 @@ mod tests {
         assert!(find(&idle, "更改终端设置…").enabled);
         assert!(!find(&idle, "执行宏").enabled);
         assert!(!find(&idle, "录制宏").enabled);
+        assert!(find(&idle, "录制终端输出到文件").enabled, "有标签即可录制输出");
+        assert!(!find(&idle, "保存到文件").enabled, "未连接时保存置灰");
+        assert!(find(&idle, "事件日志").enabled);
 
         st.has_selection = true;
         st.live = true;
@@ -499,6 +526,7 @@ mod tests {
         assert!(find(&live, "复制").enabled);
         assert!(find(&live, "复制全部").enabled);
         assert!(find(&live, "粘贴").enabled);
+        assert!(find(&live, "保存到文件").enabled);
         assert!(find(&live, "执行宏").enabled);
         assert!(find(&live, "录制宏").enabled);
         assert!(find(&live, "使用 Zmodem 接收文件").enabled);
@@ -544,9 +572,29 @@ mod tests {
     #[test]
     fn unimplemented_items_are_disabled_but_present() {
         let entries = build(&state());
-        for label in ["复制带格式文本（RTF）", "保存到文件", "打印", "事件日志"] {
+        for label in ["复制带格式文本（RTF）", "打印"] {
             assert!(!find(&entries, label).enabled, "{label} 应置灰");
         }
+    }
+
+    #[test]
+    fn recording_label_tracks_active_recording() {
+        let idle = build(&state());
+        let record = find(&idle, "录制终端输出到文件");
+        assert_eq!(record.action, Some(Action::ToggleOutputRecording));
+        assert_eq!(find(&idle, "事件日志").action, Some(Action::EventLog));
+
+        let mut st = state();
+        st.recording_output = true;
+        let recording = build(&st);
+        assert_eq!(
+            find(&recording, "停止录制终端输出").action,
+            Some(Action::ToggleOutputRecording)
+        );
+
+        st.has_tab = false;
+        let detached = build(&st);
+        assert!(!find(&detached, "停止录制终端输出").enabled);
     }
 
     #[test]

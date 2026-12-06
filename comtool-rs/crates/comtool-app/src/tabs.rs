@@ -9,6 +9,8 @@
 use comtool_conn::{Conn, ConnStatus, LineEndingFilter, LineEndingOptions};
 use comtool_term::{CjkOffset, HighlightScheme, Key, Modifiers, Term, key_to_bytes};
 use comtool_zmodem::TransferResult;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use crate::sidebar::SessionKind;
 use crate::sftp_pane::SftpPane;
@@ -19,6 +21,13 @@ use crate::zmodem_tab::TabZmodem;
 pub struct Selection {
     pub anchor: (u16, u16), // (col, row)
     pub end: (u16, u16),
+}
+
+/// 「录制终端输出到文件」的活动记录（C# `_recordingStream` 的标签级等价物）。
+pub struct OutputRecord {
+    pub path: PathBuf,
+    file: std::fs::File,
+    pub bytes: u64,
 }
 
 impl Selection {
@@ -91,6 +100,8 @@ pub struct Tab {
     pub read_only: bool,
     /// 终端滚动条是否显示（C# 默认 16px 常显，可在「终端显示」菜单切换）。
     pub scrollbar_visible: bool,
+    /// 终端输出录制文件（C# `_recordingTerminal`/`_recordingStream`）。
+    pub output_record: Option<OutputRecord>,
 }
 
 impl Tab {
@@ -124,12 +135,54 @@ impl Tab {
             detached: false,
             read_only: false,
             scrollbar_visible: true,
+            output_record: None,
         }
     }
 
     /// 更新行尾仿真开关（不丢已扣留的 `\r`，与 C# 共享开关对象同语义）。
     pub fn set_line_ending_options(&mut self, options: LineEndingOptions) {
         self.line_ending.set_options(options);
+    }
+
+    /// 是否正在把该标签的终端输出写入文件。
+    pub fn is_recording_output(&self) -> bool {
+        self.output_record.is_some()
+    }
+
+    /// 开始录制（截断同名文件，与 C# `FileMode.Create` 一致）。
+    pub fn start_output_record(&mut self, path: &Path) -> std::io::Result<()> {
+        let file = std::fs::File::create(path)?;
+        self.output_record = Some(OutputRecord {
+            path: path.to_path_buf(),
+            file,
+            bytes: 0,
+        });
+        Ok(())
+    }
+
+    /// 停止录制并返回 (文件路径, 已写字节数)。
+    pub fn stop_output_record(&mut self) -> Option<(PathBuf, u64)> {
+        self.output_record
+            .take()
+            .map(|record| (record.path, record.bytes))
+    }
+
+    /// 把送给终端仿真的字节追加写盘；写失败时停止录制并记入运行日志。
+    pub fn record_output(&mut self, bytes: &[u8]) {
+        let mut failed = None;
+        if let Some(record) = self.output_record.as_mut() {
+            match record.file.write_all(bytes) {
+                Ok(()) => record.bytes += bytes.len() as u64,
+                Err(e) => failed = Some((record.path.clone(), e)),
+            }
+        }
+        if let Some((path, e)) = failed {
+            self.output_record = None;
+            crate::event_log::log(&format!(
+                "录制终端输出写入失败：{}（{e}）",
+                path.display()
+            ));
+        }
     }
 
     /// 复制全部：完整回滚缓冲 + 可见区的纯文本（C#「复制全部」）。
@@ -144,12 +197,23 @@ impl Tab {
         self.term.transcript()
     }
 
+    /// 「保存到文件」的文本：完整回滚缓冲 + 可见区，逐行以 `\n` 结尾
+    /// （C# `TerminalTranscript.Capture`；末尾空白行已省略）。
+    pub fn transcript_for_save(&self) -> String {
+        let mut text = self.term.transcript();
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text
+    }
+
     /// 消费连接接收队列到终端（非阻塞 drain）。返回本次写入字节数。
     ///
     /// 终端可能产生需要回写给对端的应答（Windows ConPTY 的 `ESC[6n` 光标查询，
     /// 不应答则本地 shell 不启动），在这里立刻写回。
     pub fn pump_rx(&mut self) -> usize {
         let mut n = 0usize;
+        let mut to_record: Vec<u8> = Vec::new();
         if let Some(conn) = self.conn.as_ref() {
             let rx = conn.rx();
             let mut transformed = Vec::new();
@@ -160,6 +224,7 @@ impl Tab {
                     self.line_ending.transform(&terminal, &mut transformed);
                     if !transformed.is_empty() {
                         self.term.write(&transformed);
+                        to_record.extend_from_slice(&transformed);
                         n += transformed.len();
                     }
                 }
@@ -173,6 +238,7 @@ impl Tab {
                 self.line_ending.transform(&trailing, &mut transformed);
                 if !transformed.is_empty() {
                     self.term.write(&transformed);
+                    to_record.extend_from_slice(&transformed);
                     n += transformed.len();
                 }
             }
@@ -181,6 +247,9 @@ impl Tab {
             if !replies.is_empty() {
                 conn.tx(&replies);
             }
+        }
+        if !to_record.is_empty() {
+            self.record_output(&to_record);
         }
         n
     }
@@ -208,6 +277,13 @@ impl Tab {
                 if !out.is_empty() {
                     self.term.write(&out);
                 }
+            }
+            if changed {
+                crate::event_log::log(&format!(
+                    "[{}] 连接状态：{}",
+                    self.title,
+                    status_text(&self.status)
+                ));
             }
             return changed;
         }
@@ -353,6 +429,17 @@ mod tests {
         );
     }
 
+    /// 关键字着色器会把疑似关键字前缀暂存 15 ms；测试里补发一次再断言文本，
+    /// 避免依赖测试线程被调度的快慢（RULES 正则在首次使用时才编译）。
+    fn pump_settled(tab: &mut Tab) -> usize {
+        let mut n = tab.pump_rx();
+        while tab.zmodem.has_pending_keyword() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            n += tab.pump_rx();
+        }
+        n
+    }
+
     #[test]
     fn pump_rx_applies_line_ending_options() {
         let mut tab = Tab::new(1, "t", 20, 4, 100, HighlightScheme::Default);
@@ -363,7 +450,7 @@ mod tests {
         let (conn, tx, _sent) = make_loop();
         tab.conn = Some(Box::new(conn));
         tx.send(b"a\nb".to_vec()).unwrap();
-        tab.pump_rx();
+        pump_settled(&mut tab);
         let lines = tab.term.visible_text();
         assert_eq!(lines[0], "a", "裸 LF 前必须补 CR（回到行首）: {lines:?}");
         assert_eq!(lines[1], "b", "裸 LF 不得形成缩进: {lines:?}");
@@ -560,5 +647,46 @@ mod tests {
         let mut z = TabZmodem::new();
         let out = z.feed(b"\x00\x01error");
         assert_eq!(out, b"\x00\x01error".to_vec());
+    }
+
+    fn temp_log_path(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "comtool-record-{tag}-{}-{}.log",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ))
+    }
+
+    #[test]
+    fn output_record_captures_terminal_bytes() {
+        let mut tab = Tab::new(1, "t", 20, 4, 100, HighlightScheme::Default);
+        let (conn, tx, _sent) = make_loop();
+        tab.conn = Some(Box::new(conn));
+        let path = temp_log_path("bytes");
+        tab.start_output_record(&path).unwrap();
+
+        tx.send(b"ab".to_vec()).unwrap();
+        tx.send(b"cd".to_vec()).unwrap();
+        // 关键字着色器可能暂存末尾 15 ms 的潜在关键字前缀；等一次补发再收尾。
+        assert_eq!(pump_settled(&mut tab), 4);
+        let (stopped_path, bytes) = tab.stop_output_record().expect("录制应处于活动状态");
+        assert_eq!(stopped_path, path);
+        assert_eq!(bytes, 4);
+        assert_eq!(std::fs::read(&path).unwrap(), b"abcd");
+        assert!(!tab.is_recording_output());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn transcript_for_save_appends_newline_and_omits_blank_tail() {
+        let mut tab = Tab::new(1, "t", 20, 5, 100, HighlightScheme::Default);
+        tab.term.write(b"one\r\ntwo\r\n");
+        assert_eq!(tab.transcript_for_save(), "one\ntwo\n");
+        let mut empty = Tab::new(2, "e", 20, 5, 100, HighlightScheme::Default);
+        empty.term.write(b"\r\n\r\n");
+        assert_eq!(empty.transcript_for_save(), "");
     }
 }

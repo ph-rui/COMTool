@@ -407,6 +407,8 @@ pub struct ComtoolApp {
     pre_fullscreen_maximized: bool,
     /// 「设置终端标题」对话框；None = 未打开。
     pub title_dialog: Option<crate::term_dialogs::TitleDialog>,
+    /// 「事件日志」对话框；None = 未打开。
+    pub event_log_dialog: Option<crate::term_dialogs::EventLogDialog>,
     /// 侧栏宽度（C# `_sidebarWidth`，260–360，持久化到 `sessionSidebar.width`）。
     pub sidebar_width: f32,
     /// 侧栏内容面板是否展开；折叠时只留 40px 轨道（C# `_sidebarVisible`）。
@@ -554,6 +556,7 @@ impl ComtoolApp {
             fullscreen: false,
             pre_fullscreen_maximized: false,
             title_dialog: None,
+            event_log_dialog: None,
             sidebar_width,
             sidebar_visible,
             tab_drag: None,
@@ -658,6 +661,10 @@ impl ComtoolApp {
     pub fn save_config(&self) {
         if let Err(e) = self.cfg.save(&self.cfg_path) {
             eprintln!("config save failed: {e}");
+            crate::event_log::log(&format!(
+                "配置保存失败：{}（{e}）",
+                self.cfg_path.display()
+            ));
         }
     }
 
@@ -767,6 +774,8 @@ impl ComtoolApp {
                 zmodem_active: t.zmodem.is_active(),
                 macro_count: self.macros.len(),
                 can_record,
+                has_tab: true,
+                recording_output: t.is_recording_output(),
                 scheme: self.highlight_scheme,
                 encoding: self.cfg.encoding.clone(),
                 read_only: t.read_only,
@@ -777,6 +786,8 @@ impl ComtoolApp {
                 zmodem_active: false,
                 macro_count: self.macros.len(),
                 can_record,
+                has_tab: false,
+                recording_output: false,
                 scheme: self.highlight_scheme,
                 encoding: self.cfg.encoding.clone(),
                 read_only: false,
@@ -891,6 +902,11 @@ impl ComtoolApp {
                     self.start_recording_for(idx);
                 }
             }
+            Action::ToggleOutputRecording => self.toggle_output_recording(idx),
+            Action::SaveTranscript => self.save_transcript(idx),
+            Action::EventLog => {
+                self.event_log_dialog = Some(crate::term_dialogs::EventLogDialog::new());
+            }
             Action::ZmodemReceive => {
                 if let Some(tab) = self.tabs.get_mut(idx) {
                     tab.send_text("sz\r");
@@ -939,6 +955,113 @@ impl ComtoolApp {
                     tab.read_only = !tab.read_only;
                 }
             }
+        }
+    }
+
+    /// 「录制终端输出到文件」（C# `ToggleTerminalOutputRecordingAsync`）：
+    /// 未录制时选路径并开始，已录制时停止。同一时刻只录制一个终端，
+    /// 在另一个终端开始录制会先停止前一个（C# `_recordingTerminal` 单实例）。
+    pub fn toggle_output_recording(&mut self, idx: usize) {
+        let Some(tab) = self.tabs.get(idx) else {
+            return;
+        };
+        if tab.is_recording_output() {
+            if let Some((path, bytes)) = self.tabs[idx].stop_output_record() {
+                crate::event_log::log(&format!(
+                    "停止录制终端输出：{}（{bytes} 字节）",
+                    path.display()
+                ));
+            }
+            return;
+        }
+        let suggested = format!(
+            "{}-{}.log",
+            crate::event_log::safe_file_name(&tab.title),
+            crate::event_log::file_stamp()
+        );
+        // C# 在弹保存框之前就停掉上一个终端的录制；取消保存框则全部停止。
+        self.stop_other_output_recordings(idx);
+        let Some(path) = self.pick_save_path(&suggested, "log") else {
+            return;
+        };
+        match self.tabs[idx].start_output_record(&path) {
+            Ok(()) => crate::event_log::log(&format!(
+                "开始录制终端输出：{}",
+                path.display()
+            )),
+            Err(e) => crate::event_log::log(&format!(
+                "录制终端输出失败：{}（{e}）",
+                path.display()
+            )),
+        }
+    }
+
+    /// 停止除 `keep` 之外的所有输出录制（C# 同一时刻只录一个终端）。
+    fn stop_other_output_recordings(&mut self, keep: usize) {
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            if i == keep {
+                continue;
+            }
+            if let Some((path, bytes)) = tab.stop_output_record() {
+                crate::event_log::log(&format!(
+                    "停止录制终端输出：{}（{bytes} 字节）",
+                    path.display()
+                ));
+            }
+        }
+    }
+
+    /// 「保存到文件」（C# `SaveTerminalOutputAsync`）：完整回滚缓冲写文本文件。
+    pub fn save_transcript(&mut self, idx: usize) {
+        let Some(tab) = self.tabs.get(idx) else {
+            return;
+        };
+        let text = tab.transcript_for_save();
+        if text.is_empty() {
+            crate::event_log::log("保存终端输出：无内容");
+            return;
+        }
+        let suggested = format!(
+            "{}-{}.txt",
+            crate::event_log::safe_file_name(&tab.title),
+            crate::event_log::file_stamp()
+        );
+        let Some(path) = self.pick_save_path(&suggested, "txt") else {
+            return;
+        };
+        match std::fs::write(&path, text.as_bytes()) {
+            Ok(()) => crate::event_log::log(&format!(
+                "已保存终端输出：{}（{} 字节）",
+                path.display(),
+                text.len()
+            )),
+            Err(e) => crate::event_log::log(&format!(
+                "保存终端输出失败：{}（{e}）",
+                path.display()
+            )),
+        }
+    }
+
+    /// 选择保存路径：Windows 走原生保存框；其他平台（rfd 仅在 Windows 编译）
+    /// 直接写入配置文件所在目录，名字沿用建议文件名。
+    fn pick_save_path(&self, suggested: &str, extension: &str) -> Option<std::path::PathBuf> {
+        #[cfg(windows)]
+        {
+            rfd::FileDialog::new()
+                .set_file_name(suggested)
+                .add_filter("文件", &[extension])
+                .save_file()
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = extension;
+            let dir = self
+                .cfg_path
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::PathBuf::from("."));
+            Some(dir.join(suggested))
         }
     }
 
@@ -1439,6 +1562,7 @@ impl ComtoolApp {
             || self.term_font_dialog.is_some()
             || self.term_settings_dialog.is_some()
             || self.title_dialog.is_some()
+            || self.event_log_dialog.is_some()
             || self.ssh_prompt.is_some()
             || self.remove_confirm.is_some()
             || self.monitor.save_prompt.is_some()
@@ -2135,6 +2259,13 @@ impl ComtoolApp {
             .is_some_and(|e| e.target_tab_id == tab_id)
         {
             self.cancel_macro();
+        }
+        // 录制输出随 tab 关闭停止（C# 关闭 tab 时 StopTerminalOutputRecording）。
+        if let Some((path, bytes)) = self.tabs[idx].stop_output_record() {
+            crate::event_log::log(&format!(
+                "停止录制终端输出：{}（{bytes} 字节）",
+                path.display()
+            ));
         }
         // 先写取消序列，再关连接（顺序与 C# 一致）。
         if let Some(tab) = self.tabs.get_mut(idx) {
@@ -3573,6 +3704,7 @@ impl ComtoolApp {
             || self.term_font_dialog.is_some()
             || self.term_settings_dialog.is_some()
             || self.title_dialog.is_some()
+            || self.event_log_dialog.is_some()
             || self.macro_modal_open()
             || self.monitor.save_prompt.is_some()
         {
@@ -3615,6 +3747,9 @@ impl ComtoolApp {
         // ── 非 Windows 的 Zmodem 发送文件选择窗 ──
         #[cfg(not(windows))]
         self.draw_zmodem_dialog(&ctx);
+
+        // ── 事件日志（最后绘制，压在其他窗口之上）──
+        crate::term_dialogs::draw_event_log_dialog(self, &ctx);
 
         // 有活动连接时保持低频重绘（光标/状态栏刷新）
         if self
@@ -4341,6 +4476,16 @@ pub fn create_app(
     config_path: Option<std::path::PathBuf>,
 ) -> Result<ComtoolApp, String> {
     let path = config_path.unwrap_or_else(comtool_core::config::config_file);
+    // 运行日志与 C# 同放在配置目录；配置文件路径可被 --config 改写。
+    let log_path = path
+        .parent()
+        .map(|dir| dir.join("run.log"))
+        .unwrap_or_else(|| std::path::PathBuf::from("run.log"));
+    crate::event_log::init(log_path.clone());
+    crate::event_log::log(&format!(
+        "COMTool Rust starting, log={}",
+        log_path.display()
+    ));
     let cfg = AppConfig::load(&path).map_err(|e| format!("config load: {e}"))?;
     // 按 config 中的 terminal.fontFamily / fontSize 加载字体（字体族设置与
     // Ctrl+滚轮缩放都会落盘，重启后保持）。
@@ -5021,6 +5166,63 @@ mod tests {
         let dialog = app.title_dialog.as_ref().expect("标题对话框应打开");
         assert_eq!(dialog.tab_id, app.tabs[idx].id);
         assert_eq!(dialog.value, "local");
+    }
+
+    #[test]
+    fn output_recording_is_single_terminal_and_toggles() {
+        let (mut app, path) = test_app();
+        let a = app.new_tab_plain("rec-a");
+        let b = app.new_tab_plain("rec-b");
+
+        app.toggle_output_recording(a);
+        assert!(app.tabs[a].is_recording_output());
+        app.tabs[a].record_output(b"first");
+
+        // C# 同一时刻只录一个终端：开始录制 b 时自动停止 a。
+        app.toggle_output_recording(b);
+        assert!(!app.tabs[a].is_recording_output());
+        assert!(app.tabs[b].is_recording_output());
+        app.tabs[b].record_output(b"second");
+        app.toggle_output_recording(b);
+        assert!(!app.tabs[b].is_recording_output());
+
+        let dir = path.parent().unwrap();
+        let contents: Vec<Vec<u8>> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|ext| ext == "log"))
+            .map(|p| std::fs::read(p).unwrap())
+            .collect();
+        assert!(contents.iter().any(|c| c == b"first"));
+        assert!(contents.iter().any(|c| c == b"second"));
+    }
+
+    #[test]
+    fn save_transcript_writes_full_scrollback() {
+        let (mut app, path) = test_app();
+        let idx = app.new_tab_plain("save-t");
+        app.tabs[idx].term.write(b"alpha\r\nbeta\r\n");
+        app.save_transcript(idx);
+
+        let dir = path.parent().unwrap();
+        let file = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|ext| ext == "txt"))
+            .expect("应生成 .txt 文件");
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "alpha\nbeta\n");
+    }
+
+    #[test]
+    fn event_log_action_opens_dialog_and_captures_keyboard() {
+        let (mut app, _path) = test_app();
+        let ctx = egui::Context::default();
+        let idx = app.new_tab_plain("log");
+        app.apply_term_menu_action_at(&ctx, idx, crate::term_menu::Action::EventLog);
+        assert!(app.event_log_dialog.is_some());
+        assert!(app.keyboard_captured());
     }
 
     #[test]

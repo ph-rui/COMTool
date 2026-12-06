@@ -61,6 +61,88 @@ impl SettingsDialog {
     }
 }
 
+/// 「事件日志」对话框（C# `ShowEventLogDialogAsync`：780×480、只读多行文本、
+/// 等宽 12pt、「刷新」「关闭」两个 88×30 按钮）。日志尾部 200 行由打开/刷新时
+/// 读取，不在每帧重读文件。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EventLogDialog {
+    pub text: String,
+}
+
+impl EventLogDialog {
+    pub fn new() -> Self {
+        Self {
+            text: crate::event_log::tail(200),
+        }
+    }
+}
+
+/// 绘制事件日志对话框；关闭（含右上角 ×）即丢弃状态。
+pub fn draw_event_log_dialog(app: &mut ComtoolApp, ctx: &egui::Context) {
+    let Some(mut dialog) = app.event_log_dialog.take() else {
+        return;
+    };
+    let mut open = true;
+    let mut refresh = false;
+    let mut close = false;
+    egui::Window::new("事件日志")
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        // egui 默认窗框另有约 7px 内边距；这里归零，让 780×480 客户区与
+        // C# 一致（宽度全部给文本框与 10px 边距）。
+        .frame(egui::Frame::window(&ctx.global_style()).inner_margin(egui::Margin::same(0)))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_size([780.0, 480.0])
+        .show(ctx, |ui| {
+            ui.spacing_mut().interact_size.y = 30.0;
+            // C#：TextBox Margin=10,10,10,4；按钮行 Margin=0,0,10,10，按钮间距 8，
+            // 客户区 780×480（文本框因此占 426 高）。
+            egui::Frame::new()
+                .inner_margin(egui::Margin::same(10))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(426.0)
+                        .min_scrolled_height(426.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut dialog.text)
+                                    .font(egui::TextStyle::Monospace)
+                                    .desired_width(f32::INFINITY)
+                                    .min_size(egui::vec2(0.0, 426.0))
+                                    .interactive(false),
+                            );
+                        });
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.add_space(4.0);
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add_sized([88.0, 30.0], egui::Button::new("关闭"))
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                        ui.add_space(8.0);
+                        if ui
+                            .add_sized([88.0, 30.0], egui::Button::new("刷新"))
+                            .clicked()
+                        {
+                            refresh = true;
+                        }
+                    });
+                });
+        });
+    if refresh {
+        dialog.text = crate::event_log::tail(200);
+    }
+    if open && !close {
+        app.event_log_dialog = Some(dialog);
+    }
+}
+
 /// 「设置终端标题」对话框的编辑副本（C# `SetTerminalTitleAsync`：340 宽、
 /// 内容外边距 20、行距 12、输入框 280 宽、按钮 80×30）。
 #[derive(Clone, Debug, PartialEq)]
