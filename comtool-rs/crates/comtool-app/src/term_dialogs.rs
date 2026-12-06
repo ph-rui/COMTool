@@ -143,6 +143,77 @@ pub fn draw_event_log_dialog(app: &mut ComtoolApp, ctx: &egui::Context) {
     }
 }
 
+/// 通用错误提示框（C# `ShowErrorAsync`：窗口 440×190、红色 28px 图标、
+/// 12px 自动换行正文、右下「确定」96×30）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ErrorDialog {
+    pub message: String,
+}
+
+impl ErrorDialog {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+/// 绘制错误提示框；关闭（含右上角 ×）即丢弃状态。
+pub fn draw_error_dialog(app: &mut ComtoolApp, ctx: &egui::Context) {
+    let Some(dialog) = app.error_dialog.as_ref() else {
+        return;
+    };
+    let message = dialog.message.clone();
+    let mut open = true;
+    let mut close = false;
+    egui::Window::new("COMTool")
+        .id(egui::Id::unique("error_dialog"))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        // C# `CreateDialog(440, 190)` 固定外框；egui 的 default_height 只是
+        // 初值，内容不足时会收缩，这里用 fixed_size 保持外框一致。
+        .fixed_size(egui::vec2(440.0, 190.0))
+        .show(ctx, |ui| {
+            // C# Grid `Margin="16"`；egui 窗框自带约 6px 内边距，这里再补 10px，
+            // 使正文与按钮相对外框的缩进与 C# 相同。
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_min_size(egui::vec2(408.0, 120.0));
+                    ui.horizontal_top(|ui| {
+                        ui.add(egui::Label::new(
+                            egui::RichText::new("\u{f05e}")
+                                .font(egui::FontId::new(
+                                    28.0,
+                                    egui::FontFamily::Name(crate::fonts::FA_FAMILY.into()),
+                                ))
+                                .color(egui::Color32::from_rgb(0xdc, 0x26, 0x26)),
+                        ));
+                        ui.add_space(14.0);
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(message).size(12.0))
+                                .wrap_mode(egui::TextWrapMode::Wrap),
+                        );
+                    });
+                    // C# 的 Grid 是 `*,Auto`：按钮行贴内容区底边，不在正文下方。
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::BOTTOM), |ui| {
+                        if ui
+                            .add_sized([96.0, 30.0], egui::Button::new("确定"))
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    });
+                });
+        });
+    if close || !open {
+        app.error_dialog = None;
+    }
+}
+
 /// 「设置终端标题」对话框的编辑副本（C# `SetTerminalTitleAsync`：340 宽、
 /// 内容外边距 20、行距 12、输入框 280 宽、按钮 80×30）。
 #[derive(Clone, Debug, PartialEq)]

@@ -30,6 +30,16 @@ pub trait Conn: Send {
     /// 窗口尺寸变更（串口：no-op；SSH：window-change）
     fn resize(&self, _cols: u16, _rows: u16) {}
 
+    /// 发送 SSH 信号（RFC 4254 §6.9）。不支持信号通道的连接返回 `Err`。
+    fn send_signal(&self, _name: &str) -> Result<(), String> {
+        Err("signal unsupported".to_string())
+    }
+
+    /// 发送一次硬件断流（串口 Break）。不支持的连接返回 `Err`。
+    fn send_break(&self) -> Result<(), String> {
+        Err("break unsupported".to_string())
+    }
+
     fn status(&self) -> ConnStatus;
 
     /// 远程监控用的一次性 exec 通道；不支持的命令通道返回 `None`。

@@ -4,12 +4,15 @@
 //! RTF 复制与打印仍置灰（C# 依赖 Win32 剪贴板格式与 PowerShell 打印，
 //! Rust 侧暂无等价实现），后续任务逐项处理。终端显示子菜单（重置输出、
 //! 清除回滚、设置标题、滚动条、全屏、只读）、录制终端输出、保存到文件、
-//! 事件日志已接通。
+//! 事件日志与特殊命令已接通。
 //!
 //! 菜单内容先构造成纯数据 [`Entry`] 列表，便于单测锁定顺序与启用条件；
 //! [`show`] 只负责把数据画成 egui 菜单。
 
 use comtool_term::HighlightScheme;
+
+use crate::sidebar::SessionKind;
+use crate::tabs::{SPECIAL_MORE, SPECIAL_TOP, SpecialCommand, special_available};
 
 /// 编码菜单项（C# `TerminalEncodings`；当前只持久化，不参与终端解码）。
 pub const ENCODINGS: [&str; 6] = ["ASCII", "UTF-8", "UTF-16", "GBK", "GB2312", "GB18030"];
@@ -22,33 +25,6 @@ const DISPLAY_ITEMS: [(&str, Option<&str>); 6] = [
     ("切换终端滚动条", None),
     ("全屏终端", Some("F11")),
     ("只读终端", None),
-];
-
-/// 特殊命令子菜单顶层 5 项（C# `SpecialCommands.TopLevel`，本轮全部置灰）。
-const SPECIAL_ITEMS: [&str; 5] = [
-    "Break",
-    "SIGINT（中断）",
-    "SIGTERM（终止）",
-    "SIGKILL（强制结束）",
-    "SIGHUP（挂断）",
-];
-
-/// 更多信号（C# `SpecialCommands.More`，本轮全部置灰）。
-const MORE_SIGNAL_ITEMS: [&str; 14] = [
-    "SIGABRT（中止）",
-    "SIGALRM（闹钟）",
-    "SIGCONT（继续）",
-    "SIGSTOP（停止）",
-    "SIGTSTP（暂停）",
-    "SIGTTIN（终端输入）",
-    "SIGTTOU（终端输出）",
-    "SIGURG（紧急）",
-    "SIGUSR1（用户 1）",
-    "SIGUSR2（用户 2）",
-    "SIGVTALRM（虚拟闹钟）",
-    "SIGXCPU（CPU 超限）",
-    "SIGXFSZ（文件大小超限）",
-    "SIGQUIT（注销）",
 ];
 
 /// 子菜单标签（对齐 C# `SyntaxHighlightMenuItems`）。
@@ -77,6 +53,7 @@ pub enum Action {
     ToggleOutputRecording,
     SaveTranscript,
     EventLog,
+    SpecialCommand(SpecialCommand),
     ZmodemReceive,
     ZmodemSend,
     OpenSettings,
@@ -97,6 +74,8 @@ pub struct State {
     pub zmodem_active: bool,
     pub macro_count: usize,
     pub can_record: bool,
+    /// 所属会话类型（C# `tab?.Kind`）；`None` = 本地终端。
+    pub session_kind: Option<SessionKind>,
     /// 该终端存在（决定「录制终端输出」「保存到文件」是否可用）。
     pub has_tab: bool,
     /// 该终端正在录制输出（菜单文案切换为「停止录制终端输出」）。
@@ -167,6 +146,17 @@ fn submenu(label: &str, children: Vec<Entry>) -> Entry {
         action: None,
         children,
     })
+}
+
+/// 特殊命令子项：只在该会话类型可用时挂动作，否则置灰（C# `AddSpecialCommandChild`）。
+fn special_entry(def: &SpecialCommand, kind: Option<SessionKind>) -> Entry {
+    let enabled = special_available(def, kind);
+    item(
+        def.label,
+        None,
+        enabled,
+        enabled.then_some(Action::SpecialCommand(*def)),
+    )
 }
 
 /// 构造与 C# 顺序一致的完整菜单。
@@ -296,12 +286,15 @@ pub fn build(state: &State) -> Vec<Entry> {
     ));
     out.push(submenu(
         "特殊命令",
-        SPECIAL_ITEMS
+        SPECIAL_TOP
             .iter()
-            .map(|label| disabled(label))
+            .map(|def| special_entry(def, state.session_kind))
             .chain(std::iter::once(submenu(
                 "更多信号",
-                MORE_SIGNAL_ITEMS.iter().map(|label| disabled(label)).collect(),
+                SPECIAL_MORE
+                    .iter()
+                    .map(|def| special_entry(def, state.session_kind))
+                    .collect(),
             )))
             .collect(),
     ));
@@ -345,6 +338,9 @@ pub fn frame(style: &egui::Style) -> egui::Frame {
 /// 与 6px 四边内边距，需逐项覆盖后才能与顶层一致。
 fn submenu_config() -> egui::containers::menu::MenuConfig {
     egui::containers::menu::MenuConfig::new().style(|s: &mut egui::Style| {
+        // 子菜单默认样式会覆盖父菜单的 `menu_style`；不补这一步，子项会带上
+        // 普通按钮的灰色底（实测 #c2c2c2），与顶层菜单的平铺底色不一致。
+        egui::containers::menu::menu_style(s);
         s.visuals.window_fill = MENU_FILL;
         s.visuals.window_stroke = egui::Stroke::new(1.0, MENU_STROKE);
         s.visuals.menu_corner_radius = egui::CornerRadius::same(4);
@@ -441,6 +437,7 @@ mod tests {
             zmodem_active: false,
             macro_count: 0,
             can_record: false,
+            session_kind: Some(SessionKind::Serial),
             has_tab: true,
             recording_output: false,
             scheme: HighlightScheme::Default,
@@ -645,5 +642,109 @@ mod tests {
         let entries = build(&st);
         assert!(read_only(&entries));
         assert!(!find(&entries, "粘贴").enabled, "只读时禁用粘贴");
+    }
+
+    fn special_item<'a>(entries: &'a [Entry], label: &str) -> &'a Item {
+        let parent = find(entries, "特殊命令");
+        parent
+            .children
+            .iter()
+            .chain(
+                parent
+                    .children
+                    .iter()
+                    .filter_map(|e| match e {
+                        Entry::Item(item) if item.label == "更多信号" => Some(item),
+                        _ => None,
+                    })
+                    .flat_map(|item| item.children.iter()),
+            )
+            .find_map(|e| match e {
+                Entry::Item(item) if item.label == label => Some(item),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("特殊命令缺少 {label}"))
+    }
+
+    fn enabled_labels(entries: &[Entry]) -> Vec<&str> {
+        let mut out = Vec::new();
+        let parent = find(entries, "特殊命令");
+        for entry in &parent.children {
+            if let Entry::Item(item) = entry {
+                if item.label == "更多信号" {
+                    for child in &item.children {
+                        if let Entry::Item(c) = child
+                            && c.enabled
+                        {
+                            out.push(c.label.as_str());
+                        }
+                    }
+                } else if item.enabled {
+                    out.push(item.label.as_str());
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn special_submenu_follows_session_kind() {
+        // C# 19 项顺序：顶层 5 + 更多信号 14。
+        let entries = build(&state());
+        let parent = find(&entries, "特殊命令");
+        assert_eq!(parent.children.len(), 6, "5 项 + 更多信号");
+        let more = parent
+            .children
+            .iter()
+            .find_map(|e| match e {
+                Entry::Item(item) if item.label == "更多信号" => Some(item),
+                _ => None,
+            })
+            .expect("缺少更多信号");
+        assert_eq!(more.children.len(), 14);
+
+        // 串口：Break + 有控制字节等价物的 3 个信号。
+        assert_eq!(
+            enabled_labels(&entries),
+            [
+                "Break",
+                "SIGINT（中断）",
+                "SIGTSTP（暂停）",
+                "SIGQUIT（注销）",
+            ]
+        );
+        assert_eq!(
+            special_item(&entries, "SIGINT（中断）").action,
+            Some(Action::SpecialCommand(SPECIAL_TOP[1]))
+        );
+
+        // SSH：全部信号；Break 因 russh 无 break 请求而置灰。
+        let mut ssh = state();
+        ssh.session_kind = Some(SessionKind::Ssh);
+        let entries = build(&ssh);
+        assert!(!special_item(&entries, "Break").enabled);
+        assert!(special_item(&entries, "SIGTERM（终止）").enabled);
+        assert!(special_item(&entries, "SIGUSR2（用户 2）").enabled);
+
+        // TCP / Telnet：仅控制字节等价物。
+        for kind in [SessionKind::Tcp, SessionKind::Telnet] {
+            let mut st = state();
+            st.session_kind = Some(kind);
+            let entries = build(&st);
+            assert_eq!(
+                enabled_labels(&entries),
+                [
+                    "SIGINT（中断）",
+                    "SIGTSTP（暂停）",
+                    "SIGQUIT（注销）",
+                ],
+                "{kind:?}"
+            );
+        }
+
+        // 本地终端：全部置灰。
+        let mut local = state();
+        local.session_kind = None;
+        assert!(enabled_labels(&build(&local)).is_empty());
     }
 }

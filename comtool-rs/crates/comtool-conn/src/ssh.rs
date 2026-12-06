@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use comtool_core::{AppError, SshSession, resolve_session_password};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate, load_secret_key};
-use russh::{ChannelMsg, client};
+use russh::{ChannelMsg, Sig, client};
 
 use crate::conn::{Conn, ConnStatus};
 
@@ -39,6 +39,8 @@ const CMD_POLL_MS: u64 = 20;
 enum Cmd {
     Data(Vec<u8>),
     Resize(u16, u16),
+    /// RFC 4254 §6.9 信号请求（信号名原样写入）。
+    Signal(String),
     /// 一次性 exec：在独立 channel 执行脚本，结果经 `reply` 返回。
     Exec {
         script: String,
@@ -93,6 +95,25 @@ impl Conn for SshConn {
         if let Some(tx) = &self.cmd_tx {
             let _ = tx.send(Cmd::Resize(cols, rows));
         }
+    }
+
+    /// 经命令队列发送 RFC 4254 信号请求。信号名原样交给远端（`Sig::Custom`），
+    /// 因此 C# 表中的 CONT/STOP/TSTP 等 OpenSSH 扩展信号也能送达。
+    fn send_signal(&self, name: &str) -> Result<(), String> {
+        if self.status.load(Ordering::SeqCst) != ST_OPEN {
+            return Err("ssh: not connected".to_string());
+        }
+        let tx = self
+            .cmd_tx
+            .as_ref()
+            .ok_or_else(|| "ssh: command channel closed".to_string())?;
+        tx.send(Cmd::Signal(name.to_string()))
+            .map_err(|_| "ssh: command channel closed".to_string())
+    }
+
+    /// russh 0.65 未提供 RFC 4335 `break` 通道请求，SSH Break 无法对等实现。
+    fn send_break(&self) -> Result<(), String> {
+        Err("ssh: break unsupported (russh 0.65)".to_string())
     }
 
     fn status(&self) -> ConnStatus {
@@ -295,6 +316,11 @@ async fn run_session(
                 Cmd::Resize(cols, rows) => {
                     if let Err(e) = channel.window_change(cols as u32, rows as u32, 0, 0).await {
                         eprintln!("ssh window_change failed: {e}");
+                    }
+                }
+                Cmd::Signal(name) => {
+                    if let Err(e) = channel.signal(Sig::Custom(name.clone())).await {
+                        eprintln!("ssh signal {name} failed: {e}");
                     }
                 }
                 Cmd::Exec { script, reply } => {

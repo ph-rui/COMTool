@@ -93,6 +93,26 @@ impl Conn for SerialConn {
         }
     }
 
+    /// 硬件断流 250 ms（C# `SendBreakAsync` 同参数）：拉高 break、等待、拉低。
+    /// 等待期间不持锁，读线程可继续收数据。
+    fn send_break(&self) -> Result<(), String> {
+        if self.status.load(Ordering::SeqCst) != ST_OPEN {
+            return Err("serial: not connected".to_string());
+        }
+        {
+            let g = self.port.lock().unwrap();
+            let port = g.as_ref().ok_or("serial: port closed")?;
+            port.set_break()
+                .map_err(|e| format!("serial: set break failed: {e}"))?;
+        }
+        thread::sleep(Duration::from_millis(250));
+        let g = self.port.lock().unwrap();
+        if let Some(port) = g.as_ref() {
+            let _ = port.clear_break();
+        }
+        Ok(())
+    }
+
     fn status(&self) -> ConnStatus {
         match self.status.load(Ordering::SeqCst) {
             ST_OPEN => ConnStatus::Open,

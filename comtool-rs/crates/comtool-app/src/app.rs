@@ -409,6 +409,8 @@ pub struct ComtoolApp {
     pub title_dialog: Option<crate::term_dialogs::TitleDialog>,
     /// 「事件日志」对话框；None = 未打开。
     pub event_log_dialog: Option<crate::term_dialogs::EventLogDialog>,
+    /// 通用错误提示框（C# `ShowErrorAsync`）；None = 未打开。
+    pub error_dialog: Option<crate::term_dialogs::ErrorDialog>,
     /// 侧栏宽度（C# `_sidebarWidth`，260–360，持久化到 `sessionSidebar.width`）。
     pub sidebar_width: f32,
     /// 侧栏内容面板是否展开；折叠时只留 40px 轨道（C# `_sidebarVisible`）。
@@ -557,6 +559,7 @@ impl ComtoolApp {
             pre_fullscreen_maximized: false,
             title_dialog: None,
             event_log_dialog: None,
+            error_dialog: None,
             sidebar_width,
             sidebar_visible,
             tab_drag: None,
@@ -774,6 +777,7 @@ impl ComtoolApp {
                 zmodem_active: t.zmodem.is_active(),
                 macro_count: self.macros.len(),
                 can_record,
+                session_kind: t.kind,
                 has_tab: true,
                 recording_output: t.is_recording_output(),
                 scheme: self.highlight_scheme,
@@ -786,6 +790,7 @@ impl ComtoolApp {
                 zmodem_active: false,
                 macro_count: self.macros.len(),
                 can_record,
+                session_kind: None,
                 has_tab: false,
                 recording_output: false,
                 scheme: self.highlight_scheme,
@@ -907,6 +912,7 @@ impl ComtoolApp {
             Action::EventLog => {
                 self.event_log_dialog = Some(crate::term_dialogs::EventLogDialog::new());
             }
+            Action::SpecialCommand(def) => self.dispatch_special_command(idx, def),
             Action::ZmodemReceive => {
                 if let Some(tab) = self.tabs.get_mut(idx) {
                     tab.send_text("sz\r");
@@ -955,6 +961,28 @@ impl ComtoolApp {
                     tab.read_only = !tab.read_only;
                 }
             }
+        }
+    }
+
+    /// 派发特殊命令（C# `DispatchSpecialCommandAsync`）：按会话类型走 SSH 信号、
+    /// 串口 Break 或控制字节。失败时写事件日志并弹出错误框。
+    pub fn dispatch_special_command(&mut self, idx: usize, def: crate::tabs::SpecialCommand) {
+        let (sent, session_id, kind) = match self.tabs.get(idx) {
+            Some(tab) => (tab.send_special(&def), tab.session_id.clone(), tab.kind),
+            None => (false, None, None),
+        };
+        crate::event_log::log(&format!(
+            "[SpecialCmd] {} (tab={}, kind={}) -> {}",
+            def.label,
+            session_id.as_deref().unwrap_or(""),
+            crate::tabs::session_kind_name(kind),
+            if sent { "sent" } else { "unsupported/failed" }
+        ));
+        if !sent {
+            self.error_dialog = Some(crate::term_dialogs::ErrorDialog::new(format!(
+                "无法发送「{}」（当前会话类型不支持或连接已断开）",
+                def.label
+            )));
         }
     }
 
@@ -1563,6 +1591,7 @@ impl ComtoolApp {
             || self.term_settings_dialog.is_some()
             || self.title_dialog.is_some()
             || self.event_log_dialog.is_some()
+            || self.error_dialog.is_some()
             || self.ssh_prompt.is_some()
             || self.remove_confirm.is_some()
             || self.monitor.save_prompt.is_some()
@@ -3705,6 +3734,7 @@ impl ComtoolApp {
             || self.term_settings_dialog.is_some()
             || self.title_dialog.is_some()
             || self.event_log_dialog.is_some()
+            || self.error_dialog.is_some()
             || self.macro_modal_open()
             || self.monitor.save_prompt.is_some()
         {
@@ -3750,6 +3780,7 @@ impl ComtoolApp {
 
         // ── 事件日志（最后绘制，压在其他窗口之上）──
         crate::term_dialogs::draw_event_log_dialog(self, &ctx);
+        crate::term_dialogs::draw_error_dialog(self, &ctx);
 
         // 有活动连接时保持低频重绘（光标/状态栏刷新）
         if self
@@ -5222,6 +5253,21 @@ mod tests {
         let idx = app.new_tab_plain("log");
         app.apply_term_menu_action_at(&ctx, idx, crate::term_menu::Action::EventLog);
         assert!(app.event_log_dialog.is_some());
+        assert!(app.keyboard_captured());
+    }
+
+    #[test]
+    fn special_command_on_local_tab_reports_unsupported() {
+        let (mut app, _path) = test_app();
+        let ctx = egui::Context::default();
+        let idx = app.new_tab_plain("special");
+        app.apply_term_menu_action_at(
+            &ctx,
+            idx,
+            crate::term_menu::Action::SpecialCommand(crate::tabs::SPECIAL_TOP[1]),
+        );
+        let dialog = app.error_dialog.as_ref().expect("不支持时应弹错误框");
+        assert!(dialog.message.contains("SIGINT"));
         assert!(app.keyboard_captured());
     }
 

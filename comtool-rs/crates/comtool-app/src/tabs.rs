@@ -47,6 +47,165 @@ impl Selection {
     }
 }
 
+/// 一条「特殊命令」（C# `SpecialCommandDef`）。
+///
+/// `ssh_signal` 为 RFC 4254 信号名；`ctrl_byte` 是串口/TCP/Telnet 的等价控制
+/// 字节；`is_break` 表示硬件断流。Break 的 `ssh_signal` 仍填 `"BREAK"`，与
+/// C# 表一致，但 russh 0.65 没有 break 请求 API，SSH 会话下该项不启用。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpecialCommand {
+    pub label: &'static str,
+    pub ssh_signal: Option<&'static str>,
+    pub ctrl_byte: Option<u8>,
+    pub is_break: bool,
+}
+
+/// 「特殊命令」子菜单顶层 5 项（C# `SpecialCommands.TopLevel`）。
+pub const SPECIAL_TOP: [SpecialCommand; 5] = [
+    SpecialCommand {
+        label: "Break",
+        ssh_signal: Some("BREAK"),
+        ctrl_byte: None,
+        is_break: true,
+    },
+    SpecialCommand {
+        label: "SIGINT（中断）",
+        ssh_signal: Some("INT"),
+        ctrl_byte: Some(0x03),
+        is_break: false,
+    },
+    SpecialCommand {
+        label: "SIGTERM（终止）",
+        ssh_signal: Some("TERM"),
+        ctrl_byte: None,
+        is_break: false,
+    },
+    SpecialCommand {
+        label: "SIGKILL（强制结束）",
+        ssh_signal: Some("KILL"),
+        ctrl_byte: None,
+        is_break: false,
+    },
+    SpecialCommand {
+        label: "SIGHUP（挂断）",
+        ssh_signal: Some("HUP"),
+        ctrl_byte: None,
+        is_break: false,
+    },
+];
+
+/// 「更多信号」子菜单（C# `SpecialCommands.More`）。
+pub const SPECIAL_MORE: [SpecialCommand; 14] = [
+    SpecialCommand {
+        label: "SIGABRT（中止）",
+        ssh_signal: Some("ABRT"),
+        ctrl_byte: None,
+        is_break: false,
+    },
+    SpecialCommand {
+        label: "SIGALRM（闹钟）",
+        ssh_signal: Some("ALRM"),
+        ctrl_byte: None,
+        is_break: false,
+    },
+    SpecialCommand {
+        label: "SIGCONT（继续）",
+        ssh_signal: Some("CONT"),
+        ctrl_byte: None,
+        is_break: false,
+    },
+    SpecialCommand {
+        label: "SIGSTOP（停止）",
+        ssh_signal: Some("STOP"),
+        ctrl_byte: None,
+        is_break: false,
+    },
+    SpecialCommand {
+        label: "SIGTSTP（暂停）",
+        ssh_signal: Some("TSTP"),
+        ctrl_byte: Some(0x1A),
+        is_break: false,
+    },
+    SpecialCommand {
+        label: "SIGTTIN（终端输入）",
+        ssh_signal: Some("TTIN"),
+        ctrl_byte: None,
+        is_break: false,
+    },
+    SpecialCommand {
+        label: "SIGTTOU（终端输出）",
+        ssh_signal: Some("TTOU"),
+        ctrl_byte: None,
+        is_break: false,
+    },
+    SpecialCommand {
+        label: "SIGURG（紧急）",
+        ssh_signal: Some("URG"),
+        ctrl_byte: None,
+        is_break: false,
+    },
+    SpecialCommand {
+        label: "SIGUSR1（用户 1）",
+        ssh_signal: Some("USR1"),
+        ctrl_byte: None,
+        is_break: false,
+    },
+    SpecialCommand {
+        label: "SIGUSR2（用户 2）",
+        ssh_signal: Some("USR2"),
+        ctrl_byte: None,
+        is_break: false,
+    },
+    SpecialCommand {
+        label: "SIGVTALRM（虚拟闹钟）",
+        ssh_signal: Some("VTALRM"),
+        ctrl_byte: None,
+        is_break: false,
+    },
+    SpecialCommand {
+        label: "SIGXCPU（CPU 超限）",
+        ssh_signal: Some("XCPU"),
+        ctrl_byte: None,
+        is_break: false,
+    },
+    SpecialCommand {
+        label: "SIGXFSZ（文件大小超限）",
+        ssh_signal: Some("XFSZ"),
+        ctrl_byte: None,
+        is_break: false,
+    },
+    SpecialCommand {
+        label: "SIGQUIT（注销）",
+        ssh_signal: Some("QUIT"),
+        ctrl_byte: Some(0x1C),
+        is_break: false,
+    },
+];
+
+/// 该命令对给定会话类型是否可用（C# `SpecialCommands.IsAvailable`）。
+///
+/// 与 C# 的唯一差异：SSH 会话不启用 Break，因 russh 0.65 未提供 RFC 4335
+/// `break` 通道请求；其余矩阵逐项一致。
+pub fn special_available(def: &SpecialCommand, kind: Option<SessionKind>) -> bool {
+    match kind {
+        Some(SessionKind::Ssh) => def.ssh_signal.is_some() && !def.is_break,
+        Some(SessionKind::Serial) => def.is_break || def.ctrl_byte.is_some(),
+        Some(SessionKind::Tcp | SessionKind::Telnet) => def.ctrl_byte.is_some(),
+        None => false,
+    }
+}
+
+/// C# `SessionKind` 枚举名（事件日志用）。
+pub fn session_kind_name(kind: Option<SessionKind>) -> &'static str {
+    match kind {
+        Some(SessionKind::Ssh) => "Ssh",
+        Some(SessionKind::Serial) => "Serial",
+        Some(SessionKind::Tcp) => "Tcp",
+        Some(SessionKind::Telnet) => "Telnet",
+        None => "Local",
+    }
+}
+
 /// 状态栏文案；调用方应先试 `Conn::status_line()`，取不到再用本函数。
 pub fn status_text(status: &ConnStatus) -> String {
     match status {
@@ -359,6 +518,38 @@ impl Tab {
             self.term.write(bytes);
         }
     }
+
+    /// 派发一条特殊命令（C# `DispatchSpecialCommandAsync`）。返回是否已发送：
+    /// SSH 走协议信号；串口 Break 走硬件断流；控制字节经连接发送。
+    pub fn send_special(&self, def: &SpecialCommand) -> bool {
+        let Some(kind) = self.kind else {
+            return false;
+        };
+        let Some(conn) = self.conn.as_ref() else {
+            return false;
+        };
+        match kind {
+            SessionKind::Ssh => {
+                if def.is_break {
+                    conn.send_break().is_ok()
+                } else if let Some(signal) = def.ssh_signal {
+                    conn.send_signal(signal).is_ok()
+                } else {
+                    false
+                }
+            }
+            SessionKind::Serial if def.is_break => conn.send_break().is_ok(),
+            SessionKind::Serial | SessionKind::Tcp | SessionKind::Telnet => {
+                match def.ctrl_byte {
+                    Some(byte) => {
+                        conn.tx(&[byte]);
+                        true
+                    }
+                    None => false,
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -402,6 +593,119 @@ mod tests {
             tx,
             sent,
         )
+    }
+
+    /// 记录特殊命令的 mock：信号、Break 与普通发送分别留痕。
+    struct SpecialConn {
+        rx: mpsc::Receiver<Vec<u8>>,
+        signals: Arc<Mutex<Vec<String>>>,
+        breaks: Arc<Mutex<usize>>,
+        sent: Arc<Mutex<Vec<u8>>>,
+        break_ok: bool,
+    }
+
+    #[derive(Clone, Default)]
+    struct SpecialTrace {
+        signals: Arc<Mutex<Vec<String>>>,
+        breaks: Arc<Mutex<usize>>,
+        sent: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl Conn for SpecialConn {
+        fn kind(&self) -> &'static str {
+            "special"
+        }
+        fn rx(&self) -> &mpsc::Receiver<Vec<u8>> {
+            &self.rx
+        }
+        fn tx(&self, bytes: &[u8]) {
+            self.sent.lock().unwrap().extend_from_slice(bytes);
+        }
+        fn send_signal(&self, name: &str) -> Result<(), String> {
+            self.signals.lock().unwrap().push(name.to_string());
+            Ok(())
+        }
+        fn send_break(&self) -> Result<(), String> {
+            *self.breaks.lock().unwrap() += 1;
+            if self.break_ok {
+                Ok(())
+            } else {
+                Err("break unsupported".into())
+            }
+        }
+        fn status(&self) -> ConnStatus {
+            ConnStatus::Open
+        }
+        fn close(&mut self) {}
+    }
+
+    fn make_special(break_ok: bool) -> (SpecialConn, SpecialTrace) {
+        let (_tx, rx) = mpsc::channel();
+        let trace = SpecialTrace::default();
+        (
+            SpecialConn {
+                rx,
+                signals: Arc::clone(&trace.signals),
+                breaks: Arc::clone(&trace.breaks),
+                sent: Arc::clone(&trace.sent),
+                break_ok,
+            },
+            trace,
+        )
+    }
+
+    #[test]
+    fn special_signals_and_break_route_to_connection() {
+        let mut tab = Tab::new(1, "t", 80, 24, 100, HighlightScheme::Default);
+        let (conn, trace) = make_special(true);
+        tab.conn = Some(Box::new(conn));
+        tab.kind = Some(SessionKind::Ssh);
+
+        assert!(tab.send_special(&SPECIAL_TOP[2]), "SIGTERM 应发往 SSH");
+        assert_eq!(trace.signals.lock().unwrap().as_slice(), ["TERM"]);
+        assert!(tab.send_special(&SPECIAL_MORE[9]), "SIGUSR2 应发往 SSH");
+        assert_eq!(trace.signals.lock().unwrap().as_slice(), ["TERM", "USR2"]);
+
+        // SSH Break：russh 无 break 请求，连接返回 Err。
+        let (conn, trace) = make_special(false);
+        tab.conn = Some(Box::new(conn));
+        assert!(!tab.send_special(&SPECIAL_TOP[0]));
+        assert_eq!(*trace.breaks.lock().unwrap(), 1);
+
+        // 串口 Break：走硬件断流。
+        let (conn, trace) = make_special(true);
+        tab.conn = Some(Box::new(conn));
+        tab.kind = Some(SessionKind::Serial);
+        assert!(tab.send_special(&SPECIAL_TOP[0]));
+        assert_eq!(*trace.breaks.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn special_ctrl_bytes_follow_session_kind() {
+        for kind in [
+            SessionKind::Serial,
+            SessionKind::Tcp,
+            SessionKind::Telnet,
+        ] {
+            let mut tab = Tab::new(1, "t", 80, 24, 100, HighlightScheme::Default);
+            let (conn, trace) = make_special(true);
+            tab.conn = Some(Box::new(conn));
+            tab.kind = Some(kind);
+            assert!(tab.send_special(&SPECIAL_TOP[1]), "{kind:?} SIGINT");
+            assert_eq!(trace.sent.lock().unwrap().as_slice(), [0x03], "{kind:?}");
+            assert!(
+                !tab.send_special(&SPECIAL_TOP[2]),
+                "{kind:?} 无 SIGTERM 控制字节"
+            );
+            assert_eq!(trace.sent.lock().unwrap().as_slice(), [0x03], "{kind:?}");
+        }
+
+        // 本地终端（kind=None）不发送任何内容。
+        let mut tab = Tab::new(1, "t", 80, 24, 100, HighlightScheme::Default);
+        let (conn, trace) = make_special(true);
+        tab.conn = Some(Box::new(conn));
+        assert!(!tab.send_special(&SPECIAL_TOP[1]));
+        assert!(trace.sent.lock().unwrap().is_empty());
     }
 
     #[test]
