@@ -264,16 +264,64 @@ C# `MainWindow.axaml:244-251` 的标签条只有 `TabStripGrid` 的指针事件�
 T15 空态截图相同。拖动换位、脱离窗口内容与串口右键菜单启用态未采集截图，
 由代码与单测核对。
 
+## 终端显示子菜单与滚动条（T28）
+
+C# 出处：
+
+- `BuildDisplayMenuItem`（`MainWindow.axaml.cs:6952-6979`）：「终端显示」6 项顺序为
+  重置终端输出、清除终端回滚、设置终端标题、切换终端滚动条、全屏终端（F11）、
+  只读终端；只读项设置 `IsChecked`。
+- `SetTerminalTitleAsync`（6757-6819）：客户区宽 340，输入框 280，按钮 80×30，
+  外边距 20，间距 12；确定时 `Trim` 后非空才写标题。
+- `ToggleTerminalScrollBar`（6844-6872）与 `ApplyTerminalScrollBar`（2287-2323）：
+  滚动条宽 16，默认常显；关闭时 `Width=0` 让终端重新分列。Fluent `ScrollBar`
+  模板轨道 `#ededed`、滑块 `#bdbdbd`、箭头 `#bcbcbc`。
+- `OnTerminalReadOnlyGuard`（6655-6670）与 `PasteNormalizedAsync`（10391-10397）：
+  只读时拦截终端 KeyDown，所有粘贴入口在写入 pty 前返回。
+- `ToggleFullScreen`：进入时记录窗口是否最大化，全屏隐藏标题栏，退出恢复原状态。
+
+Rust 改动：
+
+- `term_menu.rs`：6 项映射到 `Action`；只读项按 `read_only` 显示选中底色；只读时
+  「粘贴」置灰；子菜单使用与顶层相同的 `MenuConfig`（`#f2f2f2` 底、1px `#747474`
+  边框、圆角 4、上 2px/其余 6px 内边距）。
+- `app.rs`：动作落到 `reset_output`（RIS）、`clear_scrollback_and_screen`
+  （`Grid::reset::<Color>()`）、`TitleDialog`、`scrollbar_visible`、
+  `toggle_fullscreen` 与 `read_only`；F11 在终端输入前消费，全屏跳过标题栏与
+  边缘缩放。
+- `term_view.rs`：可见时右侧让出 16px 并按新宽度重算 cols/pty；滚动条轨道铺满
+  16px，滑块 8px 居中圆角 3，上下各 16px 箭头按钮为 1px 折线；箭头单击一行、
+  轨道单击一屏、拖动滑块定位。只读时拦截 `Text`/`Key`/`Paste` 事件。
+- `term_dialogs.rs`：新增 `TitleDialog`，内容常数与 C# 相同；`tabs.rs` 增加
+  `read_only`/`scrollbar_visible` 标签字段；`theme.rs` 增加滚动条三色。
+- `deploy/interactive-shot.ps1`：新增客户端坐标点击序列 `-Clicks`（含普通右键与
+  Shift+右键）与 `RClick`；本机 runner 脚本绕开计划任务命令长度上限。
+
+实测（VM 会话 1，1038×730）：
+
+- 滚动条 x 1012–1027（16px），轨道 rgb(237,237,237)，滑块 rgb(189,189,189)
+  宽 8px（x 1016–1023，y 90–660），箭头外接 8×6（上 y 76–81、下 y 669–674）。
+- 子菜单外框 232×190（x 466–697、y 299–488），6 行文字中心行距 30，底色/边框
+  与主菜单一致；6 项均启用。
+- 隐藏滚动条后黑色终端区由 295–1011 扩到 295–1027，网格按 16px 重算。
+- 标题对话框外框 340×189（含 egui 标题栏 32），输入框 280×32 位于 (376,356)，
+  按钮 80×30 位于 y=401–430。
+- 只读后重新打开菜单：只读项显示选中底色，「粘贴」置灰。
+
+未测与残余：F11 全屏态、按住滚动条连续翻页、深色滚动条未采集截图；C# 只读项
+`IsChecked` 未设 `ToggleType`，Fluent 不显示勾选标记，Rust 以选中底色表示；
+标题对话框因 egui `Window` 边框内边距，内容相对外框多偏移约 6px。
+
 ## 验证
 
-- 本机 `cargo test --workspace`：53 个测试目标、585 项通过、0 失败。
+- 本机 `cargo test --workspace`：53 个测试目标、591 项通过、0 失败。
 - 本机 `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
 - VM `cargo build -p comtool-app`：T18–T21 产物 84,942,336 B（2026-12-05 13:55:03）；
   T22 产物 84,965,376 B（2026-12-05 16:55:49）；T23 产物 84,974,592 B
   （2026-12-05 17:50:23）；T24 产物 85,022,720 B（2026-12-05 18:27:58）；
   T25 产物 85,030,912 B（2026-12-05 18:58:39）；T26 产物 85,030,912 B
-  （2026-12-05 22:29:38）；T27 产物 84,896,256 B（2026-12-05 23:12:44）。
-  七次 rc=0，无 `warning`。部署路径
+  （2026-12-05 22:29:38）；T27 产物 84,896,256 B（2026-12-05 23:12:44）；
+  T28 产物 84,918,272 B（2026-12-07 00:15:54）。八次 rc=0，无 `warning`。部署路径
   `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`。
 - 截图（VM 会话 1，1038×730）：
   - `shot-t20d-term-menu.png`：菜单 232×616，底色/边框/分隔线与 C# 一致，
@@ -299,9 +347,16 @@ T15 空态截图相同。拖动换位、脱离窗口内容与串口右键菜单�
   - `shot-t27-sftp-collapsed.png`、`shot-t27-sftp-reopened.png`：T27 SFTP 图标
     点击收起与再次展开。
   - `shot-t27-detach.png`：T27 双击标签脱离后主窗口空态。
+  - `shot-t28-scrollbar.png`：T28 16px 滚动条默认显示，轨道/滑块/箭头配色与
+    像素位置见上。
+  - `shot-t28-menu.png`、`shot-t28-submenu.png`：T28 主菜单与「终端显示」子菜单
+    6 项启用态，子菜单外框 232×190。
+  - `shot-t28-noscroll3.png`：T28 滚动条隐藏，16px 归还终端网格。
+  - `shot-t28-title3.png`：T28 设置终端标题对话框。
+  - `shot-t28-readonly.png`：T28 只读终端菜单项选中、「粘贴」置灰。
   - `shot-t18-find.png`：查找输入框 2px `#0078d7` 聚焦边框。
   - `shot-t18-serial-filter.png`：配置含 COM202/COM9/COM210，扫描成功时仅显示
     COM202/COM210。
   - `shot-cs14-filter.png`：同配置的 C# 临时实例，与 Rust 侧栏一致隐藏 COM9；
     图像 SHA-256 与此前 `shot-cs14-sessions.png` 相同，证明 C# 同样过滤且渲染未变。
-- 原 C# 实例 PID 33400 未触碰；临时实例与 Rust 实例均按 PID 终止。
+- 原 C# 实例 PID 33400 在本轮开始前已随 VM 重启消失；本轮未启动 C# 实例，Rust 实例均按 PID 终止。
