@@ -1,4 +1,4 @@
-# UI 原生修复残余项对齐（T18–T29）
+# UI 原生修复残余项对齐（T18–T30）
 
 处理 UI 原生修复报告 §7 中仍可由代码对齐的差异：侧栏串口列表过滤、文本输入框
 聚焦边框、终端菜单（尺寸、行高、配色与子菜单箭头）、两个模态对话框的行高/尺寸
@@ -7,7 +7,7 @@
 按钮，T25 接入键盘 ↑/↓ 与鼠标滚轮调节，T26 对齐宏编辑列表尺寸与底行位置，
 T27 对齐主窗口外壳（删除应用菜单、rail 折叠、标签脱离/换位与串口右键重连）。
 T28 接通终端「终端显示」子菜单与 16px 滚动条，T29 接通终端输出录制、保存到
-文件与事件日志。
+文件与事件日志，T30 接通「特殊命令」子菜单（SSH 信号、串口 Break 与控制字节）。
 其余环境项（1px 阴影、hinting、非 Windows 字体、debug 构建等）保持原披露。
 
 ## 范围与约束
@@ -342,7 +342,7 @@ Rust 改动：
   字节后一次写盘，失败即停止录制并写日志；连接状态变化写事件日志；
   `transcript_for_save` 在非空文本末尾补 `\n`，空白尾行不写。
 - `term_menu.rs`：录制项文案随 `recording_output` 切换，`has_tab` 决定启用；保存项
-  按 `live` 启用；事件日志常启用。RTF 复制、打印、特殊命令继续置灰。
+  按 `live` 启用；事件日志常启用。RTF 复制、打印继续置灰。
 - `term_dialogs.rs`：`EventLogDialog` 在打开与刷新时读尾部 200 行；窗框内边距归零，
   内容按 C# 常数布置（文本区 426 高、按钮 88×30、间距 8、右/下边距 10）。
 - `app.rs`：三项菜单动作、单终端录制、关闭标签停止录制、Windows 原生保存框、
@@ -363,11 +363,68 @@ Rust 改动：
 未测与残余：录制与保存的落盘未通过截图驱动验证（原生保存框无法用现有脚本操作），
 由单测覆盖；非 Windows 保存路径未在 VM 上运行；C# 录制原始输出字节，Rust 记录经
 行尾仿真与关键字着色后的终端输入字节；保存成功不更新状态栏；`run.log` 行格式与
-C# 不同但可同文件混排。RTF 复制、打印与特殊命令仍置灰。
+C# 不同但可同文件混排。RTF 复制、打印仍置灰；特殊命令由 T30 接通。
+
+## 特殊命令子菜单（T30）
+
+C# 出处：
+
+- `SpecialCommands`（`SpecialCommands.cs:1-64`）：`SpecialCommandDef` 含
+  `Label`/`SshSignal`/`CtrlByte`/`IsBreak`；顶层 5 项 Break、SIGINT、SIGTERM、
+  SIGKILL、SIGHUP；`More` 14 项为 RFC 4254 信号集的其余项，SIGTSTP 0x1A、
+  SIGQUIT 0x1C 带控制字节。
+- `IsAvailable`（`SpecialCommands.cs:57-64`）：SSH 要求 `SshSignal != null`；
+  串口要求 `IsBreak || CtrlByte != null`；TCP/Telnet 只要求 `CtrlByte != null`；
+  Local 全部不可用。
+- `BuildSpecialCommandMenuItem`/`DispatchSpecialCommandAsync`
+  （`MainWindow.axaml.cs:6985-7050`）：按会话类型构建子菜单并置灰；Break 在 SSH
+  下发 break 请求，串口调用 `SendBreakAsync`，控制字节直接写终端输入；失败时
+  `ShowErrorAsync`。
+
+Rust 改动：
+
+- `tabs.rs`：`SpecialCommand` 与 `SPECIAL_TOP`/`SPECIAL_MORE` 两张表，文案、信号名
+  与控制字节逐项对齐 C#。`special_available` 实现可用性矩阵，`session_kind_name`
+  供日志使用。`Tab::send_special` 按类型派发：SSH 调 `Conn::send_signal`；串口
+  Break 调 `send_break`；串口/TCP/Telnet 的 `ctrl_byte` 写入 `tx`。
+- `comtool-conn`：`Conn` 新增默认 `send_signal`/`send_break`，默认返回 `Err`。
+  `SshConn` 新增 `Cmd::Signal(String)`，读循环执行
+  `channel.signal(Sig::Custom(name))`；信号名原样发送，支持 OpenSSH 扩展信号。
+  `SerialConn::send_break` 按 `set_break` → 250 ms → `clear_break` 顺序执行，
+  等待期间不持锁。
+- `term_menu.rs`：`State` 增加 `session_kind`，新增 `Action::SpecialCommand`；
+  顶层 5 项后接「更多信号」14 项，按矩阵置灰。子菜单配置补调 `menu_style`：
+  egui 子菜单默认样式会覆盖父菜单，未补时子项带 `#c2c2c2` 灰色按钮底。
+- `term_dialogs.rs`：新增 `ErrorDialog`。`fixed_size(440×190)`，FA `f05e` 28px
+  `#dc2626`，正文 12px 换行，「确定」96×30 贴右下；窗框 6px 内边距外补 10px，
+  近似 C# Grid 的 16px 边距。
+- `app.rs`：`dispatch_special_command` 写
+  `[SpecialCmd] {label} (tab=…, kind=…) -> sent|unsupported/failed` 到 `run.log`，
+  失败弹错误框；错误框纳入键盘捕获与模态遮罩。
+
+实测（VM 会话 1，1038×730，构建 84,979,712 B，2026-12-07 02:45:06）：
+
+- `shot-t30-special3.png`：SSH 会话。特殊命令子菜单 232×190（x 471–702、
+  y 510–699），6 行中心 y 528/558/588/618/648/678；Break 灰色 `#7b7b7b`，
+  其余 5 项黑色 `#1c1c1c`。
+- `shot-t30-more3.png`：「更多信号」子菜单 232×430（x 705–936、y 268–697），
+  14 行中心 y 286 起、行距 30。子菜单向左展开后，第三级向右展开并覆盖主菜单
+  下半部；主菜单最末「事件日志」仍可见。
+- `shot-t30-tcp2.png`：TCP 会话（连接被拒绝）。子菜单几何同 SSH，只有 SIGINT
+  与「更多信号」启用；可用性只由会话类型决定。
+- `shot-t30-error3.png`：未连接 TCP 标签点击 SIGINT 后的错误框，外框白色区域
+  440×190（x 299–738、y 270–459），正文两行，按钮 96×30 位于
+  (628,414)–(721,441)。`run.log` 记录 `-> unsupported/failed`。
+- SSH 会话点击 SIGINT 后，`run.log` 记录
+  `[SpecialCmd] SIGINT（中断） (tab=zlgmcu@172.16.66.48:22, kind=Ssh) -> sent`。
+
+未测与残余：SSH Break 因 russh 0.65 无 RFC 4335 `break` 请求而置灰（C# 启用）；
+错误框按钮无 C# 的绿色勾图标；串口 Break 与 TCP/Telnet 控制字节未接真实对端验证，
+派发分支由 mock 单测覆盖；远端信号效果未做进程级观测。
 
 ## 验证
 
-- 本机 `cargo test --workspace`：53 个测试目标、601 项通过、0 失败。
+- 本机 `cargo test --workspace`：53 个测试目标、606 项通过、0 失败。
 - 本机 `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
 - VM `cargo build -p comtool-app`：T18–T21 产物 84,942,336 B（2026-12-05 13:55:03）；
   T22 产物 84,965,376 B（2026-12-05 16:55:49）；T23 产物 84,974,592 B
@@ -375,7 +432,8 @@ C# 不同但可同文件混排。RTF 复制、打印与特殊命令仍置灰。
   T25 产物 85,030,912 B（2026-12-05 18:58:39）；T26 产物 85,030,912 B
   （2026-12-05 22:29:38）；T27 产物 84,896,256 B（2026-12-05 23:12:44）；
   T28 产物 84,918,272 B（2026-12-07 00:15:54）；T29 产物 84,954,624 B
-  （2026-12-07 01:14:54）。九次 rc=0，无 `warning`。部署路径
+  （2026-12-07 01:14:54）；T30 产物 84,979,712 B（2026-12-07 02:45:06）。
+  十次 rc=0，无 `warning`。部署路径
   `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`。
 - 截图（VM 会话 1，1038×730）：
   - `shot-t20d-term-menu.png`：菜单 232×616，底色/边框/分隔线与 C# 一致，
@@ -412,6 +470,10 @@ C# 不同但可同文件混排。RTF 复制、打印与特殊命令仍置灰。
     事件日志（y=708）启用，RTF 复制与打印置灰。
   - `shot-t29-eventlog.png`：T29 事件日志对话框，780×504 外框、757×425 文本区、
     尾部 200 行与「刷新」「关闭」88×30 按钮。
+  - `shot-t30-special3.png`：T30 SSH 特殊命令子菜单，232×190，Break 置灰。
+  - `shot-t30-more3.png`：T30「更多信号」14 项，232×430。
+  - `shot-t30-tcp2.png`：T30 TCP 会话只启用 SIGINT 与「更多信号」。
+  - `shot-t30-error3.png`：T30 发送失败错误框，440×190、96×30 确定按钮。
   - `shot-t18-find.png`：查找输入框 2px `#0078d7` 聚焦边框。
   - `shot-t18-serial-filter.png`：配置含 COM202/COM9/COM210，扫描成功时仅显示
     COM202/COM210。
