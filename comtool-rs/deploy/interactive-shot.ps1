@@ -22,6 +22,7 @@ param(
     [string]$Find = "",
     [string]$ShiftRightClick = "",
     [string]$Click = "",
+    [string]$Clicks = "",
     [switch]$Zmodem
 )
 
@@ -87,6 +88,11 @@ public class W32 {
         mouse_event(0x4, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(70);
         mouse_event(0x2, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(60);
         mouse_event(0x4, 0, 0, 0, UIntPtr.Zero);
+    }
+    public static void RClick(int x, int y) {
+        SetCursorPos(x, y); System.Threading.Thread.Sleep(250);
+        mouse_event(0x8, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(80);
+        mouse_event(0x10, 0, 0, 0, UIntPtr.Zero);
     }
     public static void ShiftRClick(int x, int y) {
         SetCursorPos(x, y); System.Threading.Thread.Sleep(250);
@@ -297,6 +303,35 @@ if ($hwnd -ne [IntPtr]::Zero) {
             [void][W32]::SetCursorPos(5, 5)
             Start-Sleep -Seconds 1
         }
+    }
+    # Sequence of client-coordinate clicks, ';'-separated. Plain "x,y" is a
+    # left click; "r:x,y" / "sr:x,y" are right / shift+right clicks. Used to
+    # walk menus and submenus before the capture.
+    if ($Clicks) {
+        $org2 = New-Object W32+P
+        [void][W32]::ClientToScreen($hwnd, [ref]$org2)
+        foreach ($item in $Clicks.Split(';')) {
+            if (-not $item) { continue }
+            $tok = $item
+            $kind = "l"
+            if ($tok.StartsWith("sr:")) { $kind = "sr"; $tok = $tok.Substring(3) }
+            elseif ($tok.StartsWith("r:")) { $kind = "r"; $tok = $tok.Substring(2) }
+            $pp = $tok.Split(',')
+            if ($pp.Length -lt 2) { continue }
+            $mx = $org2.X + [int]$pp[0]
+            $my = $org2.Y + [int]$pp[1]
+            if ($kind -eq "sr") {
+                [W32]::ShiftRClick($mx, $my)
+            } elseif ($kind -eq "r") {
+                [W32]::RClick($mx, $my)
+            } else {
+                [W32]::LClick($mx, $my)
+            }
+            W ("clicks $kind ${mx},${my}")
+            Start-Sleep -Milliseconds 600
+        }
+        [void][W32]::SetCursorPos(5, 5)
+        Start-Sleep -Seconds 1
     }
     Start-Sleep -Seconds $Settle
     # Capture the CLIENT area only: the borderless window's 1px extended frame
