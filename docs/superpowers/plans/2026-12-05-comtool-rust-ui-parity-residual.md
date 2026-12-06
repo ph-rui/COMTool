@@ -1,4 +1,4 @@
-# UI 原生修复残余项对齐（T18–T27）
+# UI 原生修复残余项对齐（T18–T29）
 
 处理 UI 原生修复报告 §7 中仍可由代码对齐的差异：侧栏串口列表过滤、文本输入框
 聚焦边框、终端菜单（尺寸、行高、配色与子菜单箭头）、两个模态对话框的行高/尺寸
@@ -6,6 +6,8 @@
 按 C# XAML 常量对齐宏编辑与步骤编辑对话框的内部布局。T24 补齐数字框上下调节
 按钮，T25 接入键盘 ↑/↓ 与鼠标滚轮调节，T26 对齐宏编辑列表尺寸与底行位置，
 T27 对齐主窗口外壳（删除应用菜单、rail 折叠、标签脱离/换位与串口右键重连）。
+T28 接通终端「终端显示」子菜单与 16px 滚动条，T29 接通终端输出录制、保存到
+文件与事件日志。
 其余环境项（1px 阴影、hinting、非 Windows 字体、debug 构建等）保持原披露。
 
 ## 范围与约束
@@ -312,16 +314,68 @@ Rust 改动：
 `IsChecked` 未设 `ToggleType`，Fluent 不显示勾选标记，Rust 以选中底色表示；
 标题对话框因 egui `Window` 边框内边距，内容相对外框多偏移约 6px。
 
+## 终端输出录制、保存与事件日志（T29）
+
+C# 出处：
+
+- `ToggleTerminalOutputRecordingAsync`（`MainWindow.axaml.cs:6379-6455`）与
+  `StartTerminalOutputRecording`/`StopTerminalOutputRecording`（6409-6475）：菜单项按
+  是否正在录制切换文案；同一时刻只保留 `_recordingTerminal`，开始另一终端前先停止；
+  `FileStream` 以 `FileMode.Create` 打开，输出经 `OutputReceived` 追加写盘。
+- `SaveTerminalOutputAsync`（7162-7188）：建议名
+  `{SafeFileName}-{yyyyMMdd-HHmmss}.txt`，经 `TerminalTranscript` 写完整回滚文本，
+  成功后状态栏显示文件名。
+- `ShowEventLogDialogAsync`（7246-7296）与 `ReadEventLogTail`（7298-7317）：客户区
+  780×480，只读 TextBox（Consolas 12、边距 10,10,10,4），按钮「刷新」「关闭」
+  88×30、间距 8、按钮行边距 0,0,10,10，读取 `run.log` 最后 200 行。
+- `AppLog.Initialize/Write`（`AppLog.cs:19-87`）：`run.log` 超过 2 MiB 改名为
+  `run.log.1`；每行带本地时间戳。
+
+Rust 改动：
+
+- 新增 `event_log.rs`：`init` 负责 2 MiB 轮转，`log` 追加
+  `[yyyy-MM-dd HH:mm:ss] message`，`tail(200)` 跳过空行并返回尾部内容，文件缺失/
+  为空时给中文占位；`safe_file_name` 与 `file_stamp` 供录制/保存建议名使用。
+  Windows 时间戳调用 `GetLocalTime`，其他平台按 UTC 拆分民用日期。
+- `tabs.rs`：`OutputRecord` 持有文件、路径与字节数；`start_output_record` 截断同名
+  文件，`stop_output_record` 返回路径与字节数；`pump_rx` 汇总本轮送入终端仿真的
+  字节后一次写盘，失败即停止录制并写日志；连接状态变化写事件日志；
+  `transcript_for_save` 在非空文本末尾补 `\n`，空白尾行不写。
+- `term_menu.rs`：录制项文案随 `recording_output` 切换，`has_tab` 决定启用；保存项
+  按 `live` 启用；事件日志常启用。RTF 复制、打印、特殊命令继续置灰。
+- `term_dialogs.rs`：`EventLogDialog` 在打开与刷新时读尾部 200 行；窗框内边距归零，
+  内容按 C# 常数布置（文本区 426 高、按钮 88×30、间距 8、右/下边距 10）。
+- `app.rs`：三项菜单动作、单终端录制、关闭标签停止录制、Windows 原生保存框、
+  非 Windows 写配置目录、失败日志、键盘捕获与模态遮罩。`create_app` 在配置目录
+  初始化 `run.log` 并写启动行。
+
+实测（VM 会话 1，1038×730，构建 84,954,624 B，2026-12-07 01:14:54）：
+
+- `shot-t29-menu.png`：菜单外框 232×616（x 705–936、y 114–729）；「录制终端输出到
+  文件」文字中心 y=450、「保存到文件」y=480、「事件日志」y=708，均为黑色启用态；
+  RTF 复制 y=191、打印 y=510 为灰色。
+- `shot-t29-eventlog.png`：外框 780×504（x 129–908、y 113–616），文本区
+  x 140–897（757 宽）、y 143–568（425 高）；刷新 88×30 位于 x 714–801，关闭
+  88×30 位于 x 810–897，间距 9。
+- 10 行日志均正常显示。旧格式的 U+300C/U+300D 在事件日志对话框中显示为方框，
+  T29 改用 ASCII 方括号后正常。
+
+未测与残余：录制与保存的落盘未通过截图驱动验证（原生保存框无法用现有脚本操作），
+由单测覆盖；非 Windows 保存路径未在 VM 上运行；C# 录制原始输出字节，Rust 记录经
+行尾仿真与关键字着色后的终端输入字节；保存成功不更新状态栏；`run.log` 行格式与
+C# 不同但可同文件混排。RTF 复制、打印与特殊命令仍置灰。
+
 ## 验证
 
-- 本机 `cargo test --workspace`：53 个测试目标、591 项通过、0 失败。
+- 本机 `cargo test --workspace`：53 个测试目标、601 项通过、0 失败。
 - 本机 `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
 - VM `cargo build -p comtool-app`：T18–T21 产物 84,942,336 B（2026-12-05 13:55:03）；
   T22 产物 84,965,376 B（2026-12-05 16:55:49）；T23 产物 84,974,592 B
   （2026-12-05 17:50:23）；T24 产物 85,022,720 B（2026-12-05 18:27:58）；
   T25 产物 85,030,912 B（2026-12-05 18:58:39）；T26 产物 85,030,912 B
   （2026-12-05 22:29:38）；T27 产物 84,896,256 B（2026-12-05 23:12:44）；
-  T28 产物 84,918,272 B（2026-12-07 00:15:54）。八次 rc=0，无 `warning`。部署路径
+  T28 产物 84,918,272 B（2026-12-07 00:15:54）；T29 产物 84,954,624 B
+  （2026-12-07 01:14:54）。九次 rc=0，无 `warning`。部署路径
   `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`。
 - 截图（VM 会话 1，1038×730）：
   - `shot-t20d-term-menu.png`：菜单 232×616，底色/边框/分隔线与 C# 一致，
@@ -354,6 +408,10 @@ Rust 改动：
   - `shot-t28-noscroll3.png`：T28 滚动条隐藏，16px 归还终端网格。
   - `shot-t28-title3.png`：T28 设置终端标题对话框。
   - `shot-t28-readonly.png`：T28 只读终端菜单项选中、「粘贴」置灰。
+  - `shot-t29-menu.png`：T29 终端菜单，录制输出（y=450）、保存到文件（y=480）、
+    事件日志（y=708）启用，RTF 复制与打印置灰。
+  - `shot-t29-eventlog.png`：T29 事件日志对话框，780×504 外框、757×425 文本区、
+    尾部 200 行与「刷新」「关闭」88×30 按钮。
   - `shot-t18-find.png`：查找输入框 2px `#0078d7` 聚焦边框。
   - `shot-t18-serial-filter.png`：配置含 COM202/COM9/COM210，扫描成功时仅显示
     COM202/COM210。
