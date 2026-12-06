@@ -708,6 +708,39 @@ mod tests {
         assert!(trace.sent.lock().unwrap().is_empty());
     }
 
+    /// 19 项特殊命令的可用性矩阵：除 SSH Break 外与 C# `SpecialCommands.IsAvailable` 一致。
+    #[test]
+    fn special_matrix_matches_csharp_except_ssh_break() {
+        let all: Vec<&SpecialCommand> = SPECIAL_TOP.iter().chain(SPECIAL_MORE.iter()).collect();
+        let count = |kind: Option<SessionKind>| {
+            all.iter()
+                .filter(|d| special_available(d, kind))
+                .count()
+        };
+        assert_eq!(count(Some(SessionKind::Ssh)), 18, "SSH 仅 Break 置灰");
+        assert_eq!(count(Some(SessionKind::Serial)), 4, "串口 Break + 3 个控制字节");
+        assert_eq!(count(Some(SessionKind::Tcp)), 3, "TCP 仅控制字节");
+        assert_eq!(count(Some(SessionKind::Telnet)), 3, "Telnet 仅控制字节");
+        assert_eq!(count(None), 0, "本地终端全置灰");
+
+        // SSH：除 Break 外全部可用，含 OpenSSH 扩展信号。
+        assert!(!special_available(&SPECIAL_TOP[0], Some(SessionKind::Ssh)));
+        for def in all.iter().filter(|d| !d.is_break) {
+            assert!(special_available(def, Some(SessionKind::Ssh)), "{}", def.label);
+        }
+
+        // 串口：Break 与三个带控制字节的信号。
+        let serial: Vec<&str> = all
+            .iter()
+            .filter(|d| special_available(d, Some(SessionKind::Serial)))
+            .map(|d| d.label)
+            .collect();
+        assert_eq!(
+            serial,
+            ["Break", "SIGINT（中断）", "SIGTSTP（暂停）", "SIGQUIT（注销）"]
+        );
+    }
+
     #[test]
     fn tab_switch_preserves_state() {
         let mut tabs: Vec<Tab> = vec![
