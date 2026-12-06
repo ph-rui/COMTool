@@ -61,6 +61,26 @@ impl SettingsDialog {
     }
 }
 
+/// 「设置终端标题」对话框的编辑副本（C# `SetTerminalTitleAsync`：340 宽、
+/// 内容外边距 20、行距 12、输入框 280 宽、按钮 80×30）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct TitleDialog {
+    pub tab_id: u64,
+    pub value: String,
+    /// 首次绘制时把焦点放到输入框（之后不再抢占焦点）。
+    focused: bool,
+}
+
+impl TitleDialog {
+    pub fn new(tab_id: u64, value: String) -> Self {
+        Self {
+            tab_id,
+            value,
+            focused: false,
+        }
+    }
+}
+
 /// 对话框本帧的确认结果。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome<T> {
@@ -229,6 +249,69 @@ pub fn draw_settings_dialog(
         });
     if matches!(outcome, Outcome::None) && open {
         app.term_settings_dialog = Some(dialog);
+    } else if matches!(outcome, Outcome::None) {
+        outcome = Outcome::Cancel;
+    }
+    outcome
+}
+
+/// 绘制「设置终端标题」对话框；返回 (tab id, 新标题)。
+pub fn draw_title_dialog(
+    app: &mut ComtoolApp,
+    ctx: &egui::Context,
+) -> Outcome<(u64, String)> {
+    let Some(mut dialog) = app.title_dialog.take() else {
+        return Outcome::None;
+    };
+    let mut open = true;
+    let mut outcome = Outcome::None;
+    egui::Window::new("设置终端标题")
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .default_width(340.0)
+        .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 12.0;
+            ui.spacing_mut().interact_size.y = 32.0;
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::symmetric(20, 20))
+                .show(ui, |ui| {
+                    ui.label("终端标题：");
+                    let resp = ui.add_sized(
+                        [280.0, 32.0],
+                        egui::TextEdit::singleline(&mut dialog.value),
+                    );
+                    if !dialog.focused {
+                        resp.request_focus();
+                        dialog.focused = true;
+                    }
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), 30.0),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            if ui
+                                .add_sized([80.0, 30.0], egui::Button::new("确定"))
+                                .clicked()
+                            {
+                                let value = dialog.value.trim();
+                                if !value.is_empty() {
+                                    outcome = Outcome::Apply((dialog.tab_id, value.to_string()));
+                                }
+                            }
+                            if ui
+                                .add_sized([80.0, 30.0], egui::Button::new("取消"))
+                                .clicked()
+                            {
+                                outcome = Outcome::Cancel;
+                            }
+                        },
+                    );
+                });
+        });
+    if matches!(outcome, Outcome::None) && open {
+        app.title_dialog = Some(dialog);
     } else if matches!(outcome, Outcome::None) {
         outcome = Outcome::Cancel;
     }

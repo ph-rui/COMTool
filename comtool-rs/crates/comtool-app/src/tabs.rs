@@ -87,6 +87,10 @@ pub struct Tab {
     pub serial: Option<comtool_core::SerialParams>,
     /// 标签已分离为独立窗口（C# `_detachedTabs`）：主窗口标签条与内容区跳过该标签。
     pub detached: bool,
+    /// 只读终端（C# `IsReadOnlyTerminal`）：拦截键盘输入，选择/复制/滚动照常。
+    pub read_only: bool,
+    /// 终端滚动条是否显示（C# 默认 16px 常显，可在「终端显示」菜单切换）。
+    pub scrollbar_visible: bool,
 }
 
 impl Tab {
@@ -118,6 +122,8 @@ impl Tab {
             ssh_browser_auto_opened: false,
             serial: None,
             detached: false,
+            read_only: false,
+            scrollbar_visible: true,
         }
     }
 

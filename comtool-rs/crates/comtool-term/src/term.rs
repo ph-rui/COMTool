@@ -508,6 +508,34 @@ impl Term {
     pub fn display_offset(&self) -> usize {
         self.term.grid().display_offset()
     }
+
+    /// 回滚历史行数（不含可见区）。
+    pub fn history_size(&self) -> usize {
+        self.term.history_size()
+    }
+
+    /// 「重置终端输出」（C# `Terminal.Reset()`，RIS）：颜色/模式/光标与缓冲区
+    /// 全部回到初始状态。通过写 RIS 控制序列触发，避免依赖 alacritty 的私有重置接口。
+    pub fn reset_output(&mut self) {
+        self.write(b"\x1bc");
+    }
+
+    /// 「清除终端回滚」（C#：`Buffer.ClearScrollback()` + `Terminal.Clear()`）：
+    /// 丢弃回滚历史并清空当前屏，终端颜色/模式/光标不动。
+    pub fn clear_scrollback_and_screen(&mut self) {
+        // `Grid::reset` 清历史、把光标/显示偏移归零并重置可见行，等价于
+        // ClearScrollback + Clear；写 ANSI 2J/H 会在重置后的网格上多留一行历史。
+        self.term.grid_mut().reset::<Color>();
+        self.dirty = true;
+        self.highlight_rev = self.highlight_rev.wrapping_add(1);
+    }
+
+    /// 把回滚偏移设到 `offset`（0 = 跟随底部，`history_size()` = 最顶部）；超出会钳位。
+    pub fn scroll_to_offset(&mut self, offset: usize) {
+        let target = offset.min(self.history_size()) as i32;
+        let current = self.display_offset() as i32;
+        self.scroll(target - current);
+    }
 }
 
 /// 单字符大小写折叠比较；多字符展开（如 `ß`）按不等处理。
@@ -659,6 +687,51 @@ mod tests {
         term.write(b"error in vim\r\n");
         assert!(term.highlight_cells().is_empty());
         term.write(b"\x1b[?1049l");
+    }
+
+    #[test]
+    fn reset_output_returns_to_initial_screen() {
+        let mut term = Term::new(20, 3, 100);
+        term.write(b"hello\r\nworld\r\n");
+        assert!(term.visible_text()[0].contains("hello"));
+        term.reset_output();
+        assert!(
+            term.visible_text().iter().all(|line| line.trim().is_empty()),
+            "RIS 后可见区应为空: {:?}",
+            term.visible_text()
+        );
+    }
+
+    #[test]
+    fn clear_scrollback_and_screen_drops_history() {
+        let mut term = Term::new(20, 3, 100);
+        for i in 0..20 {
+            term.write(format!("line {i}\r\n").as_bytes());
+        }
+        assert!(term.history_size() > 0);
+        term.clear_scrollback_and_screen();
+        assert_eq!(term.history_size(), 0, "回滚历史必须清空");
+        assert!(
+            term.visible_text().iter().all(|line| line.trim().is_empty()),
+            "当前屏必须清空: {:?}",
+            term.visible_text()
+        );
+    }
+
+    #[test]
+    fn scroll_to_offset_clamps_to_history() {
+        let mut term = Term::new(20, 4, 100);
+        for i in 0..40 {
+            term.write(format!("line {i}\r\n").as_bytes());
+        }
+        let history = term.history_size();
+        assert!(history > 0);
+        term.scroll_to_offset(2);
+        assert_eq!(term.display_offset(), 2);
+        term.scroll_to_offset(history + 50);
+        assert_eq!(term.display_offset(), history);
+        term.scroll_to_offset(0);
+        assert_eq!(term.display_offset(), 0);
     }
 
     #[test]

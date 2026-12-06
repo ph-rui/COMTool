@@ -401,6 +401,12 @@ pub struct ComtoolApp {
     pub theme: crate::theme::Theme,
     /// 窗口是否置顶（标题栏 pin，C# `Topmost`）。
     pub pinned: bool,
+    /// 全屏终端状态（C# `WindowState.FullScreen` + 隐藏标题栏，F11 切换）。
+    pub fullscreen: bool,
+    /// 进入全屏前的最大化状态；退出时恢复（C# `_preFullScreenState`）。
+    pre_fullscreen_maximized: bool,
+    /// 「设置终端标题」对话框；None = 未打开。
+    pub title_dialog: Option<crate::term_dialogs::TitleDialog>,
     /// 侧栏宽度（C# `_sidebarWidth`，260–360，持久化到 `sessionSidebar.width`）。
     pub sidebar_width: f32,
     /// 侧栏内容面板是否展开；折叠时只留 40px 轨道（C# `_sidebarVisible`）。
@@ -545,6 +551,9 @@ impl ComtoolApp {
             servers_demo_start: Vec::new(),
             theme,
             pinned: false,
+            fullscreen: false,
+            pre_fullscreen_maximized: false,
+            title_dialog: None,
             sidebar_width,
             sidebar_visible,
             tab_drag: None,
@@ -760,6 +769,7 @@ impl ComtoolApp {
                 can_record,
                 scheme: self.highlight_scheme,
                 encoding: self.cfg.encoding.clone(),
+                read_only: t.read_only,
             })
             .unwrap_or_else(|| crate::term_menu::State {
                 has_selection: false,
@@ -769,8 +779,14 @@ impl ComtoolApp {
                 can_record,
                 scheme: self.highlight_scheme,
                 encoding: self.cfg.encoding.clone(),
+                read_only: false,
             });
         let mut menu_actions = Vec::new();
+        let scroll = crate::term_view::ScrollStyle {
+            track: self.theme.scroll_track,
+            thumb: self.theme.scroll_thumb,
+            arrow: self.theme.scroll_arrow,
+        };
         if let Some(tab) = self.tabs.get_mut(idx) {
             let highlights = if with_find {
                 if self.find.tab_id != Some(tab.id) {
@@ -809,6 +825,7 @@ impl ComtoolApp {
                 &mut term_zoom,
                 &menu_state,
                 &mut menu_actions,
+                scroll,
             );
         }
         for action in std::mem::take(&mut menu_actions) {
@@ -892,6 +909,53 @@ impl ComtoolApp {
                 self.cfg.encoding = name.to_string();
                 self.save_config();
             }
+            Action::ResetOutput => {
+                if let Some(tab) = self.tabs.get_mut(idx) {
+                    tab.term.reset_output();
+                    tab.sel = None;
+                }
+            }
+            Action::ClearScrollback => {
+                if let Some(tab) = self.tabs.get_mut(idx) {
+                    tab.term.clear_scrollback_and_screen();
+                    tab.sel = None;
+                }
+            }
+            Action::SetTitle => {
+                let current = self.tabs.get(idx).map(|t| (t.id, t.title.clone()));
+                if let Some((tab_id, value)) = current {
+                    self.title_dialog =
+                        Some(crate::term_dialogs::TitleDialog::new(tab_id, value));
+                }
+            }
+            Action::ToggleScrollbar => {
+                if let Some(tab) = self.tabs.get_mut(idx) {
+                    tab.scrollbar_visible = !tab.scrollbar_visible;
+                }
+            }
+            Action::ToggleFullscreen => self.toggle_fullscreen(ctx),
+            Action::ToggleReadOnly => {
+                if let Some(tab) = self.tabs.get_mut(idx) {
+                    tab.read_only = !tab.read_only;
+                }
+            }
+        }
+    }
+
+    /// 「全屏终端」/ F11（C# `ToggleFullScreen`）：进入时隐藏标题栏，退出时恢复
+    /// 进入前的最大化状态。
+    pub fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
+        if self.fullscreen {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            if self.pre_fullscreen_maximized {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            }
+            self.fullscreen = false;
+        } else {
+            self.pre_fullscreen_maximized = ctx
+                .input(|i| i.viewport().maximized.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+            self.fullscreen = true;
         }
     }
 
@@ -1374,6 +1438,7 @@ impl ComtoolApp {
             || self.about_open
             || self.term_font_dialog.is_some()
             || self.term_settings_dialog.is_some()
+            || self.title_dialog.is_some()
             || self.ssh_prompt.is_some()
             || self.remove_confirm.is_some()
             || self.monitor.save_prompt.is_some()
@@ -3093,6 +3158,10 @@ impl ComtoolApp {
 
     fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        // F11：全屏终端切换（C# `OnWindowKeyDown` 无条件处理，先于终端输入消费）。
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F11)) {
+            self.toggle_fullscreen(&ctx);
+        }
         // 串口列表 2s 周期刷新（对齐 C# RefreshPorts；后台扫描，不阻塞 UI）。
         self.poll_port_scan(&ctx);
         // 主题：启动时按配置应用；切换后下一帧重设 Visuals。
@@ -3296,8 +3365,11 @@ impl ComtoolApp {
 
         // ── 自绘标题栏（C# RootGrid 第 0 行，35px）──
         // 无边框窗口的边缘缩放先于所有面板处理，热区只在窗口最外 5px。
-        crate::titlebar::handle_window_edges(&ctx, ui.max_rect());
-        crate::titlebar::draw_titlebar(self, ui);
+        // 全屏时隐藏标题栏（C# `TitleBar.IsVisible = false`），内容从窗口顶部开始。
+        if !self.fullscreen {
+            crate::titlebar::handle_window_edges(&ctx, ui.max_rect());
+            crate::titlebar::draw_titlebar(self, ui);
+        }
 
         // ── BodyGrid 外边距：右/下各 10px（C# `Margin="0,0,10,10"`）──
         let margin_frame = egui::Frame::default().fill(self.theme.window_bg);
@@ -3500,6 +3572,7 @@ impl ComtoolApp {
         if self.about_open
             || self.term_font_dialog.is_some()
             || self.term_settings_dialog.is_some()
+            || self.title_dialog.is_some()
             || self.macro_modal_open()
             || self.monitor.save_prompt.is_some()
         {
@@ -3520,6 +3593,13 @@ impl ComtoolApp {
             self.cfg.terminal.implicit_lf_in_cr = settings.implicit_lf_in_cr;
             self.apply_line_ending_settings();
             self.save_config();
+        }
+        // 设置终端标题（C# `SetTerminalTitleAsync`）：只改本 tab 标题，不持久化。
+        if let crate::term_dialogs::Outcome::Apply((tab_id, title)) =
+            crate::term_dialogs::draw_title_dialog(self, &ctx)
+            && let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id)
+        {
+            tab.title = title;
         }
 
         // ── 宏：编辑窗口、步骤对话框、Ctrl+Space 弹层、命名/删除/提示、路径输入 ──
@@ -4910,6 +4990,48 @@ mod tests {
         assert_eq!(std::fs::read(out.join("report (2).bin")).unwrap(), b"two");
         assert_eq!(std::fs::read(out.join("report.bin")).unwrap(), b"existing");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn terminal_display_actions_update_tab_state() {
+        let (mut app, _path) = test_app();
+        let idx = app.new_tab_plain("local");
+        let ctx = egui::Context::default();
+        use crate::term_menu::Action;
+
+        app.apply_term_menu_action_at(&ctx, idx, Action::ToggleReadOnly);
+        assert!(app.tabs[idx].read_only);
+        app.apply_term_menu_action_at(&ctx, idx, Action::ToggleScrollbar);
+        assert!(!app.tabs[idx].scrollbar_visible);
+
+        app.tabs[idx].term.write(b"hello\r\nworld\r\n");
+        app.apply_term_menu_action_at(&ctx, idx, Action::ResetOutput);
+        assert!(
+            app.tabs[idx]
+                .term
+                .visible_text()
+                .iter()
+                .all(|line| line.trim().is_empty())
+        );
+
+        app.apply_term_menu_action_at(&ctx, idx, Action::ClearScrollback);
+        assert_eq!(app.tabs[idx].term.history_size(), 0);
+
+        app.apply_term_menu_action_at(&ctx, idx, Action::SetTitle);
+        let dialog = app.title_dialog.as_ref().expect("标题对话框应打开");
+        assert_eq!(dialog.tab_id, app.tabs[idx].id);
+        assert_eq!(dialog.value, "local");
+    }
+
+    #[test]
+    fn fullscreen_toggle_tracks_state() {
+        let (mut app, _path) = test_app();
+        let ctx = egui::Context::default();
+        assert!(!app.fullscreen);
+        app.toggle_fullscreen(&ctx);
+        assert!(app.fullscreen);
+        app.toggle_fullscreen(&ctx);
+        assert!(!app.fullscreen);
     }
 
     #[test]

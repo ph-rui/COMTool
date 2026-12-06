@@ -73,6 +73,11 @@ pub struct Theme {
     pub hover_bg: Color32,
     // 禁用控件文字色（C# 禁用按钮实测 #b4b4b4；深色取同一相对亮度）。
     pub disabled_text: Color32,
+    // 终端滚动条（C# Fluent ScrollBar：浅色轨道 #ededed、滑块 #bdbdbd、
+    // 箭头折线 #bcbcbc；深色按同一相对亮度推导）。
+    pub scroll_track: Color32,
+    pub scroll_thumb: Color32,
+    pub scroll_arrow: Color32,
     pub link_text: Color32,
     pub warn_bg: Color32,
     pub warn_border: Color32,
@@ -144,6 +149,9 @@ impl Theme {
                 card_bg: rgb(0xffffff),
                 hover_bg: rgb(0xe5e5e5),
                 disabled_text: rgb(0xb4b4b4),
+                scroll_track: rgb(0xededed),
+                scroll_thumb: rgb(0xbdbdbd),
+                scroll_arrow: rgb(0xbcbcbc),
                 link_text: rgb(0x2b579a),
                 warn_bg: rgb(0xfff4ce),
                 warn_border: rgb(0xd8b45a),
@@ -200,6 +208,11 @@ impl Theme {
                 card_bg: rgb(0x2b2b2b),
                 hover_bg: rgb(0x273b4e),
                 disabled_text: rgb(0x6f6f6f),
+                // 深色滚动条按 Fluent 深色调色板推导（浅色 #ededed/#bdbdbd/#bcbcbc
+                // 换成同相对亮度的深色档位）。
+                scroll_track: rgb(0x2b2b2b),
+                scroll_thumb: rgb(0x5a5a5a),
+                scroll_arrow: rgb(0x9a9a9a),
                 link_text: rgb(0x8ab4f8),
                 warn_bg: rgb(0x4a3a12),
                 warn_border: rgb(0x8a6d2f),
@@ -335,6 +348,15 @@ mod tests {
         assert_eq!(
             light.disabled_text,
             egui::Color32::from_rgb(0xb4, 0xb4, 0xb4)
+        );
+        // C# Fluent ScrollBar 实测（浅色深色终端截图）
+        assert_eq!(
+            light.scroll_track,
+            egui::Color32::from_rgb(0xed, 0xed, 0xed)
+        );
+        assert_eq!(
+            light.scroll_thumb,
+            egui::Color32::from_rgb(0xbd, 0xbd, 0xbd)
         );
         // C# ThemeLight.axaml / ConnectionSettingsWindow.axaml
         assert_eq!(light.accent, egui::Color32::from_rgb(0x1e, 0x95, 0xf4));

@@ -162,6 +162,18 @@ pub struct Highlights<'a> {
     pub current: egui::Color32,
 }
 
+/// 终端滚动条（C# `ApplyTerminalScrollBar`：宽 16、上下 16px 箭头按钮、
+/// 轨道 `#ededed`、滑块 `#bdbdbd`）。颜色随明暗主题由调用方给出。
+#[derive(Clone, Copy)]
+pub struct ScrollStyle {
+    pub track: egui::Color32,
+    pub thumb: egui::Color32,
+    pub arrow: egui::Color32,
+}
+
+/// 滚动条宽度（C# `TerminalScrollBarWidth`）。
+pub const SCROLLBAR_W: f32 = 16.0;
+
 #[allow(clippy::too_many_arguments)]
 pub fn draw_term(
     ctx: &egui::Context,
@@ -174,15 +186,23 @@ pub fn draw_term(
     zoom: &mut Option<i32>,
     menu_state: &crate::term_menu::State,
     menu_actions: &mut Vec<crate::term_menu::Action>,
+    scroll: ScrollStyle,
 ) {
     let m = raster_metrics(fonts);
 
-    // 1) 随可用区域调整网格列/行
+    // 1) 随可用区域调整网格列/行（显示滚动条时右侧让出 16px）
     //
     // 左侧留 PAD_X：第 0 列字形（如 `C`、`W`、`l`）的字面本来就贴着单元格
     // 左缘，面板裁剪会把笔画切掉几个像素（Windows 全屏截图可见首字母缺半）。
     const PAD_X: f32 = 4.0;
-    let avail = ui.available_size_before_wrap();
+    let bar_w = if tab.scrollbar_visible {
+        SCROLLBAR_W
+    } else {
+        0.0
+    };
+    let full_avail = ui.available_size_before_wrap();
+    let full_right = ui.max_rect().right();
+    let avail = egui::vec2((full_avail.x - bar_w).max(1.0), full_avail.y);
     let cols = (((avail.x - PAD_X) / m.char_w).floor() as u16).clamp(10, 300);
     let rows = ((avail.y / m.char_h).floor() as u16).clamp(3, 150);
     if tab.term.size() != (cols, rows) {
@@ -192,14 +212,14 @@ pub fn draw_term(
         }
     }
 
-    // 2) 输入事件
+    // 2) 输入事件（只读终端不把键盘输入送给远端；选择/复制/滚动仍可用）
     if input_enabled {
         let events = ctx.input(|i| i.events.clone());
         let mods_now = ctx.input(|i| i.modifiers);
         for ev in events {
             match ev {
                 egui::Event::Text(s) => {
-                    if !mods_now.ctrl && !mods_now.alt {
+                    if !tab.read_only && !mods_now.ctrl && !mods_now.alt {
                         tab.send_text(&s);
                         // 录制旁路：文本事件与按键事件都会送进 recorder，
                         // 过滤规则与 C# FeedText 一致（保留 \t/\r，丢弃 \n 等）。
@@ -217,7 +237,7 @@ pub fn draw_term(
                     modifiers,
                     ..
                 } => {
-                    if pressed && !repeat {
+                    if !tab.read_only && pressed && !repeat {
                         // 录制旁路：先记特殊键，再照旧发送。
                         if let Some(name) = record_key_name(key)
                             && let Some(r) = record.as_deref_mut()
@@ -251,7 +271,7 @@ pub fn draw_term(
                 egui::Event::Copy => {
                     ctx.copy_text(tab.selection_text().unwrap_or_default());
                 }
-                egui::Event::Paste(s) => {
+                egui::Event::Paste(s) if !tab.read_only => {
                     tab.send_text(&s);
                     // 录制旁路：Ctrl+V 只产生 Paste 事件，不产生 Text；
                     // 与 C# `FeedText` 一样按可录制字符过滤后入步骤。
@@ -309,6 +329,19 @@ pub fn draw_term(
 
     // 4) 背景：整面底色 + 同色合并 fill
     painter.rect_filled(area_rect, 0.0, u32_to_color32(frame.default_bg));
+    // 网格右侧到滚动条之间可能留不足一格的空隙；用终端底色补齐，
+    // 避免出现面板底色竖条（C# 终端控件整面都是终端背景）。
+    let bg_right = (full_right - bar_w).max(area_rect.right());
+    if bg_right > area_rect.right() {
+        painter.rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(area_rect.right(), area_rect.top()),
+                egui::pos2(bg_right, area_rect.bottom()),
+            ),
+            0.0,
+            u32_to_color32(frame.default_bg),
+        );
+    }
     for &(x, y, rw, rh, color) in &frame.fills {
         let r = egui::Rect::from_min_max(
             egui::pos2(ox + x as f32 * m.char_w, oy + y as f32 * m.char_h),
@@ -445,6 +478,92 @@ pub fn draw_term(
                     0.0,
                     egui::Color32::from_rgba_unmultiplied(70, 120, 255, 90),
                 );
+            }
+        }
+    }
+
+    // 8) 滚动条（C# 终端模板常显 16px；「终端显示 → 切换终端滚动条」可隐藏）
+    if bar_w > 0.0 {
+        let bar = egui::Rect::from_min_max(
+            egui::pos2(full_right - bar_w, area_rect.top()),
+            egui::pos2(full_right, area_rect.bottom()),
+        );
+        draw_scrollbar(ui, tab, bar, scroll);
+    }
+}
+
+/// 绘制并处理终端滚动条：上下箭头各走一行，轨道点击翻一屏，拖动滑块定位。
+fn draw_scrollbar(ui: &mut egui::Ui, tab: &mut Tab, rect: egui::Rect, style: ScrollStyle) {
+    if rect.width() < 2.0 || rect.height() < 4.0 {
+        return;
+    }
+    let p = ui.painter();
+    p.rect_filled(rect, 0.0, style.track);
+    let rows = tab.term.size().1 as f32;
+    let history = tab.term.history_size() as f32;
+    let total = (rows + history).max(1.0);
+    let btn = 16.0_f32.min(rect.height() / 3.0);
+    let track = egui::Rect::from_min_max(
+        egui::pos2(rect.left(), rect.top() + btn),
+        egui::pos2(rect.right(), rect.bottom() - btn),
+    );
+    let thumb_h = (track.height() * rows / total)
+        .max(16.0)
+        .min(track.height().max(1.0));
+    let offset = tab.term.display_offset() as f32;
+    let frac = if history > 0.0 {
+        (history - offset) / history
+    } else {
+        0.0
+    };
+    let thumb_top = track.top() + (track.height() - thumb_h) * frac;
+    let thumb = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + 4.0, thumb_top),
+        egui::vec2((rect.width() - 8.0).max(1.0), thumb_h),
+    );
+    p.rect_filled(thumb, 3.0, style.thumb);
+
+    let cx = rect.center().x;
+    let stroke = egui::Stroke::new(1.0, style.arrow);
+    let up_cy = rect.top() + btn * 0.5;
+    let down_cy = rect.bottom() - btn * 0.5;
+    for (cy, flip) in [(up_cy, -1.0_f32), (down_cy, 1.0_f32)] {
+        p.line_segment(
+            [egui::pos2(cx - 3.0, cy + 2.0 * flip), egui::pos2(cx, cy - 2.0 * flip)],
+            stroke,
+        );
+        p.line_segment(
+            [egui::pos2(cx, cy - 2.0 * flip), egui::pos2(cx + 3.0, cy + 2.0 * flip)],
+            stroke,
+        );
+    }
+
+    let resp = ui.interact(
+        rect,
+        ui.scope_id().with(("term_scrollbar", tab.id)),
+        egui::Sense::click_and_drag(),
+    );
+    let pointer = ui.ctx().input(|i| i.pointer.interact_pos());
+    if resp.dragged_by(egui::PointerButton::Primary) || resp.drag_started() {
+        if let Some(pos) = pointer {
+            let span = (track.height() - thumb_h).max(1.0);
+            let f = ((pos.y - track.top() - thumb_h * 0.5) / span).clamp(0.0, 1.0);
+            tab.term
+                .scroll_to_offset(((1.0 - f) * history).round() as usize);
+        }
+    } else if resp.clicked_by(egui::PointerButton::Primary)
+        && let Some(pos) = pointer
+    {
+        if pos.y < track.top() {
+            tab.term.scroll(1);
+        } else if pos.y > track.bottom() {
+            tab.term.scroll(-1);
+        } else if !thumb.contains(pos) {
+            let step = (rows as i32).max(1);
+            if pos.y < thumb.top() {
+                tab.term.scroll(step);
+            } else {
+                tab.term.scroll(-step);
             }
         }
     }

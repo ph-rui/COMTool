@@ -1,8 +1,9 @@
 //! 终端 Shift+右键菜单（C# `OpenTerminalContextMenu`）。
 //!
 //! 结构、顺序、文案与 C# 19 项 + 4 条分隔线一致。COMTool 已实现的能力接通；
-//! RTF 复制、打印、保存到文件、输出录制、事件日志、终端显示子菜单、特殊命令
-//! 等仍置灰（与 C# 对不适用会话的置灰惯例一致），后续任务逐项接通。
+//! RTF 复制、打印、保存到文件、输出录制、事件日志、特殊命令等仍置灰（与 C#
+//! 对不适用会话的置灰惯例一致），后续任务逐项接通。终端显示子菜单（重置输出、
+//! 清除回滚、设置标题、滚动条、全屏、只读）已接通。
 //!
 //! 菜单内容先构造成纯数据 [`Entry`] 列表，便于单测锁定顺序与启用条件；
 //! [`show`] 只负责把数据画成 egui 菜单。
@@ -12,7 +13,7 @@ use comtool_term::HighlightScheme;
 /// 编码菜单项（C# `TerminalEncodings`；当前只持久化，不参与终端解码）。
 pub const ENCODINGS: [&str; 6] = ["ASCII", "UTF-8", "UTF-16", "GBK", "GB2312", "GB18030"];
 
-/// 终端显示子菜单（C# `BuildDisplayMenuItem`，本轮全部置灰）。
+/// 终端显示子菜单（C# `BuildDisplayMenuItem`）。
 const DISPLAY_ITEMS: [(&str, Option<&str>); 6] = [
     ("重置终端输出", None),
     ("清除终端回滚", None),
@@ -76,6 +77,12 @@ pub enum Action {
     ZmodemSend,
     OpenSettings,
     SetEncoding(&'static str),
+    ResetOutput,
+    ClearScrollback,
+    SetTitle,
+    ToggleScrollbar,
+    ToggleFullscreen,
+    ToggleReadOnly,
 }
 
 /// 当前终端/应用状态，决定菜单项的启用与勾选。
@@ -88,6 +95,7 @@ pub struct State {
     pub can_record: bool,
     pub scheme: HighlightScheme,
     pub encoding: String,
+    pub read_only: bool,
 }
 
 /// 菜单条目：普通项、分隔线，或带子菜单的项。
@@ -168,7 +176,7 @@ pub fn build(state: &State) -> Vec<Entry> {
     out.push(item(
         "粘贴",
         Some("Shift+INSERT"),
-        state.live,
+        state.live && !state.read_only,
         Some(Action::Paste),
     ));
     out.push(item(
@@ -184,7 +192,19 @@ pub fn build(state: &State) -> Vec<Entry> {
         "终端显示",
         DISPLAY_ITEMS
             .iter()
-            .map(|(label, shortcut)| item(*label, *shortcut, false, None))
+            .map(|(label, shortcut)| match *label {
+                "重置终端输出" => item(*label, *shortcut, true, Some(Action::ResetOutput)),
+                "清除终端回滚" => item(*label, *shortcut, true, Some(Action::ClearScrollback)),
+                "设置终端标题" => item(*label, *shortcut, true, Some(Action::SetTitle)),
+                "切换终端滚动条" => item(*label, *shortcut, true, Some(Action::ToggleScrollbar)),
+                "全屏终端" => item(*label, *shortcut, true, Some(Action::ToggleFullscreen)),
+                "只读终端" => checkable(
+                    *label,
+                    state.read_only,
+                    Some(Action::ToggleReadOnly),
+                ),
+                _ => disabled(label),
+            })
             .collect(),
     ));
     out.push(submenu(
@@ -298,6 +318,23 @@ pub fn frame(style: &egui::Style) -> egui::Frame {
         })
 }
 
+/// 子菜单沿用顶层弹层的 C# 配色与内边距。egui 的子菜单由
+/// `SubMenuButton` 按 `MenuConfig` 自行建窗，默认取全局 `window_fill`（白底）
+/// 与 6px 四边内边距，需逐项覆盖后才能与顶层一致。
+fn submenu_config() -> egui::containers::menu::MenuConfig {
+    egui::containers::menu::MenuConfig::new().style(|s: &mut egui::Style| {
+        s.visuals.window_fill = MENU_FILL;
+        s.visuals.window_stroke = egui::Stroke::new(1.0, MENU_STROKE);
+        s.visuals.menu_corner_radius = egui::CornerRadius::same(4);
+        s.spacing.menu_margin = egui::Margin {
+            left: 6,
+            right: 6,
+            top: 2,
+            bottom: 6,
+        };
+    })
+}
+
 /// C# Fluent 子菜单箭头：8×16 的 `>` 折线，2px 描边。
 fn chevron_atom() -> egui::Atom<'static> {
     egui::AtomKind::closure(|_ui, _args| {
@@ -353,6 +390,7 @@ fn show_entries(ui: &mut egui::Ui, entries: &[Entry], actions: &mut Vec<Action>)
                     // C# 子菜单箭头为 8×16、2px 细折线；egui 默认画实心三角，这里自绘。
                     let button = egui::Button::new(&item.label).right_text(chevron_atom());
                     egui::containers::menu::SubMenuButton::from_button(button)
+                        .config(submenu_config())
                         .ui(ui, |ui| show_entries(ui, &item.children, actions));
                     continue;
                 }
@@ -383,6 +421,7 @@ mod tests {
             can_record: false,
             scheme: HighlightScheme::Default,
             encoding: "UTF-8".into(),
+            read_only: false,
         }
     }
 
@@ -508,14 +547,55 @@ mod tests {
         for label in ["复制带格式文本（RTF）", "保存到文件", "打印", "事件日志"] {
             assert!(!find(&entries, label).enabled, "{label} 应置灰");
         }
+    }
+
+    #[test]
+    fn display_submenu_is_wired_and_read_only_is_checkable() {
+        let mut st = state();
+        let entries = build(&st);
         let display = find(&entries, "终端显示");
         assert_eq!(display.children.len(), 6);
+        let labels: Vec<&str> = display
+            .children
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Item(item) => Some(item.label.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "重置终端输出",
+                "清除终端回滚",
+                "设置终端标题",
+                "切换终端滚动条",
+                "全屏终端",
+                "只读终端",
+            ]
+        );
         assert!(
             display.children.iter().all(|e| matches!(
                 e,
-                Entry::Item(item) if !item.enabled && item.children.is_empty()
+                Entry::Item(item) if item.enabled && item.action.is_some()
             )),
-            "终端显示子项本轮全部置灰"
+            "终端显示子项全部接通"
         );
+        let read_only = |entries: &[Entry]| -> bool {
+            let display = find(entries, "终端显示");
+            display
+                .children
+                .iter()
+                .find_map(|e| match e {
+                    Entry::Item(item) if item.label == "只读终端" => Some(item.checked),
+                    _ => None,
+                })
+                .expect("终端显示缺少只读终端")
+        };
+        assert!(!read_only(&entries));
+        st.read_only = true;
+        let entries = build(&st);
+        assert!(read_only(&entries));
+        assert!(!find(&entries, "粘贴").enabled, "只读时禁用粘贴");
     }
 }
