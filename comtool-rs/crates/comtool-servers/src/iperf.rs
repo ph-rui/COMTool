@@ -209,6 +209,19 @@ mod tests {
         panic!("日志未出现 {needle:?}: {lines:?}");
     }
 
+    /// 并行测试的其他线程 fork 时，可能短暂继承测试替身脚本的写入句柄，
+    /// 使 exec 偶发 `ETXTBSY`；失败后重试几次即可，不改动服务器实现。
+    fn start_retrying(server: &mut IperfServer) {
+        for _ in 0..10 {
+            server.start().unwrap();
+            if server.is_running() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        panic!("测试替身 iperf 启动失败（已重试 10 次）");
+    }
+
     #[test]
     fn explicit_binary_must_exist() {
         let dir = std::env::temp_dir().join(format!("comtool-iperf-find-{}", std::process::id()));
@@ -261,7 +274,7 @@ mod tests {
             },
             logs.clone(),
         );
-        server.start().unwrap();
+        start_retrying(&mut server);
 
         let lines = poll_log(&logs, "args: ");
         assert!(
@@ -305,7 +318,7 @@ mod tests {
             },
             logs.clone(),
         );
-        server.start().unwrap();
+        start_retrying(&mut server);
         poll_log(&logs, "started");
         assert!(server.is_running());
 
