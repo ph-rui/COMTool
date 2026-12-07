@@ -14,7 +14,7 @@
 
 VM release、应用内临时埋点（TCP 推送 8,168,890 B）：
 
-| 帧 | 摄取字节 | `pump` 耗时 | 整帧耗时 |
+| 帧 | 摄取字节 | `pump` 耗时 | `pump` + `draw` 合计 |
 |---|---|---|---|
 | 1 | 2,228,223 | 127.95 ms | 132.58 ms |
 | 2 | 2,359,297 | 102.73 ms | 106.37 ms |
@@ -72,10 +72,12 @@ fn pump_rx_budget_splits_queue_without_reordering() {
     let mut tab = Tab::new(1, "t", 20, 4, 100, HighlightScheme::Default);
     let (conn, tx, _sent) = make_loop();
     tab.conn = Some(Box::new(conn));
-    tx.send(vec![b'a'; 100]).unwrap();
-    tx.send(vec![b'b'; 100]).unwrap();
-    tx.send(vec![b'c'; 100]).unwrap();
-    // 预算 150：第一帧吃完 a、b（200 B）后停止，c 留在队列。
+    // 用 #、%、& 而非字母：Zmodem 关键字滤镜会暂留末尾可能是
+    // booting/building 等前缀的字母，导致字节数不可预期。
+    tx.send(vec![b'#'; 100]).unwrap();
+    tx.send(vec![b'%'; 100]).unwrap();
+    tx.send(vec![b'&'; 100]).unwrap();
+    // 预算 150：第一帧吃完 #、%（200 B）后停止，& 留在队列。
     assert_eq!(tab.pump_rx_budget(150), (200, true));
     assert_eq!(tab.pump_rx_budget(150), (100, false));
     assert_eq!(tab.pump_rx_budget(150), (0, false));
@@ -235,6 +237,9 @@ fn wheel_degenerate_char_height_stays_finite() {
     // 行高取下限 1 px：1 px 位移 = 3 行，不得因除零得到饱和值。
     assert_eq!(wheel_lines(1.0, false, 0.0, &mut r), 3);
     assert!(r.is_finite());
+    let mut r = 0.0;
+    assert_eq!(wheel_lines(1.0, false, f32::NAN, &mut r), 3);
+    assert!(r.is_finite());
 }
 ```
 
@@ -278,7 +283,7 @@ if n != 0 {
 - [x] **Step 4: 运行确认通过**
 
 Run: `cargo test -p comtool-app --offline wheel_`
-Expected: 4 个用例通过。
+Expected: 5 个用例通过。
 
 - [x] **Step 5: 提交**
 
@@ -366,19 +371,21 @@ fn visible_rows_offsets_advance_with_wide_chars() {
     term.write("你好a\r\n".as_bytes());
     let rows = term.visible_rows_with_offsets();
     let cells = &rows[0].1;
-    assert_eq!(cells[0].0, 0);  // start
-    assert_eq!(cells[0].1, 1);  // end（你 占 1 个 char）
-    assert_eq!(cells[0].2, 0);  // 列
-    assert_eq!(cells[0].3, 2);  // 宽 2
-    assert_eq!((cells[1].0, cells[1].1, cells[1].2), (1, 2, 2));
-    assert_eq!((cells[2].0, cells[2].1, cells[2].2, cells[2].3), (2, 3, 4, 1));
+    let cell = |i: usize| (cells[i].0, cells[i].1, cells[i].2, cells[i].3);
+    assert_eq!(cell(0), (0, 1, 0, 2), "你：偏移 0..1，列 0，宽 2");
+    assert_eq!(cell(1), (1, 1, 1, 0), "你 的占位格：偏移不前进");
+    assert_eq!(cell(2), (1, 2, 2, 2), "好：偏移 1..2，列 2，宽 2");
+    assert_eq!(cell(3), (2, 2, 3, 0), "好 的占位格：偏移不前进");
+    assert_eq!(cell(4), (2, 3, 4, 1), "a：偏移 2..3，列 4，宽 1");
 }
 ```
 
 - [x] **Step 2: 运行确认**
 
 Run: `cargo test -p comtool-term --offline visible_rows_offsets`
-Expected: 现有实现也通过（两种写法结果一致）。此用例固定不变量，供第 3 步重构后回归。
+Expected: 首次编写按“每格前进”断言，实际 `alacritty_terminal` 为每个宽字符额外产生
+一个占位格（`WIDE_CHAR_SPACER`，宽 0、偏移不前进）。用例据此改为断言 5 格，修正后
+在重构前通过，作为重构回归基线。
 
 - [x] **Step 3: 实现**
 
@@ -386,6 +393,8 @@ Expected: 现有实现也通过（两种写法结果一致）。此用例固定�
 
 ```rust
 let mut text_len = 0usize;
+// 换行时与 text/cells 一起清零：
+text_len = 0;
 // 循环内：
 let start = text_len;
 if width > 0 {
@@ -424,7 +433,7 @@ Expected: 全部通过、无告警。
 
 临时挂回同一埋点（`perf_probe`，取证后删除），用 `/tmp/opencode/appprobe_tcp4.ps1`
 （连接保持 100 s）复测 8 MB 突发。验收阈值：`pump_ms` 最大值 ≤ 15 ms、
-`frame_ms` 最大值 ≤ 40 ms。对照本轮基线（127.95 / 132.58 ms）。
+`frame_ms`（`pump` + `draw`）最大值 ≤ 40 ms。对照本轮基线（127.95 / 132.58 ms）。
 
 - [x] **Step 3: 移除临时埋点**
 
