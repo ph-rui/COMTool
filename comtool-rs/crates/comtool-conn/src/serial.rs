@@ -209,6 +209,12 @@ fn reader_loop(
                     Err(e) if is_read_idle(&e) => {
                         drop(g);
                         eof_streak = 0;
+                        // 读线程在 100ms 读超时窗口内一直持有端口锁；若超时后
+                        // 立即重新加锁，写线程虽被 futex 唤醒，却总在它重新
+                        // 持锁之后才轮到，写包可被无限期饿死（按住 Enter 时
+                        // 一个字节都发不出去）。每次空闲超时让出 1ms，保证
+                        // 已入队的写包拿到锁。空闲时仅 10 次/秒，代价可忽略。
+                        thread::sleep(Duration::from_millis(1));
                         continue;
                     }
                     Err(e) => {
