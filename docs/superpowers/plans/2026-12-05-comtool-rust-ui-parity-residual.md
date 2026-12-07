@@ -986,13 +986,82 @@ Rust 改动：
 （`115200` 墨迹宽 41 对 39）；「Connection」顶端高 1px（y15 对 y16）；折线箭头
 经 1px 线宽抗锯齿后墨迹 13×8 对 12×6。
 
+## 串口写入线程化（T43）
+
+现象：用户报告串口会话按回车后界面无反应，程序进入「未响应」；同一会话中
+拖动窗口出现黑边、拖不到目标位置且卡顿。
+
+原因：
+
+- `SerialConn::tx` 在 egui 帧循环（UI 线程）内取端口锁后同步 `write_all`，
+  读线程每次读数据也持同一把锁。设备不取数据（流控、USB 驱动缓冲满、固件
+  停摆）时 `WriteFile` 可能长时间不返回，UI 线程被阻塞，帧循环停摆，Windows
+  将该窗口判为「未响应」。
+- 窗口拖动、贴靠与缩放期间 DWM 需要新帧。UI 线程停摆时窗口只能保留旧帧，
+  新暴露或新扩大的区域显示 eframe 清屏色（浅色主题下为 (8,8,8)），即用户看到
+  的「黑边」；拖动也因消息泵停摆无法按预期完成。
+- `close()` 旧实现同样无限等待端口锁，断开或退出时也存在同一类阻塞。
+
+改动：
+
+- `serial.rs` 新增 `serial-tx` 写线程与 mpsc 队列。`tx` 只校验状态并入队，
+  不取端口锁、不做 I/O；按键、粘贴与宏发送立即返回。
+- 写超时（`TimedOut`/`WouldBlock`/`Interrupted`）按 C# `SendToPtyAsync` 的
+  catch 语义丢弃该包并继续，连接保持；日志按 2s 限频。其余错误置 Closed 并
+  让读线程退出。
+- `close()` 改用 `lock_within`，最多等 150ms 取端口句柄；取不到则放弃（连接
+  已不可用，句柄留到进程退出），UI 线程不再无限阻塞。
+- 新增回归测试 `tx_enqueues_without_waiting_for_the_port_lock`、
+  `tx_ignores_closed_connection_and_empty_payload`、
+  `lock_within_gives_up_when_held`。第一条在端口锁被占用时调用 `tx`，断言
+  50ms 内返回且数据已入队。
+
+实测（VM 会话 2，构建 36,379,136 B，2026-12-07 21:19:47，`cargo build` rc=0）：
+
+- `enterprobe.ps1` 以 COM210（115200 8N1）打开会话，在终端区连按 10 次
+  Enter，每次以 `SendMessageTimeout(WM_NULL, 4000ms)` 测消息泵延迟：
+  0/16/31/0/16/0/31/16/31/16 ms，进程 `Responding=True`；开串后与窗口调整后
+  均为 0 ms。CPU 累计由 3.28 s 增至 6.95 s，没有停摆。
+- 截图 `enter-tx2-open.png`（1920×1080，144,342 B，SHA-256
+  `07e11b7a3e4bc0a86a1abcd2384de809d58cb02d7ef4f9c6300dfcbc52dc3f3b`）、
+  `enter-tx2-mid.png`（1920×1080，144,322 B，
+  `6bffd781915bf89502b2efb1a2066f68ed5b300379e72a3d07d8f51231185d70`）、
+  `enter-tx2-end.png`（1920×1080，144,395 B，
+  `d684636a64f0a343f09804ce5b59b340e1ca38548391ef10e91ec0cfa8e24e45`）与
+  `enter-tx2-resized.png`（1920×1080，140,263 B，
+  `5a7a62ca06ed0c6f36cef89f8d5a26533a9db0d7a06e45ca56de185e7e770a62`）。
+- COM210 没有数据源，回车不会得到回显；终端不回显按键是 VT 终端的既有行为，
+  与 C# 相同。本次验证对象是「按键后窗口仍响应」，不是回显内容。
+
+黑边与拖动：
+
+- VM 上未能复现独立于 UI 线程停摆的黑边。真实鼠标拖动与 `SetWindowPos` 两种
+  路径下窗口内容均可完整重绘；`DragFullWindows=0`，拖动期间只显示边框、松开
+  后才一次性改变大小，属该机会话的桌面设置，不能据此判断用户环境。
+- 用户黑边截图 431×1026，内容为 SSH 会话的 SFTP 侧栏（宽 360），x=360..430、
+  y=26..1024 为 (8,8,8)。该色值与 eframe 默认清屏色
+  `(12,12,12,180)` 叠在黑底上的结果一致，说明该区域没有被 egui 绘制；窗口
+  宽度 431 也小于当前构建的最小宽度 500。结合「未响应」截图（1915×569，同一
+  COM210 会话），首要判断仍是 UI 线程停摆后保留的旧帧与未完成的贴靠/缩放。
+- 待用户以新构建复测拖动。若仍出现，需要补充构建版本、显示器缩放比例、窗口
+  操作方式（拖标题栏贴靠 / 拖边框改变大小 / 拖侧栏分隔条）与复现录屏。
+
+残余：
+
+- `send_break` 仍在 UI 线程取端口锁执行 `set_break`/`clear_break`（中间 250ms
+  睡眠不持锁），驱动卡死时仍可能阻塞。`tcp.rs` 与 `telnet.rs` 的 `tx` 也仍是
+  同步写，对端不读导致发送缓冲满时会阻塞 UI 线程。两者均记为后续项。
+
 ## 验证
 
-- 本机 `cargo test --workspace`：53 个测试目标、658 项通过、0 失败（T41 新增
+- 本机 `cargo test --workspace`：53 个测试目标、661 项通过、0 失败（T41 新增
   `palette_matches_mobaxterm_theme` 与 `glyph_origin_uses_shared_baseline_across_faces`，
   T42 新增 `conn_dialog_geometry_matches_csharp`、
   `edit_session_sets_window_title_like_csharp` 与
-  `conn_text_edit_matches_csharp_height`）。
+  `conn_text_edit_matches_csharp_height`，T43 新增
+  `tx_enqueues_without_waiting_for_the_port_lock`、
+  `tx_ignores_closed_connection_and_empty_payload` 与
+  `lock_within_gives_up_when_held`）。
 - 本机 `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
 - VM `cargo build -p comtool-app`：T18–T21 产物 84,942,336 B（2026-12-05 13:55:03）；
   T22 产物 84,965,376 B（2026-12-05 16:55:49）；T23 产物 84,974,592 B
@@ -1008,7 +1077,7 @@ Rust 改动：
   T38 产物 85,208,064 B（2026-12-07 14:12:11）；T39 产物 85,209,600 B
   （2026-12-07 15:26:46）；T40 产物 36,382,208 B（2026-12-07 16:29:58）；
   T41 产物 36,380,160 B（2026-12-07 17:12:01）；T42 产物 36,360,704 B
-  （2026-12-07 20:04:28）。
+  （2026-12-07 20:04:28）；T43 产物 36,379,136 B（2026-12-07 21:19:47）。
   每轮 rc=0，无 `warning`。T40 产物小于此前的 85 MB 记录：仓库
   `Cargo.toml` 的 `[profile.release]` 仅设 `opt-level = 3`，未包含调试信息；
   本轮同步后的全量链接结果即为 36 MB。部署路径
