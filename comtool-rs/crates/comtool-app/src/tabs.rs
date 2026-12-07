@@ -582,17 +582,16 @@ impl Tab {
     }
 }
 
+/// 测试用内存连接：`rx` 侧挂到 [`Tab`]，测试端持 `tx` 直接向队列注入数据，
+/// `sent` 记录回写给对端的字节。`tabs` 与 `term_view` 的测试共用。
 #[cfg(test)]
-mod tests {
+pub(crate) mod test_support {
     use super::*;
-    use comtool_conn::ConnStatus;
     use std::sync::{Arc, Mutex, mpsc};
 
-    /// 内存连接 mock：rx 侧挂到 Tab，测试端持 tx 直接向队列注入数据，
-    /// 验证 pump_rx 的 wiring（tx → mpsc → term）；`sent` 记录回写给对端的字节。
-    struct LoopConn {
+    pub(crate) struct LoopConn {
         rx: mpsc::Receiver<Vec<u8>>,
-        sent: Arc<Mutex<Vec<u8>>>,
+        pub(crate) sent: Arc<Mutex<Vec<u8>>>,
     }
 
     impl Conn for LoopConn {
@@ -612,7 +611,7 @@ mod tests {
     }
 
     #[allow(clippy::type_complexity)]
-    fn make_loop() -> (LoopConn, mpsc::Sender<Vec<u8>>, Arc<Mutex<Vec<u8>>>) {
+    pub(crate) fn loop_conn() -> (LoopConn, mpsc::Sender<Vec<u8>>, Arc<Mutex<Vec<u8>>>) {
         let (tx, rx) = mpsc::channel();
         let sent = Arc::new(Mutex::new(Vec::new()));
         (
@@ -624,6 +623,14 @@ mod tests {
             sent,
         )
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::loop_conn as make_loop;
+    use super::*;
+    use comtool_conn::ConnStatus;
+    use std::sync::{Arc, Mutex, mpsc};
 
     /// 记录特殊命令的 mock：信号、Break 与普通发送分别留痕。
     struct SpecialConn {
@@ -1014,12 +1021,9 @@ mod tests {
 
     #[test]
     fn pump_rx_highlights_keywords_and_flushes_pending() {
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (conn, tx, _sent) = make_loop();
         let mut tab = Tab::new(1, "t", 40, 6, 100, comtool_term::HighlightScheme::Default);
-        tab.conn = Some(Box::new(LoopConn {
-            rx,
-            sent: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-        }));
+        tab.conn = Some(Box::new(conn));
 
         tx.send(b"err".to_vec()).unwrap();
         tab.pump_rx();

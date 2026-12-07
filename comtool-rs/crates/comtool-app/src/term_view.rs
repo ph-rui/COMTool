@@ -246,11 +246,13 @@ pub fn draw_term(
                 egui::Event::Key {
                     key,
                     pressed,
-                    repeat,
                     modifiers,
                     ..
                 } => {
-                    if !tab.read_only && pressed && !repeat {
+                    // 按住不放也照发：Enter、退格、方向键只产生 `Event::Key`，
+                    // 丢弃 `repeat` 会让按住只生效一次。无修饰的普通字符由
+                    // `Event::Text` 携带，`handle_key` 对它们不发送，不会双发。
+                    if !tab.read_only && pressed {
                         // 录制旁路：先记特殊键，再照旧发送。
                         if let Some(name) = record_key_name(key)
                             && let Some(r) = record.as_deref_mut()
@@ -747,7 +749,7 @@ fn draw_scrollbar(ui: &mut egui::Ui, tab: &mut Tab, rect: egui::Rect, style: Scr
 
 #[cfg(test)]
 mod tests {
-    use super::{ScrollHold, ScrollZone, glyph_origin_y};
+    use super::{Highlights, ScrollHold, ScrollStyle, ScrollZone, draw_term, glyph_origin_y};
 
     /// 中英混排同一行：拉丁与 CJK 必须落到同一条基线
     /// `row_top + baseline_px + dy`，而不是各自 face 的 ascent。
@@ -826,5 +828,85 @@ mod tests {
         assert_eq!(hit(108.0, 320.0), ScrollZone::Thumb);
         assert_eq!(hit(50.0, 320.0), ScrollZone::None);
         assert_eq!(hit(108.0, 600.0), ScrollZone::None);
+    }
+
+    /// 回归：egui 把按住不放的键作为 `repeat: true` 重复投递，终端必须逐次发送。
+    /// 修复前按键分支带 `!repeat`，按住 Enter 只发一次（Enter 不产生 `Event::Text`）。
+    #[test]
+    fn repeated_key_events_are_each_sent() {
+        use crate::tabs::Tab;
+        use egui::{Context, Event, Modifiers, Pos2, RawInput, Rect, vec2};
+
+        let fonts = comtool_term::FontSet::load_system().expect("字体加载失败");
+        let mut tab = Tab::new(
+            1,
+            "t",
+            40,
+            10,
+            1000,
+            comtool_term::HighlightScheme::Default,
+        );
+        let (conn, _tx, sent) = crate::tabs::test_support::loop_conn();
+        tab.conn = Some(Box::new(conn));
+
+        let ctx = Context::default();
+        let enter = || Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: true,
+            modifiers: Modifiers::default(),
+        };
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))),
+            events: vec![enter(), enter(), enter()],
+            ..Default::default()
+        };
+        let highlights = Highlights {
+            rows: &[],
+            hit: egui::Color32::YELLOW,
+            current: egui::Color32::RED,
+        };
+        let menu = crate::term_menu::State {
+            has_selection: false,
+            live: true,
+            zmodem_active: false,
+            macro_count: 0,
+            can_record: false,
+            session_kind: None,
+            has_tab: true,
+            recording_output: false,
+            scheme: comtool_term::HighlightScheme::Default,
+            encoding: "UTF-8".into(),
+            read_only: false,
+        };
+        let mut actions = Vec::new();
+        let mut zoom = None;
+        let style = ScrollStyle {
+            track: egui::Color32::LIGHT_GRAY,
+            thumb: egui::Color32::GRAY,
+            arrow: egui::Color32::BLACK,
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            draw_term(
+                &ctx,
+                ui,
+                &mut tab,
+                &fonts,
+                true,
+                &highlights,
+                None,
+                &mut zoom,
+                &menu,
+                &mut actions,
+                style,
+            );
+        });
+        output.textures_delta.clear();
+        assert_eq!(
+            sent.lock().unwrap().as_slice(),
+            b"\r\r\r",
+            "三次重复的 Enter 事件应各发送一个 CR"
+        );
     }
 }
