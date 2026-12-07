@@ -69,18 +69,18 @@ fn build_frame_bg_run_merged() {
     let m = test_metrics();
     let mut off = CjkOffset::new();
     let frame = build_frame(&term, &fonts, &mut off, &m);
-    let red = frame.fills.iter().find(|(_, _, _, _, c)| *c == 0x800000);
+    let red = frame.fills.iter().find(|(_, _, _, _, c)| *c == 0xff6060);
     assert!(
         red.is_some(),
-        "应有暗红(0x800000, SGR 41) bg fill，实际 {:?})",
+        "应有 MobaXterm 红(0xff6060, SGR 41) bg fill，实际 {:?})",
         frame.fills
     );
     let &(x, y, w, h, _) = red.unwrap();
     assert_eq!((x, y, w, h), (0u16, 0, 2, 1), "同行同色应合并为一个矩形");
     let xg = frame.glyphs.iter().find(|g| g.ch == 'x').unwrap();
-    assert_eq!(xg.bg, 0x800000, "SGR 41 = ANSI 暗红 0x800000");
+    assert_eq!(xg.bg, 0xff6060, "SGR 41 = ANSI 红 0xff6060");
     let zg = frame.glyphs.iter().find(|g| g.ch == 'z').unwrap();
-    assert_eq!(zg.bg, 0x000000);
+    assert_eq!(zg.bg, 0x1c1c1c, "默认背景 = 主题 #1c1c1c");
 }
 
 #[test]
@@ -123,10 +123,10 @@ fn rasterize_produces_ink_and_cursor_outline() {
         }
     }
     assert!(ink > 20, "A/B 字形应有可见 ink，实际 {ink}px");
-    // 光标在第 2 列第 0 行：顶边（y=0 的该格上沿）应被 192 灰描边覆盖
+    // 光标在第 2 列第 0 行：顶边（y=0 的该格上沿）应被主题光标色描边覆盖
     let cx0 = (2.0 * m.char_w) as u32;
     let top = img.get_pixel(cx0 + 1, 0);
-    assert_eq!(top[0], 192, "光标格顶边应为描边灰");
+    assert_eq!(top[0], 180, "光标格顶边应为 #b4b4c0 的 R 通道");
 }
 
 #[test]

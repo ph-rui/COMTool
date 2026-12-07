@@ -137,7 +137,7 @@ pub fn build_frame(
 
 /// CPU 光栅化：bg 填色 + 逐字形 ab_glyph 轮廓光栅按 fg 色 alpha 合成。
 ///
-/// 光标绘为 1px 描边框（0xc0c0c0），避免块状光标污染像素自检的 ink 测量。
+/// 光标绘为 1px 描边框（主题光标色 0xb4b4c0），避免块状光标污染像素自检的 ink 测量。
 pub fn rasterize(frame: &FrameDraw, fonts: &FontSet, m: &RasterMetrics) -> image::RgbaImage {
     let w = ((frame.cols as f32) * m.char_w).round().max(1.0) as u32;
     let h = ((frame.rows as f32) * m.char_h).round().max(1.0) as u32;
@@ -197,7 +197,7 @@ pub fn rasterize(frame: &FrameDraw, fonts: &FontSet, m: &RasterMetrics) -> image
     }
 
     if let Some((cx, cy)) = frame.cursor {
-        // 光标：1px 描边矩形（0xc0c0c0），避免块状光标污染像素自检的 ink 测量
+        // 光标：1px 描边矩形（主题光标色 0xb4b4c0），避免块状光标污染像素自检的 ink 测量
         let x0 = (cx as f32 * m.char_w).round().clamp(0.0, w as f32 - 1.0) as i64;
         let y0 = (cy as f32 * m.char_h).round().clamp(0.0, h as f32 - 1.0) as i64;
         let x1 = (((cx as u32 + 1) as f32) * m.char_w)
@@ -208,7 +208,7 @@ pub fn rasterize(frame: &FrameDraw, fonts: &FontSet, m: &RasterMetrics) -> image
             .round()
             .clamp(0.0, h as f32) as i64
             - 1;
-        let c = image::Rgba([192, 192, 192, 255]);
+        let c = image::Rgba([180, 180, 192, 255]);
         for py in [y0, y1] {
             for px in x0..=x1 {
                 img.put_pixel(px as u32, py as u32, c);

@@ -101,11 +101,18 @@ pub struct Term {
     highlight_cache: Vec<(u16, u16, u16, u32)>,
 }
 
-// ---- 颜色解析（内置 xterm-256color 标准调色板） ----
+// ---- 颜色解析（MobaXterm 22.1 调色板，与 C# `TerminalTheme` 1:1） ----
 
+/// 终端背景、前景与光标色（C# `TerminalTheme.Background/Foreground/Cursor`）。
+const THEME_BG: u32 = 0x1c1c1c;
+const THEME_FG: u32 = 0xececec;
+const THEME_CURSOR: u32 = 0xb4b4c0;
+
+/// 基础 16 色（C# `TerminalTheme.CreateMobaXtermTheme()`）。
+/// 品红两档取用户 MobaXterm.ini 覆盖值 #ff4dff / #ff7dff。
 const ANSI16: [u32; 16] = [
-    0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xc0c0c0, 0x808080,
-    0xff0000, 0x00ff00, 0xffff00, 0x0000ff, 0xff00ff, 0x00ffff, 0xffffff,
+    0x000000, 0xff6060, 0x60ff60, 0xffff36, 0x6060ff, 0xff4dff, 0x36ffff, 0xececec, 0x363636,
+    0xff8080, 0x80ff80, 0xffff80, 0x8080ff, 0xff7dff, 0x80ffff, 0xffffff,
 ];
 
 fn xterm256(i: u8) -> u32 {
@@ -130,12 +137,13 @@ fn rgb_u32(r: u8, g: u8, b: u8) -> u32 {
 fn default_named(idx: usize) -> u32 {
     match idx {
         0..=15 => ANSI16[idx],
-        256 => 0xcccccc,                           // Foreground（xterm 默认前景）
-        257 => 0x000000,                           // Background
-        258 => 0xc0c0c0,                           // Cursor
+        256 => THEME_FG,                           // Foreground
+        257 => THEME_BG,                           // Background
+        258 => THEME_CURSOR,                       // Cursor
         259..=266 => ANSI16[idx - 259] & 0x7f7f7f, // dim 变体近似
-        267 => 0xffffff,                           // bright foreground
-        _ => 0x000000,                             // 268 dim background 等
+        267 => 0xffffff,                           // BrightForeground
+        268 => THEME_FG & 0x7f7f7f,                // DimForeground
+        _ => THEME_BG,
     }
 }
 
@@ -553,7 +561,25 @@ fn char_eq_fold(a: char, b: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::Term;
+    use super::{Term, default_named};
+
+    /// 调色板与 C# `TerminalTheme` 1:1：默认前景/背景/光标与基础 16 色。
+    #[test]
+    fn palette_matches_mobaxterm_theme() {
+        assert_eq!(default_named(256), 0xececec, "Foreground");
+        assert_eq!(default_named(257), 0x1c1c1c, "Background");
+        assert_eq!(default_named(258), 0xb4b4c0, "Cursor");
+        assert_eq!(default_named(0), 0x000000);
+        assert_eq!(default_named(1), 0xff6060);
+        assert_eq!(default_named(4), 0x6060ff);
+        assert_eq!(default_named(5), 0xff4dff, "用户 ini 覆盖的品红");
+        assert_eq!(default_named(8), 0x363636);
+        assert_eq!(default_named(13), 0xff7dff, "用户 ini 覆盖的亮品红");
+        assert_eq!(default_named(15), 0xffffff);
+        let term = Term::new(4, 2, 0);
+        assert_eq!(term.default_bg(), 0x1c1c1c);
+        assert_eq!(term.default_fg(), 0xececec);
+    }
 
     #[test]
     fn transcript_joins_history_and_drops_trailing_blanks() {

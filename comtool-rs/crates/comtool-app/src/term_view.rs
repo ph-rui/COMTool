@@ -2,8 +2,9 @@
 //! + 键输入 / 滚轮回滚 / 拖拽选区 / Ctrl+C 复制 / Ctrl+V 粘贴。
 //!
 //! 几何约定与 CPU 光栅（comtool_term::rasterize）完全一致：
-//! - 行高 = FontId 字号（egui 的字号即行高），基线 = 行顶 + ascent/line×行高
-//!   == RasterMetrics.baseline_px，因此 UI 渲染与像素自检同一网格、同一公式；
+//! - 行高 = FontId 字号（egui 的字号即行高），基线 = 行顶 + 主字体 ascent
+//!   == RasterMetrics.baseline_px；每个字形按各自 face 的 galley 基线回退到
+//!   这条共享基线，因此中英混排同一行时拉丁与 CJK 不再各按自身 ascent 落字；
 //! - CJK 宽字符的 dy 由 CjkOffset（ab_glyph/ttf-parser 探针）给出，与 C# 同式；
 //! - 字体族名取自 FontSet 加载时的系统族名（egui system_fonts 按需加载，
 //!   与探针同一字体文件）；GPU 路径与 CPU 光栅的一致性由 T10/T11 截图对照。
@@ -24,6 +25,18 @@ pub fn raster_metrics(fonts: &FontSet) -> RasterMetrics {
         size_px: m.size_px,
         baseline_px: m.ascent_px,
     }
+}
+
+/// 共享基线落字：返回 galley 顶部绘制原点 y，使该字形的基线落在
+/// `row_top + baseline_px + dy`。`galley_baseline` 取自 epaint 单行 galley 的
+/// `Glyph::pos.y`（该 face 的 ascent，已按物理像素取整）。
+///
+/// 逐字 `Align2::LEFT_TOP` 会让每个字形按自身 face 的 ascent 落基线：
+/// Consolas 14.5px 的 ascent 约 10.77（取整 11），Microsoft YaHei UI 约 14.73
+/// （取整 15），同一行 CJK 因此比拉丁低约 4px。改为共享基线后，
+/// CJK 只按 `CjkOffset` 的 dy 做单元格内居中。
+fn glyph_origin_y(row_top: f32, baseline_px: f32, dy: f32, galley_baseline: f32) -> f32 {
+    row_top + baseline_px + dy - galley_baseline
 }
 
 fn egui_mods(m: &egui::Modifiers) -> Modifiers {
@@ -394,10 +407,6 @@ pub fn draw_term(
             .map(|(_, f)| f)
             .cloned();
         let Some(fid) = fid else { continue };
-        let pos = egui::pos2(
-            ox + g.col as f32 * m.char_w,
-            oy + g.row as f32 * m.char_h + g.dy,
-        );
         let fg = if g.fg == default_fg {
             hl_cells
                 .iter()
@@ -407,13 +416,25 @@ pub fn draw_term(
         } else {
             g.fg
         };
-        painter.text(
-            pos,
-            egui::Align2::LEFT_TOP,
-            g.ch.to_string(),
-            fid,
-            u32_to_color32(fg),
+        let color = u32_to_color32(fg);
+        // 先排版再落字：共享基线需要该 face 的 galley 基线（含 epaint 取整）。
+        let galley = painter.layout_no_wrap(g.ch.to_string(), fid, color);
+        let galley_baseline = galley
+            .rows
+            .first()
+            .and_then(|row| row.glyphs.first())
+            .map(|gl| gl.pos.y)
+            .unwrap_or(0.0);
+        let pos = egui::pos2(
+            ox + g.col as f32 * m.char_w,
+            glyph_origin_y(
+                oy + g.row as f32 * m.char_h,
+                m.baseline_px,
+                g.dy,
+                galley_baseline,
+            ),
         );
+        painter.galley(pos, galley, color);
         if g.underline {
             // 下划线贴近基线，宽度略小于格宽，与 CPU 光栅的 1px 线一致。
             let uy = oy + (g.row as f32 + 1.0) * m.char_h - 1.5;
@@ -439,7 +460,7 @@ pub fn draw_term(
         painter.rect_stroke(
             r,
             0.0,
-            egui::Stroke::new(1.0, egui::Color32::from_rgb(192, 192, 192)),
+            egui::Stroke::new(1.0, egui::Color32::from_rgb(180, 180, 192)),
             egui::StrokeKind::Inside,
         );
     }
@@ -726,7 +747,30 @@ fn draw_scrollbar(ui: &mut egui::Ui, tab: &mut Tab, rect: egui::Rect, style: Scr
 
 #[cfg(test)]
 mod tests {
-    use super::{ScrollHold, ScrollZone};
+    use super::{ScrollHold, ScrollZone, glyph_origin_y};
+
+    /// 中英混排同一行：拉丁与 CJK 必须落到同一条基线
+    /// `row_top + baseline_px + dy`，而不是各自 face 的 ascent。
+    #[test]
+    fn glyph_origin_uses_shared_baseline_across_faces() {
+        let row_top = 100.0;
+        let baseline_px = 10.77; // Consolas 14.5px 的 ascent
+        // epaint 单行 galley 的基线取整：Consolas 11、YaHei UI 15。
+        let latin = glyph_origin_y(row_top, baseline_px, 0.0, 11.0);
+        let cjk_dy = 1.99; // CjkOffset 对 CJK ink 的居中偏移
+        let cjk = glyph_origin_y(row_top, baseline_px, cjk_dy, 15.0);
+        assert!(
+            (latin + 11.0 - (row_top + baseline_px)).abs() < 1e-4,
+            "拉丁基线应落在 row_top + baseline_px"
+        );
+        assert!(
+            (cjk + 15.0 - (row_top + baseline_px + cjk_dy)).abs() < 1e-4,
+            "CJK 基线应落在同一条共享基线上"
+        );
+        // 旧实现 LEFT_TOP 时 CJK 比拉丁低 15−11=4px；新原点低 dy−4px，
+        // 即字形整体上移，抵消 face ascent 差。
+        assert!((cjk - latin - (cjk_dy - 4.0)).abs() < 1e-4);
+    }
 
     /// C# `TerminalSmoothPager`：按下立即翻一屏，满 350ms 后每 16ms 一行。
     #[test]
