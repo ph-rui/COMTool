@@ -158,6 +158,37 @@ impl ErrorDialog {
     }
 }
 
+/// C# `DialogButtonContent("确定", "\uf00c", "#16a34a")`（`MainWindow.axaml.cs:3404`，
+/// 定义见 `5112-5140`）：Font Awesome 勾 12px、`#16a34a`，与 12px 文字间距 6px，
+/// 整体在按钮内居中。文字不写死颜色，沿用主题前景色。
+fn error_ok_label() -> egui::text::LayoutJob {
+    use egui::text::{LayoutJob, TextFormat};
+    let mut job = LayoutJob::default();
+    job.append(
+        "\u{f00c}",
+        0.0,
+        TextFormat {
+            font_id: egui::FontId::new(
+                12.0,
+                egui::FontFamily::Name(crate::fonts::FA_FAMILY.into()),
+            ),
+            color: egui::Color32::from_rgb(0x16, 0xa3, 0x4a),
+            ..Default::default()
+        },
+    );
+    job.append(
+        "确定",
+        6.0,
+        TextFormat {
+            font_id: egui::FontId::new(12.0, egui::FontFamily::Proportional),
+            // 占位色由按钮的前景色解析（主题 `override_text_color`）。
+            color: egui::Color32::PLACEHOLDER,
+            ..Default::default()
+        },
+    );
+    job
+}
+
 /// 绘制错误提示框；关闭（含右上角 ×）即丢弃状态。
 pub fn draw_error_dialog(app: &mut ComtoolApp, ctx: &egui::Context) {
     let Some(dialog) = app.error_dialog.as_ref() else {
@@ -198,10 +229,11 @@ pub fn draw_error_dialog(app: &mut ComtoolApp, ctx: &egui::Context) {
                                 .wrap_mode(egui::TextWrapMode::Wrap),
                         );
                     });
-                    // C# 的 Grid 是 `*,Auto`：按钮行贴内容区底边，不在正文下方。
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::BOTTOM), |ui| {
+                    // C# `BottomButtonRow`（`MainWindow.axaml.cs:5140-5157`）：
+                    // 按钮行贴内容区底边，并在整行内水平居中。
+                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
                         if ui
-                            .add_sized([96.0, 30.0], egui::Button::new("确定"))
+                            .add_sized([96.0, 30.0], egui::Button::new(error_ok_label()))
                             .clicked()
                         {
                             close = true;
@@ -487,5 +519,51 @@ mod tests {
                 "Noto Sans Mono CJK SC",
             ]
         );
+    }
+
+    /// C# `DialogButtonContent`：FA 勾 12px `#16a34a` + `Spacing=6` + 12px 文字。
+    #[test]
+    fn error_ok_button_matches_csharp_dialog_button_content() {
+        let job = super::error_ok_label();
+        assert_eq!(job.sections.len(), 2, "勾与文字各一段，不得被合并");
+        let icon = &job.sections[0];
+        assert_eq!(&job.text[icon.byte_range.start.0..icon.byte_range.end.0], "\u{f00c}");
+        assert_eq!(icon.leading_space, 0.0);
+        assert_eq!(icon.format.font_id.size, 12.0);
+        assert_eq!(
+            icon.format.font_id.family,
+            egui::FontFamily::Name(crate::fonts::FA_FAMILY.into())
+        );
+        assert_eq!(
+            icon.format.color,
+            egui::Color32::from_rgb(0x16, 0xa3, 0x4a),
+            "C# 勾色 #16a34a"
+        );
+        let label = &job.sections[1];
+        assert_eq!(&job.text[label.byte_range.start.0..label.byte_range.end.0], "确定");
+        assert_eq!(label.leading_space, 6.0, "C# StackPanel Spacing=6");
+        assert_eq!(label.format.font_id.size, 12.0);
+        assert_eq!(label.format.font_id.family, egui::FontFamily::Proportional);
+        assert_eq!(
+            label.format.color,
+            egui::Color32::PLACEHOLDER,
+            "文字沿用按钮前景色"
+        );
+    }
+
+    /// 勾 + 6px + 文字要能放进 C# 的 96×30 按钮。
+    #[test]
+    fn error_ok_button_content_fits_csharp_button() {
+        let ctx = egui::Context::default();
+        crate::fonts::install_ui_fonts(&ctx, &comtool_term::FontSet::default());
+        let mut size = egui::Vec2::ZERO;
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            size = ui
+                .fonts_mut(|f| f.layout_job(super::error_ok_label()))
+                .size();
+        });
+        output.textures_delta.clear();
+        assert!(size.x <= 88.0, "内容宽 {}", size.x);
+        assert!(size.y <= 26.0, "内容高 {}", size.y);
     }
 }
