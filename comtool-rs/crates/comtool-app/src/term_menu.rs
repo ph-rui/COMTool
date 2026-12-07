@@ -1,10 +1,8 @@
 //! 终端 Shift+右键菜单（C# `OpenTerminalContextMenu`）。
 //!
-//! 结构、顺序、文案与 C# 19 项 + 4 条分隔线一致。COMTool 已实现的能力接通；
-//! RTF 复制与打印仍置灰（C# 依赖 Win32 剪贴板格式与 PowerShell 打印，
-//! Rust 侧暂无等价实现），后续任务逐项处理。终端显示子菜单（重置输出、
-//! 清除回滚、设置标题、滚动条、全屏、只读）、录制终端输出、保存到文件、
-//! 事件日志与特殊命令已接通。
+//! 结构、顺序、文案与 C# 19 项 + 4 条分隔线一致。COMTool 已实现的能力
+//! 全部接通：复制（含 RTF）、粘贴、查找、字体、终端显示、语法高亮、宏、
+//! 输出录制、保存、打印、Zmodem、设置、编码、特殊命令与事件日志。
 //!
 //! 菜单内容先构造成纯数据 [`Entry`] 列表，便于单测锁定顺序与启用条件；
 //! [`show`] 只负责把数据画成 egui 菜单。
@@ -43,6 +41,7 @@ pub(crate) fn scheme_label(scheme: HighlightScheme) -> &'static str {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Copy,
+    CopyRtf,
     CopyAll,
     Paste,
     Find,
@@ -52,6 +51,7 @@ pub enum Action {
     ToggleRecording,
     ToggleOutputRecording,
     SaveTranscript,
+    Print,
     EventLog,
     SpecialCommand(SpecialCommand),
     ZmodemReceive,
@@ -168,8 +168,8 @@ pub fn build(state: &State) -> Vec<Entry> {
     out.push(item(
         "复制带格式文本（RTF）",
         None,
-        false,
-        None,
+        state.has_selection,
+        Some(Action::CopyRtf),
     ));
     out.push(item(
         "粘贴",
@@ -248,7 +248,12 @@ pub fn build(state: &State) -> Vec<Entry> {
         state.live,
         Some(Action::SaveTranscript),
     ));
-    out.push(item("打印", Some("Ctrl+Shift+P"), false, None));
+    out.push(item(
+        "打印",
+        Some("Ctrl+Shift+P"),
+        state.live,
+        Some(Action::Print),
+    ));
     out.push(Entry::Separator);
 
     out.push(item(
@@ -567,11 +572,22 @@ mod tests {
     }
 
     #[test]
-    fn unimplemented_items_are_disabled_but_present() {
-        let entries = build(&state());
-        for label in ["复制带格式文本（RTF）", "打印"] {
-            assert!(!find(&entries, label).enabled, "{label} 应置灰");
-        }
+    fn rtf_and_print_follow_selection_and_live_state() {
+        let idle = build(&state());
+        assert!(!find(&idle, "复制带格式文本（RTF）").enabled, "无选区时 RTF 置灰");
+        assert_eq!(
+            find(&idle, "复制带格式文本（RTF）").action,
+            Some(Action::CopyRtf)
+        );
+        assert!(!find(&idle, "打印").enabled, "未连接时打印置灰");
+        assert_eq!(find(&idle, "打印").action, Some(Action::Print));
+
+        let mut st = state();
+        st.has_selection = true;
+        st.live = true;
+        let live = build(&st);
+        assert!(find(&live, "复制带格式文本（RTF）").enabled);
+        assert!(find(&live, "打印").enabled);
     }
 
     #[test]

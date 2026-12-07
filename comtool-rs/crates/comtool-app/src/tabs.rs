@@ -490,6 +490,20 @@ impl Tab {
         Some(out)
     }
 
+    /// 选区 RTF（保留逐格前景/背景色）；无选区时返回 `None`。
+    pub fn selection_rtf(&self, font_px: f32, font_family: &str) -> Option<String> {
+        let sel = self.sel?;
+        let lines = self.term.visible_lines();
+        crate::term_rtf::build_rtf(
+            &lines,
+            &sel,
+            self.term.default_fg(),
+            self.term.default_bg(),
+            font_px,
+            font_family,
+        )
+    }
+
     /// egui 按键 → xterm 字节并发送（无连接时本地回显）。
     pub fn send_key(&mut self, key: Key, mods: Modifiers) {
         // 传输期间前端按键不属于 ZMODEM 字节流（C# `ZmodemStream.Write` 同样忽略）。

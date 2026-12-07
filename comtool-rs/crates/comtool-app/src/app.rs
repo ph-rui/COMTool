@@ -377,6 +377,8 @@ pub struct ComtoolApp {
     pub ports_scan_succeeded: bool,
     /// 后台串口扫描的接收端；`Some` 表示上一轮尚未结束。
     port_scan_rx: Option<std::sync::mpsc::Receiver<PortScanResult>>,
+    /// 后台打印任务的接收端；`Some` 表示系统打印对话框尚未关闭。
+    print_rx: Option<std::sync::mpsc::Receiver<(bool, String)>>,
     /// 上一轮扫描发起时刻（2s 周期，对齐 C# `DispatcherTimer`）。
     last_port_scan: std::time::Instant,
     pub dialog_open: bool,
@@ -542,6 +544,7 @@ impl ComtoolApp {
             ports,
             ports_scan_succeeded,
             port_scan_rx: None,
+            print_rx: None,
             last_port_scan: std::time::Instant::now(),
             dialog_open: false,
             dialog: NewTabDialog::default(),
@@ -876,6 +879,7 @@ impl ComtoolApp {
                     ctx.copy_text(text);
                 }
             }
+            Action::CopyRtf => self.copy_rtf(ctx, idx),
             Action::CopyAll => {
                 if let Some(text) = self.tabs.get_mut(idx).map(|tab| tab.copy_all_text()) {
                     ctx.copy_text(text);
@@ -909,6 +913,7 @@ impl ComtoolApp {
             }
             Action::ToggleOutputRecording => self.toggle_output_recording(idx),
             Action::SaveTranscript => self.save_transcript(idx),
+            Action::Print => self.print_terminal(ctx, idx),
             Action::EventLog => {
                 self.event_log_dialog = Some(crate::term_dialogs::EventLogDialog::new());
             }
@@ -1067,6 +1072,88 @@ impl ComtoolApp {
                 "保存终端输出失败：{}（{e}）",
                 path.display()
             )),
+        }
+    }
+
+    /// 「复制带格式文本（RTF）」：选区 → RTF（逐格颜色）+ 纯文本写剪贴板。
+    /// Windows 直写 `CF_RTF`/`CF_UNICODETEXT`；其他平台或写入失败时退回纯文本。
+    fn copy_rtf(&self, ctx: &egui::Context, idx: usize) {
+        let Some(tab) = self.tabs.get(idx) else {
+            return;
+        };
+        let font_px = self.cfg.terminal.font_size as f32;
+        let Some(rtf) = tab.selection_rtf(font_px, &self.cfg.terminal.font_family) else {
+            crate::event_log::log("复制 RTF：无选区可复制");
+            return;
+        };
+        let plain = tab.selection_text().unwrap_or_default();
+        #[cfg(windows)]
+        {
+            if crate::term_clipboard::set_rtf_and_text(&rtf, &plain) {
+                crate::event_log::log(&format!(
+                    "已复制带格式文本（RTF）：{} 字节",
+                    rtf.len()
+                ));
+            } else {
+                ctx.copy_text(plain);
+                crate::event_log::log("复制 RTF 失败：系统剪贴板不可写，已复制纯文本");
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = &rtf;
+            ctx.copy_text(plain);
+            crate::event_log::log("复制 RTF 仅支持 Windows，已复制纯文本");
+        }
+    }
+
+    /// 「打印」：选区优先，无选区取整屏转录（C# `PrintTerminalAsync`）。
+    /// PowerShell + 系统打印对话框在后台线程执行，结果由 [`Self::poll_print`] 收取。
+    fn print_terminal(&mut self, ctx: &egui::Context, idx: usize) {
+        let Some(tab) = self.tabs.get(idx) else {
+            return;
+        };
+        let text = tab
+            .selection_text()
+            .unwrap_or_else(|| tab.transcript_for_save());
+        if text.trim().is_empty() {
+            crate::event_log::log("打印：无内容可打印");
+            return;
+        }
+        if !crate::term_print::SUPPORTED {
+            crate::event_log::log("打印仅支持 Windows 系统");
+            return;
+        }
+        if self.print_rx.is_some() {
+            crate::event_log::log("打印：已有打印任务等待系统对话框");
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::term_print::print_text(&text));
+            ctx.request_repaint();
+        });
+        self.print_rx = Some(rx);
+    }
+
+    /// 收取后台打印结果（成功/失败均写事件日志）。
+    fn poll_print(&mut self, ctx: &egui::Context) {
+        let result = match self.print_rx.as_ref() {
+            Some(rx) => rx.try_recv(),
+            None => return,
+        };
+        match result {
+            Ok((_, msg)) => {
+                self.print_rx = None;
+                crate::event_log::log(&msg);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.print_rx = None;
+            }
         }
     }
 
@@ -3324,6 +3411,7 @@ impl ComtoolApp {
         }
         // 串口列表 2s 周期刷新（对齐 C# RefreshPorts；后台扫描，不阻塞 UI）。
         self.poll_port_scan(&ctx);
+        self.poll_print(&ctx);
         // 主题：启动时按配置应用；切换后下一帧重设 Visuals。
         let skin = crate::theme::normalize_skin(&self.cfg.skin);
         if self.applied_skin != Some(skin) {
@@ -4532,7 +4620,7 @@ pub fn create_app(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tabs::status_text;
+    use crate::tabs::{Selection, status_text};
 
     /// headless 构造：fixture config（1 串口 RK3588 + 1 SSH rk3588）+ 系统字体。
     fn test_app() -> (ComtoolApp, std::path::PathBuf) {
@@ -5227,6 +5315,37 @@ mod tests {
             .collect();
         assert!(contents.iter().any(|c| c == b"first"));
         assert!(contents.iter().any(|c| c == b"second"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn copy_rtf_falls_back_to_plain_text_off_windows() {
+        let (mut app, _path) = test_app();
+        let ctx = egui::Context::default();
+        let idx = app.new_tab_plain("rtf");
+        app.tabs[idx].term.write(b"hello\r\nworld\r\n");
+        app.tabs[idx].sel = Some(Selection {
+            anchor: (0, 0),
+            end: (4, 0),
+        });
+        app.apply_term_menu_action_at(&ctx, idx, crate::term_menu::Action::CopyRtf);
+        let copied = ctx.output(|o| {
+            o.commands.iter().any(
+                |c| matches!(c, egui::OutputCommand::CopyText(t) if t.contains("hello")),
+            )
+        });
+        assert!(copied, "非 Windows 应退回纯文本剪贴板");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn print_action_off_windows_logs_without_spawning() {
+        let (mut app, _path) = test_app();
+        let ctx = egui::Context::default();
+        let idx = app.new_tab_plain("print");
+        app.tabs[idx].term.write(b"hello\r\n");
+        app.apply_term_menu_action_at(&ctx, idx, crate::term_menu::Action::Print);
+        assert!(app.print_rx.is_none(), "非 Windows 不应起打印线程");
     }
 
     #[test]
