@@ -28,6 +28,7 @@ param(
     [string]$Hold = "",
     [switch]$Enter,
     [int]$PreDelay = 0,
+    [switch]$NoIme,
     [switch]$Zmodem
 )
 
@@ -287,6 +288,12 @@ if ($hwnd -ne [IntPtr]::Zero) {
     # Park the pointer outside the window so hover states and tooltips do not
     # leak into acceptance screenshots.
     [void][W32]::SetCursorPos(5, 5)
+    if ($NoIme) {
+        # Detach the IME so the candidate window and its composition text do not
+        # leak into acceptance screenshots or the terminal buffer.
+        [void][W32]::ImmAssociateContext($hwnd, [IntPtr]::Zero)
+        W "ime detached"
+    }
     Start-Sleep -Seconds $Settle
     # Optional: open the terminal find bar and paste a query. The Sogou IME
     # grabs Ctrl+Shift, so detach the IME context first and use the clipboard.
@@ -349,6 +356,7 @@ if ($hwnd -ne [IntPtr]::Zero) {
         }
     }
     if ($ShiftRightClick) {
+        if ($NoIme) { [void][W32]::ImmAssociateContext($hwnd, [IntPtr]::Zero) }
         $parts = $ShiftRightClick.Split(',')
         if ($parts.Length -eq 2) {
             $sr = New-Object W32+R
