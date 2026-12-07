@@ -281,6 +281,13 @@ async fn resolve_name(ip: Ipv4Addr, cfg: &ScanConfig, probes: &Probes) -> Option
     }
 }
 
+/// `IcmpSendEcho` 的 `DestinationAddress` 取值：内存表示必须是网络字节序
+/// （即 `a.b.c.d` 四字节顺序）。`u32::from(ip)` 是数值主机序，不能直接用。
+#[cfg(any(windows, test))]
+fn icmp_destination(ip: Ipv4Addr) -> u32 {
+    u32::from_ne_bytes(ip.octets())
+}
+
 #[cfg(windows)]
 fn system_ping(ip: Ipv4Addr, timeout: Duration) -> Option<u32> {
     use std::ffi::c_void;
@@ -323,6 +330,12 @@ fn system_ping(ip: Ipv4Addr, timeout: Duration) -> Option<u32> {
 
     const IP_SUCCESS: u32 = 0;
 
+    // `IcmpSendEcho` 的 `DestinationAddress` 要求网络字节序（Win32 文档：
+    // "in network byte order"）。`u32::from(ip)` 是主机字节序数值，在小端
+    // 机器上会把 192.168.90.14 发成 14.90.168.192；改用 `from_ne_bytes`
+    // 后内存表示正好是 a.b.c.d，与 `inet_addr` 的返回值一致。
+    let destination = icmp_destination(ip);
+
     unsafe {
         let handle = IcmpCreateFile();
         if handle.is_null() || handle as isize == -1 {
@@ -335,7 +348,7 @@ fn system_ping(ip: Ipv4Addr, timeout: Duration) -> Option<u32> {
         let millis = timeout.as_millis().min(u32::MAX as u128) as u32;
         let sent = IcmpSendEcho(
             handle,
-            u32::from(ip),
+            destination,
             payload.as_ptr().cast(),
             payload.len() as u16,
             std::ptr::null(),
@@ -468,5 +481,19 @@ mod tests {
         );
         let hosts = drain(handle);
         assert_eq!(hosts[0].name.as_deref(), Some("board"));
+    }
+
+    /// 回归：ICMP 目标地址必须按网络字节序传给 Win32，否则会 ping 到
+    /// 字节反转后的公网地址，把不存在的内网 IP 误判为在线。
+    #[test]
+    fn icmp_destination_is_network_byte_order() {
+        let ip = Ipv4Addr::new(192, 168, 90, 14);
+        assert_eq!(
+            icmp_destination(ip).to_ne_bytes(),
+            [192, 168, 90, 14],
+            "IcmpSendEcho 需要 a.b.c.d 的内存顺序"
+        );
+        let loopback = Ipv4Addr::new(127, 0, 0, 1);
+        assert_eq!(icmp_destination(loopback).to_ne_bytes(), [127, 0, 0, 1]);
     }
 }
