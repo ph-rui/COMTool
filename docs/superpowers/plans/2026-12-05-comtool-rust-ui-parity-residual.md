@@ -871,9 +871,59 @@ Rust 改动：
 - 深色主题下错误框外框与按钮的配色未单独复核。
 - 对话框绝对位置的 4px 差异未消除；本次范围是外框高度与内部相对布局。
 
+## 终端中英混排基线与配色（T41）
+
+现象：同一行同时含中文与拉丁字符时，拉丁字形比中文高约半个字头；终端文字
+观感发虚。
+
+原因：
+
+- `term_view.rs` 逐字调用 `painter.text(..., Align2::LEFT_TOP, ...)`，每个字形按
+  自身 face 的 ascent 决定基线。Consolas 14.5px 的 ascent 为 10.77px（epaint 行
+  基线取整 11px），Microsoft YaHei UI 为 14.73px（取整 15px），CJK 基线因此比
+  拉丁低 4px。CPU 光栅（`draw.rs`）与 C# 均以主字体基线为基准，再叠加 CJK `dy`
+  做单元格内居中，UI 路径未套用该模型。
+- Rust 终端沿用 xterm 默认配色（前景 `#cccccc`、背景 `#000000`），C# 为
+  `TerminalTheme` 的 `#ececec` / `#1c1c1c`；同一探针截图内 Rust 字形最高亮度
+  204，C# 为 236。C# 另使用 RGB 子像素抗锯齿，epaint 0.37 只有灰度抗锯齿。
+
+改动：
+
+- `term_view.rs`：新增 `glyph_origin_y()`，按
+  `row_top + baseline_px + dy − galley 基线` 计算绘制原点；逐字先
+  `layout_no_wrap` 取该 face 的 `Glyph::pos.y`，再 `painter.galley` 落字。拉丁与
+  CJK 共用主字体基线，CJK 仅保留 `CjkOffset` 的居中偏移。
+- `term.rs`：`ANSI16`、默认前景/背景/光标改为 C# `TerminalTheme` 常量
+  （`#1c1c1c` / `#ececec` / `#b4b4c0`；基础 16 色取 MobaXterm，品红为用户 ini
+  覆盖值 `#ff4dff` / `#ff7dff`）；`draw.rs` 与 `term_view.rs` 的 1px 光标描边
+  同步改为 `#b4b4c0`。
+- 单测：`palette_matches_mobaxterm_theme` 断言主题色与基础 16 色；
+  `glyph_origin_uses_shared_baseline_across_faces` 断言两种 face 的基线均为
+  `row_top + baseline_px + dy`。
+
+实测（VM 会话 1，构建 36,380,160 B，2026-12-07 17:12:01）：
+
+- `shot-t41-term3.png`（1038×730，47,518 B，SHA-256
+  `9f6f974a4512842d59039feff0215999fe112d73a7b6ad8be7683c39f72f35c1`）：
+  同一行 `CJKALIGN校验abcABCxyz 测试`，拉丁升部顶 y=188、基线 y=197；CJK ink
+  y=187..199，即顶差 −1px、底差 +2px。C# `--selftest-r72` 同字号参照为顶差
+  −1、底差 +3（`r72-run.log`），两项差 0–1px。
+- 混排行 `扩展安全维护（ESM）Infrastructure 未启用。`：拉丁 `ESM` y=101..110，
+  CJK y=100..112/113，与上一行同向对齐，不再出现 CJK 低半个字头。
+- 终端背景实测 `#1c1c1c`，字形前景 `#ececec`（236），与 C# 主题一致；改动前
+  同一区域为 `#000000` / `#cccccc`（204）。
+
+未完成：
+
+- 行高仍为 14.5px（C# 16.978px，含 lineGap）。本次只改基线与配色，未重排网格，
+  见 §7 第 3 条。
+- RGB 子像素抗锯齿不可用：epaint 0.37 无 LCD 子像素路径，替换或补丁光栅器需
+  新增依赖，超出“不新增依赖”约束。灰度 AA 下边缘仍与 C# 不完全相同。
+
 ## 验证
 
-- 本机 `cargo test --workspace`：53 个测试目标、653 项通过、0 失败。
+- 本机 `cargo test --workspace`：53 个测试目标、655 项通过、0 失败（T41 新增
+  `palette_matches_mobaxterm_theme` 与 `glyph_origin_uses_shared_baseline_across_faces`）。
 - 本机 `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
 - VM `cargo build -p comtool-app`：T18–T21 产物 84,942,336 B（2026-12-05 13:55:03）；
   T22 产物 84,965,376 B（2026-12-05 16:55:49）；T23 产物 84,974,592 B
@@ -887,8 +937,9 @@ Rust 改动：
   T34 产物 85,157,376 B（2026-12-07 11:43:17）；T35 产物 85,183,488 B
   （2026-12-07 11:55:00）；T36/T37 产物 85,201,408 B（2026-12-07 12:35:51）；
   T38 产物 85,208,064 B（2026-12-07 14:12:11）；T39 产物 85,209,600 B
-  （2026-12-07 15:26:46）；T40 产物 36,382,208 B（2026-12-07 16:29:58）。
-  十九次 rc=0，无 `warning`。T40 产物小于此前的 85 MB 记录：仓库
+  （2026-12-07 15:26:46）；T40 产物 36,382,208 B（2026-12-07 16:29:58）；
+  T41 产物 36,380,160 B（2026-12-07 17:12:01）。
+  二十次 rc=0，无 `warning`。T40 产物小于此前的 85 MB 记录：仓库
   `Cargo.toml` 的 `[profile.release]` 仅设 `opt-level = 3`，未包含调试信息；
   本轮同步后的全量链接结果即为 36 MB。部署路径
   `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`。
@@ -969,6 +1020,9 @@ Rust 改动：
     表单与结果框位置未变。
   - `shot-t40-serial.png`：COM196 以 115200 打开后保持「已连接」，读超时
     不再判为断线。
+  - `shot-t41-term3.png`：T41 终端中英混排基线与 MobaXterm 配色终版
+    （1038×730，47,518 B，SHA-256 `9f6f974a…`）；CJK 顶差 −1px、底差 +2px，
+    背景 `#1c1c1c`、前景 `#ececec`。
   - `shot-t18-find.png`：查找输入框 2px `#0078d7` 聚焦边框。
   - `shot-t18-serial-filter.png`：配置含 COM202/COM9/COM210，扫描成功时仅显示
     COM202/COM210。
