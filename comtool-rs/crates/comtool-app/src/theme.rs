@@ -53,6 +53,18 @@ pub struct Theme {
     pub mon_seg_bg: Color32,
     pub mon_seg_border: Color32,
     pub mon_seg_hot: Color32,
+    // C# `MainWindow.axaml` 远程监控分段：正文 `WindowTextBrush`、图标
+    // `MonIcon*Brush`、CPU 迷你条轨道 `MonCpuBarTrackBrush`。
+    pub mon_seg_text: Color32,
+    pub mon_icon: Color32,
+    pub mon_icon_dark: Color32,
+    pub mon_cpu_icon: Color32,
+    pub mon_ram_icon: Color32,
+    pub mon_net_up_icon: Color32,
+    pub mon_net_down_icon: Color32,
+    pub mon_icon_disk: Color32,
+    pub mon_icon_uptime: Color32,
+    pub mon_cpu_track: Color32,
     pub accent: Color32,
     // C# `AccentHoverBrush`（ThemeLight #1a7fd4 / ThemeDark #0772ca）。
     pub accent_hover: Color32,
@@ -137,8 +149,19 @@ impl Theme {
                 tab_strip_line: rgb(0x8b99a8),
                 status_bg: rgb(0xf0f0f0),
                 mon_seg_bg: rgb(0xffffff),
-                mon_seg_border: rgb(0xd0d0d0),
-                mon_seg_hot: rgb(0xd84a2f),
+                mon_seg_border: rgb(0xb4b4b4),
+                mon_seg_hot: rgb(0xff6400),
+                // C# ThemeLight.axaml 远程监控分段配色。
+                mon_seg_text: rgb(0x1c1c1c),
+                mon_icon: rgb(0x5f6368),
+                mon_icon_dark: rgb(0x000000),
+                mon_cpu_icon: rgb(0x4aaf4f),
+                mon_ram_icon: rgb(0x4aaf4f),
+                mon_net_up_icon: rgb(0xab6000),
+                mon_net_down_icon: rgb(0xff6400),
+                mon_icon_disk: rgb(0x009588),
+                mon_icon_uptime: rgb(0x009588),
+                mon_cpu_track: rgb(0x1f1f1f),
                 // C# ThemeLight.axaml `AccentBrush` / `AccentHoverBrush`。
                 accent: rgb(0x1e95f4),
                 accent_hover: rgb(0x1a7fd4),
@@ -205,7 +228,18 @@ impl Theme {
                 status_bg: rgb(0x212121),
                 mon_seg_bg: rgb(0x2b2b2b),
                 mon_seg_border: rgb(0x3a3a3a),
-                mon_seg_hot: rgb(0xff6b6b),
+                mon_seg_hot: rgb(0xff8a3d),
+                // C# ThemeDark.axaml 远程监控分段配色。
+                mon_seg_text: rgb(0xbcbcbd),
+                mon_icon: rgb(0x9e9e9e),
+                mon_icon_dark: rgb(0xd8d8d8),
+                mon_cpu_icon: rgb(0x2e9e4f),
+                mon_ram_icon: rgb(0x2e9e4f),
+                mon_net_up_icon: rgb(0x2e9e4f),
+                mon_net_down_icon: rgb(0x2f7ed8),
+                mon_icon_disk: rgb(0x9aa5b1),
+                mon_icon_uptime: rgb(0x6fc39a),
+                mon_cpu_track: rgb(0x111111),
                 // C# ThemeDark.axaml `AccentBrush` / `AccentHoverBrush`。
                 accent: rgb(0x0f88eb),
                 accent_hover: rgb(0x0772ca),
@@ -328,6 +362,32 @@ mod tests {
         );
         assert_eq!(light.close_hover, egui::Color32::from_rgb(0xe8, 0x11, 0x23));
         assert_eq!(light.status_bg, egui::Color32::from_rgb(0xf0, 0xf0, 0xf0));
+        // C# ThemeLight.axaml `MonSeg*` / `MonIcon*` / `MonCpuBarTrack*`。
+        assert_eq!(
+            light.mon_seg_border,
+            egui::Color32::from_rgb(0xb4, 0xb4, 0xb4)
+        );
+        assert_eq!(light.mon_seg_hot, egui::Color32::from_rgb(0xff, 0x64, 0x00));
+        assert_eq!(
+            light.mon_seg_text,
+            egui::Color32::from_rgb(0x1c, 0x1c, 0x1c)
+        );
+        assert_eq!(
+            light.mon_icon_dark,
+            egui::Color32::from_rgb(0x00, 0x00, 0x00)
+        );
+        assert_eq!(
+            light.mon_cpu_icon,
+            egui::Color32::from_rgb(0x4a, 0xaf, 0x4f)
+        );
+        assert_eq!(
+            light.mon_net_up_icon,
+            egui::Color32::from_rgb(0xab, 0x60, 0x00)
+        );
+        assert_eq!(
+            light.mon_cpu_track,
+            egui::Color32::from_rgb(0x1f, 0x1f, 0x1f)
+        );
         assert_eq!(light.rail_bg, egui::Color32::from_rgb(0xe6, 0xe6, 0xe6));
 
         assert_eq!(light.tab_bar_bg, egui::Color32::from_rgb(0xff, 0xff, 0xff));
@@ -393,6 +453,24 @@ mod tests {
         assert_eq!(dark.maximize_hover, egui::Color32::from_rgb(0xcf, 0x90, 0x01));
         assert_eq!(dark.close_hover, egui::Color32::from_rgb(0xdf, 0x2f, 0x25));
         assert_eq!(dark.status_bg, egui::Color32::from_rgb(0x21, 0x21, 0x21));
+        // C# ThemeDark.axaml `MonSeg*` / `MonIcon*` / `MonCpuBarTrack*`。
+        assert_eq!(
+            dark.mon_seg_border,
+            egui::Color32::from_rgb(0x3a, 0x3a, 0x3a)
+        );
+        assert_eq!(dark.mon_seg_hot, egui::Color32::from_rgb(0xff, 0x8a, 0x3d));
+        assert_eq!(
+            dark.mon_seg_text,
+            egui::Color32::from_rgb(0xbc, 0xbc, 0xbd)
+        );
+        assert_eq!(
+            dark.mon_icon_disk,
+            egui::Color32::from_rgb(0x9a, 0xa5, 0xb1)
+        );
+        assert_eq!(
+            dark.mon_cpu_track,
+            egui::Color32::from_rgb(0x11, 0x11, 0x11)
+        );
         assert_eq!(dark.rail_bg, egui::Color32::from_rgb(0x26, 0x26, 0x26));
         assert_eq!(dark.tab_bar_bg, egui::Color32::from_rgb(0x2b, 0x2b, 0x2b));
         assert_eq!(dark.tab_unsel_bg, egui::Color32::from_rgb(0x2b, 0x2b, 0x2b));

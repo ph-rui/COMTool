@@ -277,6 +277,8 @@ pub fn draw_status_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
         |ui| match &snapshot {
             Some(snap) => draw_segments(ui, snap, &history, options, &app.theme),
             None => {
+                // C# `SelectedTab.StatusMessage` Margin="4,0,4,0"。
+                ui.add_space(4.0);
                 let mut text = egui::RichText::new(&mid_text).size(12.0);
                 if zmodem_status.is_some() {
                     // C# `StatusProgressBrush`（#1565c0）。
@@ -423,11 +425,97 @@ pub fn draw_save_prompt(app: &mut ComtoolApp, ctx: &egui::Context) {
 }
 
 fn seg_frame(theme: &crate::theme::Theme) -> egui::Frame {
+    // C# `Border.MonSeg`：1px #b4b4b4 边框、圆角 2、内边距 7,3、外边距 0,1。
     egui::Frame::default()
         .fill(theme.mon_seg_bg)
         .stroke(egui::Stroke::new(1.0, theme.mon_seg_border))
-        .corner_radius(3.0)
-        .inner_margin(egui::Margin::symmetric(4, 1))
+        .corner_radius(2.0)
+        .inner_margin(egui::Margin::symmetric(7, 3))
+        .outer_margin(egui::Margin::symmetric(0, 1))
+}
+
+/// 远程监控分段正文的 13px 行盒高度（C# 13px TextBlock 主窗实测 18px，
+/// 与 CPU 迷你条同高，盒子总高才与 C# 的 26px 一致；epaint 默认行高
+/// 会把内容撑到 20px，导致盒子高 28px）。
+const SEG_LINE_HEIGHT: f32 = 18.0;
+
+/// 远程监控分段的一个盒子：图标 13px + 5px 间距 + 13px 正文；
+/// 盒子内容统一 18px 高（C# CPU 条高度，其余分段同高）。
+fn seg_box(
+    ui: &mut egui::Ui,
+    theme: &crate::theme::Theme,
+    add: impl FnOnce(&mut egui::Ui),
+) -> egui::Rect {
+    seg_frame(theme)
+        .show(ui, |ui| {
+            ui.set_height(SEG_LINE_HEIGHT);
+            // `with_layout` 只占内容实际宽高；`ui.horizontal` 会把行高撑到
+            // 可用的 20px（水平布局的居中分支填满可用高度）。
+            ui.with_layout(
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    add(ui);
+                },
+            );
+        })
+        .response
+        .rect
+}
+
+/// 13px 单行文本，行盒固定 18px（`TextFormat.line_height` 只改行盒，
+/// 不改变字形宽度与步进）。
+fn seg_line(
+    ui: &mut egui::Ui,
+    text: String,
+    font: egui::FontId,
+    color: egui::Color32,
+) {
+    let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
+    job.sections[0].format.line_height = Some(SEG_LINE_HEIGHT);
+    ui.add(egui::Label::new(egui::WidgetText::LayoutJob(job.into())).selectable(false));
+}
+
+fn seg_icon(ui: &mut egui::Ui, glyph: char, color: egui::Color32) {
+    seg_line(
+        ui,
+        glyph.to_string(),
+        egui::FontId::new(
+            13.0,
+            egui::FontFamily::Name(crate::fonts::FA_FAMILY.into()),
+        ),
+        color,
+    );
+}
+
+fn seg_text(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
+    seg_line(
+        ui,
+        text.to_owned(),
+        egui::FontId::proportional(13.0),
+        color,
+    );
+}
+
+/// C# `SegCpuText`：`{整数百分比}%`（无 `CPU` 前缀，图标承担语义）。
+fn seg_cpu_text(cpu: f64) -> String {
+    let pct = cpu.round().clamp(0.0, 100.0) as i32;
+    format!("{pct}%")
+}
+
+/// C# `SegRamText`：`0.00 GB / 0.00 GB`。
+fn seg_ram_text(used: f64, total: f64) -> String {
+    format!("{used:.2} GB / {total:.2} GB")
+}
+
+/// C# `SegNetUpText` / `SegNetDownText`：`0.00 Mb/s`（无箭头）。
+fn seg_net_text(mbps: f64) -> String {
+    format!("{mbps:.2} Mb/s")
+}
+
+/// C# `PartitionSegment.Text`：`{mount}: {pct}%`。
+fn seg_partition_text(mount: &str, pct: i32) -> String {
+    format!("{mount}: {pct}%")
 }
 
 fn draw_segments(
@@ -437,86 +525,101 @@ fn draw_segments(
     options: MonitorOptions,
     theme: &crate::theme::Theme,
 ) {
+    // C# StackPanel Margin="4,0,8,0" Spacing="3"。
+    ui.spacing_mut().item_spacing.x = 3.0;
+    ui.add_space(4.0);
     if options.show_host
         && let Some(host) = snap.host.as_deref().filter(|h| !h.is_empty())
     {
-        seg_frame(theme).show(ui, |ui| {
-            ui.label(host);
+        seg_box(ui, theme, |ui| {
+            seg_icon(ui, '\u{f108}', theme.mon_icon_dark);
+            seg_text(ui, host, theme.mon_seg_text);
         });
     }
     if options.show_cpu
         && let Some(cpu) = snap.cpu_percent
     {
-        let pct = cpu.round().clamp(0.0, 100.0) as i32;
-        seg_frame(theme).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(format!("CPU {pct}%"));
-                draw_cpu_bars(ui, history);
-            });
+        seg_box(ui, theme, |ui| {
+            seg_icon(ui, '\u{f2db}', theme.mon_cpu_icon);
+            seg_text(ui, &seg_cpu_text(cpu), theme.mon_seg_text);
+            draw_cpu_bars(ui, history, theme);
         });
     }
     if options.show_ram
         && let Some((used, total)) = snap.ram
     {
-        seg_frame(theme).show(ui, |ui| {
-            ui.label(format!("RAM {used:.2} GB / {total:.2} GB"));
+        seg_box(ui, theme, |ui| {
+            seg_icon(ui, '\u{f538}', theme.mon_ram_icon);
+            seg_text(ui, &seg_ram_text(used, total), theme.mon_seg_text);
         });
     }
     if options.show_net_up
         && let Some(up) = snap.net_up_mbps
     {
-        seg_frame(theme).show(ui, |ui| {
-            ui.label(format!("↑{up:.2} Mb/s"));
+        seg_box(ui, theme, |ui| {
+            seg_icon(ui, '\u{f093}', theme.mon_net_up_icon);
+            seg_text(ui, &seg_net_text(up), theme.mon_seg_text);
         });
     }
     if options.show_net_down
         && let Some(down) = snap.net_down_mbps
     {
-        seg_frame(theme).show(ui, |ui| {
-            ui.label(format!("↓{down:.2} Mb/s"));
+        seg_box(ui, theme, |ui| {
+            seg_icon(ui, '\u{f019}', theme.mon_net_down_icon);
+            seg_text(ui, &seg_net_text(down), theme.mon_seg_text);
         });
     }
     if options.show_uptime
         && let Some(uptime) = snap.uptime
     {
-        seg_frame(theme).show(ui, |ui| {
-            ui.label(format!("UP {}", format_uptime(uptime)));
+        seg_box(ui, theme, |ui| {
+            seg_icon(ui, '\u{f017}', theme.mon_icon_uptime);
+            seg_text(ui, &format_uptime(uptime), theme.mon_seg_text);
         });
     }
     if options.show_partitions
         && let Some(partitions) = snap.partitions.as_ref().filter(|p| !p.is_empty())
     {
-        for (mount, pct) in partitions {
+        for (i, (mount, pct)) in partitions.iter().enumerate() {
             let hot = *pct >= 80;
-            seg_frame(theme).show(ui, |ui| {
-                let mut text = egui::RichText::new(format!("{mount}: {pct}%"));
-                if hot {
-                    text = text.color(theme.mon_seg_hot);
+            seg_box(ui, theme, |ui| {
+                // C# 只在第一个分区盒子画磁盘图标（`ShowIcon = i == 0`）。
+                if i == 0 {
+                    seg_icon(ui, '\u{f0a0}', theme.mon_icon_disk);
                 }
-                ui.label(text);
+                let color = if hot {
+                    theme.mon_seg_hot
+                } else {
+                    theme.mon_seg_text
+                };
+                seg_text(ui, &seg_partition_text(mount, *pct as i32), color);
             });
         }
     }
+    ui.add_space(8.0);
 }
 
-/// 28 列迷你 CPU 条：新样本在右端，历史不足时左侧留空。
-fn draw_cpu_bars(ui: &mut egui::Ui, history: &VecDeque<f64>) {
+/// 56×18 迷你 CPU 条：C# `Border` 轨道 #1f1f1f、圆角 2，28 列 × 2px
+/// 自左向右排列，新样本在右端；历史不足时左侧列高为 0。
+fn draw_cpu_bars(ui: &mut egui::Ui, history: &VecDeque<f64>, theme: &crate::theme::Theme) {
     let size = egui::vec2(
         CPU_BAR_COLUMNS as f32 * CPU_BAR_COLUMN_WIDTH,
         CPU_BAR_MAX_HEIGHT,
     );
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.painter().rect_filled(rect, 2.0, theme.mon_cpu_track);
     let base = rect.bottom();
     let offset = CPU_BAR_COLUMNS.saturating_sub(history.len());
+    let painter = ui.painter().with_clip_rect(rect);
     for (i, value) in history.iter().enumerate() {
         let pct = value.clamp(0.0, 100.0);
         let height = CPU_BAR_MAX_HEIGHT * (pct / 100.0) as f32;
         let x = rect.left() + (offset + i) as f32 * CPU_BAR_COLUMN_WIDTH;
         let col = egui::Rect::from_min_max(
             egui::pos2(x, base - height),
-            egui::pos2(x + CPU_BAR_COLUMN_WIDTH - 0.5, base),
+            egui::pos2(x + CPU_BAR_COLUMN_WIDTH, base),
         );
-        ui.painter().rect_filled(col, 0.0, cpu_bar_color(pct));
+        painter.rect_filled(col, 0.0, cpu_bar_color(pct));
     }
 }
 
@@ -568,7 +671,9 @@ fn draw_zmodem_bar(ui: &mut egui::Ui, fraction: Option<f32>, text: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::zmodem_percent_text;
+    use super::{
+        seg_cpu_text, seg_net_text, seg_partition_text, seg_ram_text, zmodem_percent_text,
+    };
 
     #[test]
     fn zmodem_percent_text_matches_integer_percent() {
@@ -576,5 +681,33 @@ mod tests {
         assert_eq!(zmodem_percent_text(Some(0.37)), Some("37%".into()));
         assert_eq!(zmodem_percent_text(Some(1.0)), Some("100%".into()));
         assert_eq!(zmodem_percent_text(None), None);
+    }
+
+    /// C# `Border.MonSeg` 的盒子高 = 1 边框 + 3 内边距 + 18 内容 + 3 + 1
+    /// = 26px；外层 `Margin="0,1"` 再加 2px。此前 epaint 的 13px 默认行高
+    /// 把内容撑到 20px，盒子变成 28px（截图差 2px），用 18px 行盒修正。
+    #[test]
+    fn seg_box_height_matches_csharp() {
+        let ctx = egui::Context::default();
+        crate::fonts::install_ui_fonts(&ctx, &comtool_term::FontSet::default());
+        let theme = crate::theme::Theme::for_skin(crate::theme::Skin::Light);
+        let mut rect = egui::Rect::NOTHING;
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            rect = super::seg_box(ui, &theme, |ui| {
+                super::seg_icon(ui, '\u{f108}', theme.mon_icon_dark);
+                super::seg_text(ui, "zhangrui2", theme.mon_seg_text);
+            });
+        });
+        output.textures_delta.clear();
+        assert_eq!(rect.height(), 28.0, "26px 盒子 + 上下各 1px 外边距");
+    }
+
+    #[test]
+    fn segment_texts_match_csharp_view_model() {
+        assert_eq!(seg_cpu_text(2.4), "2%");
+        assert_eq!(seg_cpu_text(100.0), "100%");
+        assert_eq!(seg_ram_text(2.2, 15.61), "2.20 GB / 15.61 GB");
+        assert_eq!(seg_net_text(0.014), "0.01 Mb/s");
+        assert_eq!(seg_partition_text("/", 42), "/: 42%");
     }
 }

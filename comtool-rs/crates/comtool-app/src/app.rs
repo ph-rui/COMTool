@@ -3923,8 +3923,12 @@ impl ComtoolApp {
                     top: 0,
                     bottom: 0,
                 });
+            // C# 状态栏顶边没有分隔线（`MainWindow.axaml` 只有背景色）；
+            // egui 默认会给 bottom 面板画 1px #b4b4b4，去掉后状态栏从 686
+            // 起就是 #f0f0f0，分段盒子按 34px 区高垂直居中。
             egui::Panel::bottom("comtool_status_bar")
                 .frame(status_frame)
+                .show_separator_line(false)
                 .exact_size(STATUS_H)
                 .show(ui, |ui| {
                     crate::monitor_ui::draw_status_bar(self, ui);

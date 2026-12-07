@@ -587,7 +587,12 @@ fn draw_pane_body(
     }
 
     // ── 状态行 + 进度 + 取消 / 冲突面板（固定在面板底部；列表占其余高度）──
+    // C# 底栏与面板同宽、贴住窗口底边（`SftpPane.axaml` 第 7 行无外边距、
+    // 无分隔线）；egui 默认 side/top 面板的 8,2 内边距与分隔线会各缩进 8px、
+    // 底部留 2px，这里全部去掉。
     egui::Panel::bottom("sftp_footer")
+        .frame(egui::Frame::NONE)
+        .show_separator_line(false)
         .show(ui, |ui| draw_footer(pane, ui, &mut acts, theme));
 
     // ── 列表区（含 .. 行；空白处右键 = 目录级菜单）──
@@ -895,14 +900,75 @@ fn draw_footer(
             });
     }
 
-    // ── 底部通栏「远程监控」开关（C# MonitorToggleButton）──
-    ui.separator();
-    let button = egui::Button::new("远程监控")
-        .selected(pane.monitor_enabled)
-        .min_size(egui::vec2(ui.available_width(), 22.0));
-    if ui.add(button).clicked() {
+    // ── 底部通栏「远程监控」开关（C# `MonitorBar` / `MonitorToggleButton`）──
+    // 边框 0,1,0,0 #d4d4d4、填充 #f1f1f1、整条 24px 高；未选中 #666666，
+    // hover #e7e7e7/#3d3d3d，选中 #e8f5ee/#0f8a63（SemiBold），
+    // 选中 hover #dcf0e5/#0b7454，选中按下 #d0e9dc。
+    const BAR_H: f32 = 24.0;
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), BAR_H), egui::Sense::click());
+    let checked = pane.monitor_enabled;
+    let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
+    let bg = if checked {
+        if pressed {
+            egui::Color32::from_rgb(0xd0, 0xe9, 0xdc)
+        } else if hovered {
+            egui::Color32::from_rgb(0xdc, 0xf0, 0xe5)
+        } else {
+            egui::Color32::from_rgb(0xe8, 0xf5, 0xee)
+        }
+    } else if hovered {
+        egui::Color32::from_rgb(0xe7, 0xe7, 0xe7)
+    } else {
+        egui::Color32::from_rgb(0xf1, 0xf1, 0xf1)
+    };
+    let fg = if checked {
+        if hovered {
+            egui::Color32::from_rgb(0x0b, 0x74, 0x54)
+        } else {
+            egui::Color32::from_rgb(0x0f, 0x8a, 0x63)
+        }
+    } else if hovered {
+        egui::Color32::from_rgb(0x3d, 0x3d, 0x3d)
+    } else {
+        egui::Color32::from_rgb(0x66, 0x66, 0x66)
+    };
+    ui.painter().rect_filled(rect, 0.0, bg);
+    ui.painter().hline(
+        rect.x_range(),
+        rect.top() + 0.5,
+        egui::Stroke::new(1.0, egui::Color32::from_rgb(0xd4, 0xd4, 0xd4)),
+    );
+    let text_family = if checked {
+        egui::FontFamily::Name(crate::fonts::UI_BOLD_FAMILY.into())
+    } else {
+        egui::FontFamily::Proportional
+    };
+    let icon = ui.painter().layout_no_wrap(
+        '\u{e163}'.to_string(),
+        egui::FontId::new(11.0, egui::FontFamily::Name(crate::fonts::FA_FAMILY.into())),
+        fg,
+    );
+    let label = ui.painter().layout_no_wrap(
+        "远程监控".to_string(),
+        egui::FontId::new(11.0, text_family),
+        fg,
+    );
+    const GAP: f32 = 4.0;
+    let total = icon.size().x + GAP + label.size().x;
+    let x = rect.center().x - total * 0.5;
+    let icon_pos = egui::pos2(x, rect.center().y - icon.size().y * 0.5);
+    ui.painter().galley(icon_pos, icon, fg);
+    let label_pos = egui::pos2(
+        x + total - label.size().x,
+        rect.center().y - label.size().y * 0.5,
+    );
+    ui.painter().galley(label_pos, label, fg);
+    if resp.clicked() {
         acts.push(SftpAct::SetMonitor(!pane.monitor_enabled));
     }
+    resp.on_hover_text("远程监控");
 }
 
 /// 行内输入「确定」→ 动作（面板内动作直接执行，app 级动作入队）。
