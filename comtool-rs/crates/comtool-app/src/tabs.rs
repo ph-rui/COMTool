@@ -371,20 +371,36 @@ impl Tab {
     /// 终端可能产生需要回写给对端的应答（Windows ConPTY 的 `ESC[6n` 光标查询，
     /// 不应答则本地 shell 不启动），在这里立刻写回。
     pub fn pump_rx(&mut self) -> usize {
+        self.pump_rx_budget(usize::MAX).0
+    }
+
+    /// 同 [`Self::pump_rx`]，但本次最多写入 `budget` 字节到达终端。
+    ///
+    /// 返回（写入字节数，是否因预算耗尽提前停止）。`budget` 为 0 时本帧不读，
+    /// 但也不声称有积压，避免调用方空转重绘。超前的块留在通道里，下一帧继续，
+    /// 字节顺序与 Zmodem/行尾过滤的跨块状态都不受影响。
+    pub fn pump_rx_budget(&mut self, budget: usize) -> (usize, bool) {
         let mut n = 0usize;
+        let mut truncated = false;
         let mut to_record: Vec<u8> = Vec::new();
         if let Some(conn) = self.conn.as_ref() {
             let rx = conn.rx();
             let mut transformed = Vec::new();
-            while let Ok(chunk) = rx.try_recv() {
-                let terminal = self.zmodem.feed(&chunk);
-                if !terminal.is_empty() {
-                    transformed.clear();
-                    self.line_ending.transform(&terminal, &mut transformed);
-                    if !transformed.is_empty() {
-                        self.term.write(&transformed);
-                        to_record.extend_from_slice(&transformed);
-                        n += transformed.len();
+            if budget > 0 {
+                while let Ok(chunk) = rx.try_recv() {
+                    let terminal = self.zmodem.feed(&chunk);
+                    if !terminal.is_empty() {
+                        transformed.clear();
+                        self.line_ending.transform(&terminal, &mut transformed);
+                        if !transformed.is_empty() {
+                            self.term.write(&transformed);
+                            to_record.extend_from_slice(&transformed);
+                            n += transformed.len();
+                        }
+                    }
+                    if n >= budget {
+                        truncated = true;
+                        break;
                     }
                 }
             }
@@ -410,7 +426,7 @@ impl Tab {
         if !to_record.is_empty() {
             self.record_output(&to_record);
         }
-        n
+        (n, truncated)
     }
 
     /// 取消 Zmodem 传输：写一次与 C# 相同的取消序列。
@@ -828,6 +844,32 @@ mod tests {
             ("x", "y"),
             "跨块 CRLF 不得产生空行: {lines:?}"
         );
+    }
+
+    /// 预算切分：一帧只吃预算内的块，剩余块留在通道，顺序不变。
+    #[test]
+    fn pump_rx_budget_splits_queue_without_reordering() {
+        let mut tab = Tab::new(1, "t", 20, 4, 100, HighlightScheme::Default);
+        let (conn, tx, _sent) = make_loop();
+        tab.conn = Some(Box::new(conn));
+        tx.send(vec![b'#'; 100]).unwrap();
+        tx.send(vec![b'%'; 100]).unwrap();
+        tx.send(vec![b'&'; 100]).unwrap();
+        // 预算 150：第一帧吃完前两块（200 B）后停止，第三块留在队列。
+        assert_eq!(tab.pump_rx_budget(150), (200, true));
+        assert_eq!(tab.pump_rx_budget(150), (100, false));
+        assert_eq!(tab.pump_rx_budget(150), (0, false));
+    }
+
+    /// 预算为 0 表示本帧不读，但不得声称还有积压（否则 pump_all 空转重绘）。
+    #[test]
+    fn pump_rx_budget_zero_does_not_claim_backlog() {
+        let mut tab = Tab::new(1, "t", 20, 4, 100, HighlightScheme::Default);
+        let (conn, tx, _sent) = make_loop();
+        tab.conn = Some(Box::new(conn));
+        tx.send(b"xyz".to_vec()).unwrap();
+        assert_eq!(tab.pump_rx_budget(0), (0, false));
+        assert_eq!(tab.pump_rx_budget(usize::MAX), (3, false));
     }
 
     #[test]

@@ -39,6 +39,9 @@ use crate::zmodem_dialog::ZmodemSendDialog;
 use crate::zmodem_tab::PendingSend;
 
 const SCROLLBACK: u32 = 10000;
+/// 每帧写入终端的摄取上限（所有分页共享）。按 VM release 实测约 17.4 MB/s 的
+/// `term.write` 速率，128 KiB 约 7 ms，可在一帧预算内完成而不阻塞输入。
+const MAX_INGEST_PER_FRAME: usize = 128 * 1024;
 /// 后台串口扫描结果：成功后是 (端口名, 描述) 列表，失败是错误文案。
 type PortScanResult = Result<Vec<(String, String)>, String>;
 // ── 新建/编辑会话对话框（C# ConnectionSettingsWindow）尺寸常量 ──
@@ -3111,10 +3114,19 @@ impl ComtoolApp {
     }
 
     /// 每帧：pump 所有 tab 的 rx、同步状态；返回是否有内容变化（需重绘）。
+    ///
+    /// 摄取总量按 [`MAX_INGEST_PER_FRAME`] 在分页间共享，超出的数据留在连接通道，
+    /// 由下一帧继续：单帧 `term.write` 不再随积压线性变长（8 MB 突发实测单帧
+    /// 100 ms+，见 `docs/superpowers/plans/2026-12-08-comtool-term-responsiveness.md`）。
     pub fn pump_all(&mut self) -> bool {
         let mut any = false;
+        let mut budget = MAX_INGEST_PER_FRAME;
+        let mut truncated = false;
         for tab in self.tabs.iter_mut() {
-            if tab.pump_rx() > 0 {
+            let (n, more) = tab.pump_rx_budget(budget);
+            budget = budget.saturating_sub(n);
+            truncated |= more;
+            if n > 0 {
                 any = true;
             }
             if tab.sync_status() {
@@ -3147,7 +3159,8 @@ impl ComtoolApp {
             self.handle_zmodem_results(idx);
         }
         self.handle_zmodem_auto_cancel();
-        any
+        // 预算耗尽表示通道里仍有积压：请求立即重绘，下一帧接着摄取。
+        any || truncated
     }
 
     /// `ZRINIT` 之后选文件：钩子 → Windows 原生对话框 → 其他平台文本弹窗。
