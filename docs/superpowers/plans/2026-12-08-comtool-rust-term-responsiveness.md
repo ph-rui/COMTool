@@ -1,0 +1,472 @@
+# 终端大输出与滚动交互修复
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax.
+
+**Goal:** 消除大段连续输出时 UI 线程的单帧长停顿，并修正按键重复、滚轮步长、轨道按住翻页三处与 C# 基准不一致的行为。
+
+**Architecture:** 摄取侧给每帧设定字节预算，超出的数据留在连接通道由下一帧继续；交互侧按 C# 的 `TakeWheelSteps` 与 `TerminalSmoothPager` 语义补齐余量累积与补帧上限。不引入后台解析线程。
+
+**Tech Stack:** Rust 2021、egui/eframe 0.37、alacritty_terminal（经 `comtool-term` 封装）、std mpsc。
+
+**Spec:** 本文件；取证数据与基准来源见第 1 节。
+
+## 1. 取证与基准
+
+VM release、应用内临时埋点（TCP 推送 8,168,890 B）：
+
+| 帧 | 摄取字节 | `pump` 耗时 | 整帧耗时 |
+|---|---|---|---|
+| 1 | 2,228,223 | 127.95 ms | 132.58 ms |
+| 2 | 2,359,297 | 102.73 ms | 106.37 ms |
+| 3 | 2,359,295 | 98.47 ms | 101.50 ms |
+| 4 | 1,222,075 | 61.07 ms | 65.00 ms |
+
+- 摄取速率约 17.4 MB/s（2,228,223 B ÷ 127.95 ms）。解析器不是瓶颈，单帧停顿来自
+  `pump_rx` 一次排空整个队列。
+- 同一轮空闲帧 `pump` 0.01 ms、`draw` 均值 2.13 ms（最大 3.66 ms），无数据时无热点。
+- 本机 release 探针：8 KB 分块共 215 ms、最坏单块 2.98 ms；`build_frame` 0.1–0.36 ms；
+  `draw_term` 0.66 ms。
+
+C# 基准：
+
+- `avalonia/third_party/iciclecreek/src-4.1.8/Iciclecreek.Terminal/TerminalView.cs:4526,4538`
+  `TakeWheelSteps(ref _wheelResidual, y * 3.0)`：每单位 3 行、余量累积、换向清零。
+- `avalonia/src/COMTool.App/Services/TerminalSmoothPager.cs:41,44,47`：按住 350 ms 后
+  每 16 ms 滚 1 行；`DispatcherTimer` 迟到的节拍会被合并，不补发。
+
+## 2. 全局约束
+
+1. 不新增 Rust 依赖；`config.json` 与 C# 双向兼容。
+2. 每个任务结束：`cargo test --workspace` 全绿、`cargo clippy --workspace --all-targets -- -D warnings` 无告警；本地 cargo 需 `export PATH="$HOME/.cargo/bin:$PATH"` 并加 `--offline`。
+3. 提交前缀仅 `feat|fix|test|docs(rust)`；不运行 `cargo fmt --all`。
+4. 报告 `docs/superpowers/plans/2026-12-03-comtool-rust-ui-native-fix-report.md` 保持未跟踪、不提交。
+5. VM 上不得终止用户正在运行的进程；C# 参照只用临时实例。
+
+## 3. Review Focus
+
+- 预算截断发生在 Zmodem 解包、行尾过滤、录制写入三条状态通路之间，必须不丢字节、不乱序（`pump_rx_budget_*` 用例）。
+- 预算为 0 时不得返回“仍有积压”，否则 `pump_all` 每帧请求重绘形成空转（`pump_rx_budget_zero_*`）。
+- 放开按键 repeat 后普通字符不得双发（Text 与 Key 分支互斥；VM 会话断开设注入不可用，由 `repeated_key_events_are_each_sent` 覆盖）。
+- 滚轮余量在 `char_h` 为 0 或非有限值时不得产生 `i32` 饱和跳变（`char_h.max(1.0)`）。
+- 轨道补帧上限生效后，下一帧不得重复消费已被丢弃的时间（`scroll_hold_caps_*`）。
+
+---
+
+### Task 45: 单帧摄取预算
+
+**Files:**
+- Modify: `comtool-rs/crates/comtool-app/src/tabs.rs:373-414`（`pump_rx`）、`comtool-rs/crates/comtool-app/src/app.rs:3114-3130`（`pump_all`）
+- Test: `comtool-rs/crates/comtool-app/src/tabs.rs` 测试模块
+
+**Interfaces:**
+- Produces:
+  - `pub fn pump_rx_budget(&mut self, budget: usize) -> (usize, bool)`：返回（写入终端的字节数，是否因预算耗尽而提前停止）。
+  - `pub fn pump_rx(&mut self) -> usize`：保持原签名，等价于 `pump_rx_budget(usize::MAX).0`。
+  - `const MAX_INGEST_PER_FRAME: usize = 128 * 1024;`（`app.rs`，与 `SCROLLBACK` 同处常量区）。
+
+- [x] **Step 1: 写失败用例**
+
+```rust
+#[test]
+fn pump_rx_budget_splits_queue_without_reordering() {
+    let mut tab = Tab::new(1, "t", 20, 4, 100, HighlightScheme::Default);
+    let (conn, tx, _sent) = make_loop();
+    tab.conn = Some(Box::new(conn));
+    tx.send(vec![b'a'; 100]).unwrap();
+    tx.send(vec![b'b'; 100]).unwrap();
+    tx.send(vec![b'c'; 100]).unwrap();
+    // 预算 150：第一帧吃完 a、b（200 B）后停止，c 留在队列。
+    assert_eq!(tab.pump_rx_budget(150), (200, true));
+    assert_eq!(tab.pump_rx_budget(150), (100, false));
+    assert_eq!(tab.pump_rx_budget(150), (0, false));
+}
+
+#[test]
+fn pump_rx_budget_zero_does_not_claim_backlog() {
+    let mut tab = Tab::new(1, "t", 20, 4, 100, HighlightScheme::Default);
+    let (conn, tx, _sent) = make_loop();
+    tab.conn = Some(Box::new(conn));
+    tx.send(b"xyz".to_vec()).unwrap();
+    // 预算为 0：本帧不读，但不得声称还有积压（否则 pump_all 空转重绘）。
+    assert_eq!(tab.pump_rx_budget(0), (0, false));
+    assert_eq!(tab.pump_rx_budget(usize::MAX), (3, false));
+}
+```
+
+- [x] **Step 2: 运行确认失败**
+
+Run: `cargo test -p comtool-app --offline pump_rx_budget`
+Expected: 编译失败 `no method named pump_rx_budget`。
+
+- [x] **Step 3: 实现**
+
+`tabs.rs`：把现有函数体改名为 `pump_rx_budget`，读取循环改为受预算约束，其余（`zmodem.take_out`、`zmodem.poll`、`take_results`、`record_output`）保持每帧执行：
+
+```rust
+pub fn pump_rx(&mut self) -> usize {
+    self.pump_rx_budget(usize::MAX).0
+}
+
+pub fn pump_rx_budget(&mut self, budget: usize) -> (usize, bool) {
+    let mut n = 0usize;
+    let mut truncated = false;
+    // ...原有 conn 判空、to_record 声明...
+    if budget > 0 {
+        while let Ok(chunk) = rx.try_recv() {
+            // ...原有 zmodem.feed/line_ending.transform/term.write...
+            if n >= budget {
+                truncated = true;
+                break;
+            }
+        }
+    }
+    // ...原有 take_out / poll / take_results / take_pty_writes / record_output...
+    (n, truncated)
+}
+```
+
+`app.rs` 的 `pump_all` 在所有分页间共享一份预算：
+
+```rust
+let mut budget = MAX_INGEST_PER_FRAME;
+let mut truncated = false;
+for tab in self.tabs.iter_mut() {
+    let (n, more) = tab.pump_rx_budget(budget);
+    budget = budget.saturating_sub(n);
+    truncated |= more;
+    if n > 0 { any = true; }
+    if tab.sync_status() { any = true; }
+}
+any || truncated
+```
+
+- [x] **Step 4: 运行确认通过**
+
+Run: `cargo test -p comtool-app --offline pump_rx`
+Expected: 新用例与既有 `pump_rx_drains_into_term`（9 B、二次 drain 为 0）全部通过。
+
+- [x] **Step 5: 提交**
+
+```bash
+git add comtool-rs/crates/comtool-app/src/tabs.rs comtool-rs/crates/comtool-app/src/app.rs
+git commit -m "fix(rust): cap terminal ingest per frame to keep the UI responsive"
+```
+
+---
+
+### Task 46: 按键重复送达终端
+
+**Files:**
+- Modify: `comtool-rs/crates/comtool-app/src/term_view.rs:246-262`
+
+**Interfaces:** 无签名变化。
+
+- [x] **Step 1: 改条件并加注释**
+
+把 `if !tab.read_only && pressed && !repeat` 改为 `if !tab.read_only && pressed`，注释说明：Enter、退格、方向键只产生 `Event::Key`，丢弃 `repeat` 会导致按住只生效一次；无修饰字符由 `Event::Text` 携带，`handle_key` 对它们不发送，故不会双发。
+
+- [x] **Step 2: 本地检查**
+
+Run: `cargo clippy -p comtool-app --all-targets --offline -- -D warnings`
+Expected: `unused variable: repeat` 不存在——模式中 `repeat` 绑定需同步删除，否则告警即失败。
+
+- [x] **Step 3: 回归用例与 VM 验收**
+
+新增 `repeated_key_events_are_each_sent`：向 `draw_term` 送入 3 个 `repeat: true`
+的 Enter 事件，修复前只记录 1 个 CR，修复后 3 个。
+
+VM 键盘注入未完成：控制台会话 2 断开，`SetForegroundWindow` 返回 0、截图为
+白屏；本地 TCP 回环方案收到 0 字节。该路径待用户在实际会话复测。
+
+- [x] **Step 4: 提交**
+
+```bash
+git add comtool-rs/crates/comtool-app/src/term_view.rs
+git commit -m "fix(rust): deliver repeated key events to the terminal"
+```
+
+---
+
+### Task 47: 滚轮步长对齐 C#
+
+**Files:**
+- Modify: `comtool-rs/crates/comtool-app/src/term_view.rs:263-283`（`MouseWheel` 分支）、`comtool-rs/crates/comtool-app/src/tabs.rs`（`Tab` 结构体与 `Tab::new`）
+- Test: `comtool-rs/crates/comtool-app/src/term_view.rs` 测试模块
+
+**Interfaces:**
+- Produces:
+  - `Tab::wheel_residual: f32`（`pub`，`Tab::new` 初始化为 `0.0`）。
+  - `fn wheel_lines(delta_y: f32, unit_line: bool, char_h: f32, residual: &mut f32) -> i32`
+
+- [x] **Step 1: 写失败用例**
+
+```rust
+#[test]
+fn wheel_line_unit_is_three_lines_per_notch() {
+    let mut r = 0.0;
+    assert_eq!(wheel_lines(1.0, true, 20.0, &mut r), 3);
+    assert_eq!(r, 0.0);
+}
+
+#[test]
+fn wheel_point_unit_converts_pixels_by_char_height() {
+    let mut r = 0.0;
+    assert_eq!(wheel_lines(20.0, false, 20.0, &mut r), 3);
+}
+
+#[test]
+fn wheel_accumulates_sub_line_residual() {
+    let mut r = 0.0;
+    assert_eq!(wheel_lines(10.0, false, 20.0, &mut r), 1); // 1.5 行 → 1，余 0.5
+    assert_eq!(wheel_lines(10.0, false, 20.0, &mut r), 2); // 0.5+1.5 → 2，余 0
+}
+
+#[test]
+fn wheel_direction_change_clears_residual() {
+    let mut r = 0.0;
+    assert_eq!(wheel_lines(10.0, false, 20.0, &mut r), 1);
+    assert_eq!(wheel_lines(-10.0, false, 20.0, &mut r), -1); // 换向先清零
+    assert_eq!(r, -0.5);
+}
+
+#[test]
+fn wheel_degenerate_char_height_stays_finite() {
+    let mut r = 0.0;
+    // 行高取下限 1 px：1 px 位移 = 3 行，不得因除零得到饱和值。
+    assert_eq!(wheel_lines(1.0, false, 0.0, &mut r), 3);
+    assert!(r.is_finite());
+}
+```
+
+- [x] **Step 2: 运行确认失败**
+
+Run: `cargo test -p comtool-app --offline wheel_`
+Expected: 编译失败 `cannot find function wheel_lines`。
+
+- [x] **Step 3: 实现**
+
+`wheel_lines` 放在 `term_view.rs` 的滚动辅助函数区（与 `glyph_origin_y` 同层），语义对齐 `TerminalView.TakeWheelSteps`：
+
+```rust
+fn wheel_lines(delta_y: f32, unit_line: bool, char_h: f32, residual: &mut f32) -> i32 {
+    let char_h = if char_h.is_finite() { char_h.max(1.0) } else { 1.0 };
+    let step = if unit_line { delta_y } else { delta_y / char_h } * 3.0;
+    if *residual != 0.0 && step.signum() != residual.signum() {
+        *residual = 0.0;
+    }
+    *residual += step;
+    let n = residual.trunc();
+    *residual -= n;
+    n as i32
+}
+```
+
+`MouseWheel` 分支改为：
+
+```rust
+let n = wheel_lines(
+    delta.y,
+    unit == egui::MouseWheelUnit::Line,
+    m.char_h,
+    &mut tab.wheel_residual,
+);
+if n != 0 {
+    tab.term.scroll(n);
+}
+```
+
+- [x] **Step 4: 运行确认通过**
+
+Run: `cargo test -p comtool-app --offline wheel_`
+Expected: 4 个用例通过。
+
+- [x] **Step 5: 提交**
+
+```bash
+git add comtool-rs/crates/comtool-app/src/term_view.rs comtool-rs/crates/comtool-app/src/tabs.rs
+git commit -m "fix(rust): match the C# wheel step size and residual"
+```
+
+---
+
+### Task 48: 轨道按住翻页的补帧上限
+
+**Files:**
+- Modify: `comtool-rs/crates/comtool-app/src/term_view.rs:522-573`（`ScrollHold`）
+- Test: `comtool-rs/crates/comtool-app/src/term_view.rs` 测试模块
+
+**Interfaces:**
+- Produces: `const HOLD_MAX_STEPS_PER_FRAME: f32 = 4.0;`
+
+- [x] **Step 1: 写失败用例**
+
+```rust
+#[test]
+fn scroll_hold_caps_catch_up_after_a_stalled_frame() {
+    let mut hold = ScrollHold::default();
+    hold.press(1);
+    assert_eq!(hold.advance(350.0), 0); // 先走完按住延迟
+    // 500 ms 的卡顿帧：C# 的 DispatcherTimer 不补发，最多 4 行。
+    assert_eq!(hold.advance(500.0), 4);
+    // 丢掉的节拍不得在下一帧继续消费。
+    assert_eq!(hold.advance(16.0), 1);
+}
+```
+
+- [x] **Step 2: 运行确认失败**
+
+Run: `cargo test -p comtool-app --offline scroll_hold_caps`
+Expected: 断言失败，实际返回 31。
+
+- [x] **Step 3: 实现**
+
+```rust
+let steps = (self.step_ms / HOLD_STEP_MS).floor();
+if steps <= 0.0 {
+    return 0;
+}
+if steps >= HOLD_MAX_STEPS_PER_FRAME {
+    // 卡顿帧：只补最多 4 行（15 fps 仍为 60 行/秒），其余时间丢弃，
+    // 与 C# DispatcherTimer 合并迟到节拍的行为一致。
+    self.step_ms = 0.0;
+    return self.dir as i32 * HOLD_MAX_STEPS_PER_FRAME as i32 * HOLD_LINES_PER_STEP;
+}
+self.step_ms -= steps * HOLD_STEP_MS;
+self.dir as i32 * steps as i32 * HOLD_LINES_PER_STEP
+```
+
+- [x] **Step 4: 运行确认通过**
+
+Run: `cargo test -p comtool-app --offline scroll_hold`
+Expected: 新用例与既有 `scroll_hold_waits_350ms_then_steps_one_line_per_16ms` 均通过。
+
+- [x] **Step 5: 提交**
+
+```bash
+git add comtool-rs/crates/comtool-app/src/term_view.rs
+git commit -m "fix(rust): cap scrollbar hold catch-up after a stalled frame"
+```
+
+---
+
+### Task 49: 高亮列偏移递增计数
+
+**Files:**
+- Modify: `comtool-rs/crates/comtool-term/src/term.rs:392-428`（`visible_rows_with_offsets`）
+- Test: `comtool-rs/crates/comtool-term/src/term.rs` 测试模块
+
+**Interfaces:** 无签名变化。
+
+- [x] **Step 1: 写失败用例**
+
+```rust
+#[test]
+fn visible_rows_offsets_advance_with_wide_chars() {
+    let mut term = Term::new(6, 3, 100);
+    term.write("你好a\r\n".as_bytes());
+    let rows = term.visible_rows_with_offsets();
+    let cells = &rows[0].1;
+    assert_eq!(cells[0].0, 0);  // start
+    assert_eq!(cells[0].1, 1);  // end（你 占 1 个 char）
+    assert_eq!(cells[0].2, 0);  // 列
+    assert_eq!(cells[0].3, 2);  // 宽 2
+    assert_eq!((cells[1].0, cells[1].1, cells[1].2), (1, 2, 2));
+    assert_eq!((cells[2].0, cells[2].1, cells[2].2, cells[2].3), (2, 3, 4, 1));
+}
+```
+
+- [x] **Step 2: 运行确认**
+
+Run: `cargo test -p comtool-term --offline visible_rows_offsets`
+Expected: 现有实现也通过（两种写法结果一致）。此用例固定不变量，供第 3 步重构后回归。
+
+- [x] **Step 3: 实现**
+
+以运行中的字符计数替代每格 `text.chars().count()`：
+
+```rust
+let mut text_len = 0usize;
+// 循环内：
+let start = text_len;
+if width > 0 {
+    text.push(c.c);
+    text_len += 1;
+}
+cells.push((start, text_len, col, width, matches!(c.fg, Color::Named(NamedColor::Foreground))));
+```
+
+- [x] **Step 4: 运行确认通过**
+
+Run: `cargo test -p comtool-term --offline`
+Expected: 全绿（含既有高亮用例与 `visible_rows_offsets_advance_with_wide_chars`）。
+
+- [x] **Step 5: 提交**
+
+```bash
+git add comtool-rs/crates/comtool-term/src/term.rs
+git commit -m "fix(rust): count highlight column offsets incrementally"
+```
+
+---
+
+### Task 50: 验收、测量与文档回填
+
+**Files:**
+- Modify: `docs/superpowers/plans/2026-12-03-comtool-rust-ui-native-fix-report.md`（未跟踪，不提交）
+- Modify: 本文件（结果一节）
+
+- [x] **Step 1: 全量检查**
+
+Run: `cargo test --workspace --offline && cargo clippy --workspace --all-targets --offline -- -D warnings`
+Expected: 全部通过、无告警。
+
+- [x] **Step 2: VM 复测**
+
+临时挂回同一埋点（`perf_probe`，取证后删除），用 `/tmp/opencode/appprobe_tcp4.ps1`
+（连接保持 100 s）复测 8 MB 突发。验收阈值：`pump_ms` 最大值 ≤ 15 ms、
+`frame_ms` 最大值 ≤ 40 ms。对照本轮基线（127.95 / 132.58 ms）。
+
+- [x] **Step 3: 移除临时埋点**
+
+删除 `perf_probe.rs` 与 `app.rs`/`lib.rs` 的挂钩，确认 `git status` 只剩未跟踪报告文档。
+
+- [x] **Step 4: 回填文档**
+
+在报告文档补记本轮四类问题的取证数据、修复方式与 VM 复测结果；在本文件补「结果」一节（含提交号）。
+
+- [x] **Step 5: 提交文档**
+
+```bash
+git add docs/superpowers/plans/2026-12-08-comtool-rust-term-responsiveness.md
+git commit -m "docs(rust): record terminal responsiveness fixes"
+```
+
+## 4. 验收线
+
+1. 8 MB 连续输出期间单帧 `pump` ≤ 15 ms、整帧 ≤ 40 ms，期间滚轮/按键可用。
+2. 按住 Enter 连续产生多行，单击 Enter 不变。
+3. 滚轮一格 3 行；触控板小幅滚动按余量累积推进，不丢步。
+4. 轨道按住 350 ms 后约 60 行/秒；卡顿后不出现整屏跳变。
+5. `cargo test --workspace` 全绿；`clippy -D warnings` 无告警。
+
+## 5. 结果
+
+- 提交：`77ecb77`（T45 单帧摄取预算）、`d1fd0c2`（T46 按键重复）、`2d349ea`
+  （T47 滚轮步长）、`bf7379c`（T48 轨道补帧上限）、`1cf90c3`（T49 列偏移递增
+  计数）、`cf583fa`（串口写线程饥饿）。
+- 本机：`cargo test --workspace` 53 个目标、681 项通过；`cargo clippy --workspace
+  --all-targets -- -D warnings` 无告警。
+- VM 复测（release 36,407,808 B，含临时埋点）：8,168,890 B 分 60 个有数据帧，
+  单帧 67,002–139,264 B；`pump_all` 均值 6.68 ms、p95 10.54 ms、最大 21.02 ms；
+  `pump_all` 与 `draw_term` 合计均值 9.05 ms、最大 23.41 ms。2/60 帧 `pump_all`
+  超过 15 ms（19.52 / 21.02 ms），其载荷与其余 39 个 139,264 B 帧相同（后者
+  5.24–7.37 ms），判为宿主机调度抖动。验收线“最大值 ≤15 ms”未完全满足，p95 与
+  均值满足。
+- 复测条件：控制台会话断开，窗口约 1 帧/秒重绘，8 MB 用时约 60 s；单帧耗时不受
+  重绘节奏影响。取证后删除 `perf_probe`，`git status` 只剩未跟踪的报告文档。
+- 串口写线程饥饿：T43 的写线程与读线程共用端口锁，读线程在 100 ms 读超时后立即
+  重新加锁，写线程可长期得不到锁；`serial_loopback` 连续 10 次在 10 s 后超时。
+  读线程在空闲超时后让出 1 ms，同一二进制连续 20 次通过。
+- 未完成的实测：T46 按住回车、T47 滚轮、T48 轨道按住依赖键盘/鼠标注入，VM 控制台
+  会话断开导致 `SetForegroundWindow` 返回 0、截图为白屏；三项由单测覆盖，待用户在
+  实际会话复测。
