@@ -920,10 +920,69 @@ Rust 改动：
 - RGB 子像素抗锯齿不可用：epaint 0.37 无 LCD 子像素路径，替换或补丁光栅器需
   新增依赖，超出“不新增依赖”约束。灰度 AA 下边缘仍与 C# 不完全相同。
 
+## 连接设置独立窗口（T42）
+
+现象：用户报告「连接设置」窗口与 C# 不一致，且不能移动。
+
+原因：
+
+- 对话框此前用 egui 内嵌 `Window` 并 `anchor(CENTER_CENTER)` 绘制。内嵌窗口没有
+  系统标题栏，无法用指针拖动；高度还受主视口内容区截断（850×500 视口下客户区
+  仅 378×445，C# 为 380×500）。
+- 串口面板沿用 egui 默认 ComboBox/TextEdit，行高、边框与箭头与 C# Fluent 不同；
+  `grid_row` 的标签列按文字宽度收缩，字段列落在 x≈58–92 而非 x=134。
+
+改动：
+
+- 改为 `ctx.show_viewport_immediate` 独立系统窗口（与 `ssh_password.rs` 同模式）：
+  客户区 380×500、最小 360×440、可缩放、`with_taskbar(false)`，首帧相对主窗口
+  居中，标题 `${session} - Connection settings`（编辑时取会话名或别名，新建为
+  `terminal`；新增 `dialog_title`）；Close 按钮与 `close_requested` 均关闭
+  视口，系统标题栏负责拖动与缩放。
+- 新增 `group_box`（边框 `#666666`、圆角 4、标题 16px 压顶边、底边留 14px）、
+  `grid_row`（标签列精确 100px 加 8px 项间距，字段列从 x=134 起，文字自绘左对齐）、
+  `combo_box`（白底、1px `#666666`、2px 圆角、文字左内边距 13px、右侧 12×6 折线，
+  并按 C# ContentPresenter 右边界裁剪，宽 67 的 Parity 与 C# 一样显示 `Non`）与
+  `editable_combo`（顶部 24px 编辑区，Baudrate 可直接输入）。
+- `checkbox_row` 由 18×18 修正为 20×20（圆角 3、文字左缘距框 9px）。C# Fluent
+  复选框实际为 20×20，T21/T22 记为 18×18 是测量误差；新尺寸与连接对话框 C#
+  坐标一致，重配置对话框复采后无重叠。
+- OPEN 与 Close：egui 按钮最小高度取 `spacing.interact_size.y`，绘制前临时收为
+  30，得到 C# 的 OPEN 328×30、Close 100×30；底色 `#0f88eb`、圆角 4、无边框。
+- 浅色皮肤正文 `#000000`、占位 `#b3b3b3`；深色沿用主题文字色。
+- SSH 页 Key file 行补 C# `KeyFileBrowseButton`：文本框 121、间距 4、30×28
+  按钮（FA `f141`「…」，悬停提示 `Browse for SSH key file`），点击调用
+  `rfd::FileDialog` 选择文件并回填；非 Windows 平台不弹框。
+- `deploy/interactive-shot.ps1` 的 `-Drag` 增加拖动前后窗口矩形日志。
+
+实测（VM 会话 2，构建 36,358,656 B，2026-12-07 18:45:30）：
+
+- `shot-t42f.png`（380×500，15,503 B，SHA-256
+  `65734c0ae50e11972f2f68ea52a63fb6835fa2258575d082adc86387841c1527`）与 C#
+  参照 `cs-ref-r50-dialog.png` 逐像素对照：GroupBox 边框 x=12..367、
+  y=22..389（1px `#666666`，圆角处抗锯齿）；字段框 x=134、宽 155/67、行距 38；
+  复选框 20×20（x26..45、x88..107，y314..333）；OPEN 填充 x26..353、
+  y346..375；Close 填充 x268..367、y458..487；「Connection」起笔 x=22。
+  以上坐标与 C# 相同。整图绝对差大于 40 的像素 3,546 个（1.87%），集中在
+  字形边缘与箭头折线。
+- 文本：Baudrate 文字墨迹 (147,126)–(278,136)、占位 `No serial ports`
+  (147,91)–(278,101)；Rust 占位起笔 x=148、墨迹底边 y=100，与 C# 差 1px。
+- SSH 页 `shot-t42f-ssh.png`（380×500，13,179 B）：Key file 文本框 x=134..254
+  （121）、按钮 x=259..288（30）、间距 4，与 C# `155 = 121 + 4 + 30` 相同。
+- 可移动性：从系统标题栏 (190,−20) 拖到 (250,20)，窗口矩形由 L=770,T=275
+  变为 L=830,T=315（+60,+40）；拖动后客户区截图 `shot-t42f-drag.png` 与
+  静止截图 SHA-256 相同，内容未变。
+
+残余差异：正文为灰度抗锯齿，C# 为 RGB 子像素抗锯齿，字形亮度与步进不同
+（`115200` 墨迹宽 41 对 39）；「Connection」顶端高 1px（y15 对 y16）；折线箭头
+经 1px 线宽抗锯齿后墨迹 13×8 对 12×6。
+
 ## 验证
 
-- 本机 `cargo test --workspace`：53 个测试目标、655 项通过、0 失败（T41 新增
-  `palette_matches_mobaxterm_theme` 与 `glyph_origin_uses_shared_baseline_across_faces`）。
+- 本机 `cargo test --workspace`：53 个测试目标、657 项通过、0 失败（T41 新增
+  `palette_matches_mobaxterm_theme` 与 `glyph_origin_uses_shared_baseline_across_faces`，
+  T42 新增 `conn_dialog_geometry_matches_csharp` 与
+  `edit_session_sets_window_title_like_csharp`）。
 - 本机 `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
 - VM `cargo build -p comtool-app`：T18–T21 产物 84,942,336 B（2026-12-05 13:55:03）；
   T22 产物 84,965,376 B（2026-12-05 16:55:49）；T23 产物 84,974,592 B
@@ -938,8 +997,9 @@ Rust 改动：
   （2026-12-07 11:55:00）；T36/T37 产物 85,201,408 B（2026-12-07 12:35:51）；
   T38 产物 85,208,064 B（2026-12-07 14:12:11）；T39 产物 85,209,600 B
   （2026-12-07 15:26:46）；T40 产物 36,382,208 B（2026-12-07 16:29:58）；
-  T41 产物 36,380,160 B（2026-12-07 17:12:01）。
-  二十次 rc=0，无 `warning`。T40 产物小于此前的 85 MB 记录：仓库
+  T41 产物 36,380,160 B（2026-12-07 17:12:01）；T42 产物 36,358,656 B
+  （2026-12-07 18:45:30）。
+  每轮 rc=0，无 `warning`。T40 产物小于此前的 85 MB 记录：仓库
   `Cargo.toml` 的 `[profile.release]` 仅设 `opt-level = 3`，未包含调试信息；
   本轮同步后的全量链接结果即为 36 MB。部署路径
   `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`。
@@ -1023,6 +1083,16 @@ Rust 改动：
   - `shot-t41-term3.png`：T41 终端中英混排基线与 MobaXterm 配色终版
     （1038×730，47,518 B，SHA-256 `9f6f974a…`）；CJK 顶差 −1px、底差 +2px，
     背景 `#1c1c1c`、前景 `#ececec`。
+  - `shot-t42f.png`：T42 连接设置独立窗口客户区（380×500，15,503 B，SHA-256
+    `65734c0a…`），GroupBox、字段、复选框与按钮坐标与 C# 参照相同；
+    `cs-ref-r50-dialog.png` 为 C# 同窗口客户区（380×500，16,425 B，SHA-256
+    `78ee12ca…`）。
+  - `shot-t42f-ssh.png`：T42 SSH 页（380×500，13,179 B，SHA-256 `812cf5fb…`），
+    Key file 文本框 121 + 间距 4 + 30×28 浏览按钮。
+  - `shot-t42f-drag.png`：从系统标题栏拖动 +60,+40 后的同一窗口（380×500），
+    SHA-256 与 `shot-t42f.png` 相同，内容未变。
+  - `shot-t42termset.png`：`checkbox_row` 改为 20×20 后的重配置对话框复采
+    （1038×730，57,418 B，SHA-256 `5360fd30…`），复选框与文案无重叠。
   - `shot-t18-find.png`：查找输入框 2px `#0078d7` 聚焦边框。
   - `shot-t18-serial-filter.png`：配置含 COM202/COM9/COM210，扫描成功时仅显示
     COM202/COM210。
