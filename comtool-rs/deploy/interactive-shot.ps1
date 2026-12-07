@@ -78,6 +78,22 @@ public class W32 {
         }, IntPtr.Zero);
         return found;
     }
+
+    /// <summary>该进程内标题包含给定文本的顶层窗口（避免命中同名 C# 窗口）。</summary>
+    public static IntPtr ByPidTitleContains(uint pid, string sub) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((h, l) => {
+            uint p; GetWindowThreadProcessId(h, out p);
+            if (p != pid || !IsWindowVisible(h)) return true;
+            var sb = new StringBuilder(256);
+            GetWindowText(h, sb, 256);
+            if (sb.Length > 0 && sb.ToString().IndexOf(sub, StringComparison.OrdinalIgnoreCase) >= 0) {
+                found = h; return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
     public static void LClick(int x, int y) {
         SetCursorPos(x, y); System.Threading.Thread.Sleep(250);
         mouse_event(0x2, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(80);
@@ -191,7 +207,7 @@ W ("session=" + (Get-Process -Id $PID).SessionId + " tag=$Tag pid=" + $proc.Id)
 $hwnd = [IntPtr]::Zero
 for ($i = 0; $i -lt 60; $i++) {
     Start-Sleep -Seconds 1
-    if ($Title) { $hwnd = [W32]::ByTitleContains($Title) } else { $hwnd = [W32]::ByPid($proc.Id) }
+    if ($Title) { $hwnd = [W32]::ByPidTitleContains([uint32]$proc.Id, $Title) } else { $hwnd = [W32]::ByPid($proc.Id) }
     if ($hwnd -ne [IntPtr]::Zero) { W ("window found t=$($i+1)s title='$Title'"); break }
     if ($proc.HasExited) { W ("app exited code=" + $proc.ExitCode + " t=$($i+1)s"); break }
 }
