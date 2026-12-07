@@ -184,6 +184,23 @@ pub struct ScrollStyle {
     pub arrow: egui::Color32,
 }
 
+/// 滚轮增量折算为滚动行数（C# `TerminalView.TakeWheelSteps`）。
+///
+/// 每单位滚 3 行；不足一行的余量记在 `residual` 里跨事件累积，换向时清零。
+/// `unit_line` 为真表示 `delta_y` 已经是行数（winit 的 `LineDelta`），否则是
+/// 逻辑像素，需按行高折算。行高非正或非有限时按下限 1px 处理。
+fn wheel_lines(delta_y: f32, unit_line: bool, char_h: f32, residual: &mut f32) -> i32 {
+    let char_h = if char_h.is_finite() { char_h.max(1.0) } else { 1.0 };
+    let step = if unit_line { delta_y } else { delta_y / char_h } * 3.0;
+    if *residual != 0.0 && step.signum() != residual.signum() {
+        *residual = 0.0;
+    }
+    *residual += step;
+    let n = residual.trunc();
+    *residual -= n;
+    n as i32
+}
+
 /// 滚动条宽度（C# `TerminalScrollBarWidth`）。
 pub const SCROLLBAR_W: f32 = 16.0;
 
@@ -272,12 +289,12 @@ pub fn draw_term(
                             *zoom = Some(-1);
                         }
                     } else {
-                        let lines = if unit == egui::MouseWheelUnit::Line {
-                            delta.y
-                        } else {
-                            delta.y / m.char_h * 3.0
-                        };
-                        let n = lines.round() as i32;
+                        let n = wheel_lines(
+                            delta.y,
+                            unit == egui::MouseWheelUnit::Line,
+                            m.char_h,
+                            &mut tab.wheel_residual,
+                        );
                         if n != 0 {
                             tab.term.scroll(n);
                         }
@@ -749,7 +766,9 @@ fn draw_scrollbar(ui: &mut egui::Ui, tab: &mut Tab, rect: egui::Rect, style: Scr
 
 #[cfg(test)]
 mod tests {
-    use super::{Highlights, ScrollHold, ScrollStyle, ScrollZone, draw_term, glyph_origin_y};
+    use super::{
+        Highlights, ScrollHold, ScrollStyle, ScrollZone, draw_term, glyph_origin_y, wheel_lines,
+    };
 
     /// 中英混排同一行：拉丁与 CJK 必须落到同一条基线
     /// `row_top + baseline_px + dy`，而不是各自 face 的 ascent。
@@ -772,6 +791,50 @@ mod tests {
         // 旧实现 LEFT_TOP 时 CJK 比拉丁低 15−11=4px；新原点低 dy−4px，
         // 即字形整体上移，抵消 face ascent 差。
         assert!((cjk - latin - (cjk_dy - 4.0)).abs() < 1e-4);
+    }
+
+    /// C# `TakeWheelSteps(ref residual, y * 3.0)`：滚轮一格 3 行，余量跨事件累积。
+    #[test]
+    fn wheel_line_unit_is_three_lines_per_notch() {
+        let mut r = 0.0;
+        assert_eq!(wheel_lines(1.0, true, 20.0, &mut r), 3);
+        assert_eq!(r, 0.0);
+    }
+
+    /// 触控板给出像素增量：按行高折行后同样乘 3。
+    #[test]
+    fn wheel_point_unit_converts_pixels_by_char_height() {
+        let mut r = 0.0;
+        assert_eq!(wheel_lines(20.0, false, 20.0, &mut r), 3);
+    }
+
+    /// 不足一行的增量不丢：余量累积到下一事件。
+    #[test]
+    fn wheel_accumulates_sub_line_residual() {
+        let mut r = 0.0;
+        assert_eq!(wheel_lines(10.0, false, 20.0, &mut r), 1, "1.5 行先走 1 行");
+        assert_eq!(wheel_lines(10.0, false, 20.0, &mut r), 2, "余 0.5 + 1.5 = 2 行");
+        assert_eq!(r, 0.0);
+    }
+
+    /// 换向时清零余量（C# 同），避免反向第一格被旧余量吃掉。
+    #[test]
+    fn wheel_direction_change_clears_residual() {
+        let mut r = 0.0;
+        assert_eq!(wheel_lines(10.0, false, 20.0, &mut r), 1);
+        assert_eq!(wheel_lines(-10.0, false, 20.0, &mut r), -1);
+        assert_eq!(r, -0.5);
+    }
+
+    /// 行高为 0 或非有限值时按下限 1px 处理，不得除零得到饱和值。
+    #[test]
+    fn wheel_degenerate_char_height_stays_finite() {
+        let mut r = 0.0;
+        assert_eq!(wheel_lines(1.0, false, 0.0, &mut r), 3);
+        assert!(r.is_finite());
+        let mut r = 0.0;
+        assert_eq!(wheel_lines(1.0, false, f32::NAN, &mut r), 3);
+        assert!(r.is_finite());
     }
 
     /// C# `TerminalSmoothPager`：按下立即翻一屏，满 350ms 后每 16ms 一行。

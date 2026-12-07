@@ -261,6 +261,8 @@ pub struct Tab {
     pub scrollbar_visible: bool,
     /// 终端输出录制文件（C# `_recordingTerminal`/`_recordingStream`）。
     pub output_record: Option<OutputRecord>,
+    /// 滚轮折算的不足一行余量（C# `_wheelResidual`），换向时清零。
+    pub wheel_residual: f32,
 }
 
 impl Tab {
@@ -295,6 +297,7 @@ impl Tab {
             read_only: false,
             scrollbar_visible: true,
             output_record: None,
+            wheel_residual: 0.0,
         }
     }
 
