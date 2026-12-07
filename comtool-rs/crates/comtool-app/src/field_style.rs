@@ -56,8 +56,144 @@ pub(crate) fn combo_chevron(
     ));
 }
 
-/// C# Fluent 复选框：18×18 白底、1px `#666666` 描边、2px 圆角；
-/// 勾选为整块 `#0078d7` 填充加 2px 白勾。行高取 `interact_size.y`（至少 18）。
+/// C# Fluent `ComboBox`：白底、1px `#666666`、2px 圆角；文本左内边距 13px，
+/// 比行盒垂直中心上移 1.5px，右侧 12×6 折线箭头中心距右缘 16px（均为 C#
+/// `ConnectionSettingsWindow` 截图实测）。返回本次选中的选项索引。
+pub(crate) fn combo_box(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    size: egui::Vec2,
+    text: &str,
+    weak: bool,
+    options: &[&str],
+    selected: Option<usize>,
+) -> Option<usize> {
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), text)
+    });
+    let visuals = ui.style().interact(&response);
+    ui.painter().rect(
+        rect,
+        2.0,
+        egui::Color32::WHITE,
+        egui::Stroke::new(1.0, FIELD_BORDER),
+        egui::StrokeKind::Inside,
+    );
+    let color = if weak {
+        ui.visuals().weak_text_color()
+    } else {
+        ui.visuals().text_color()
+    };
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    // 选中值与行盒中心对齐偏上 1.5px；C# 的 PlaceholderText 单独走一条
+    // 垂直居中的 TextBlock，因此占位文字不加这条偏移。
+    let dy = if weak { 0.0 } else { 1.5 };
+    // C# 的 ContentPresenter 在箭头前截止（宽 67 的 Parity 会把 "None" 截成
+    // "Non"），这里按同一右边界做硬裁剪而不是画进箭头区。
+    let clip = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + 12.0, rect.top() + 1.0),
+        egui::pos2(rect.right() - 30.0, rect.bottom() - 1.0),
+    );
+    ui.painter().with_clip_rect(clip).galley(
+        egui::pos2(
+            rect.left() + 13.0,
+            rect.center().y - galley.size().y * 0.5 - dy,
+        ),
+        galley,
+        color,
+    );
+    let c = egui::pos2(rect.right() - 16.5, rect.center().y);
+    ui.painter().add(egui::Shape::line(
+        vec![
+            egui::pos2(c.x - 6.0, c.y - 3.0),
+            egui::pos2(c.x, c.y + 3.0),
+            egui::pos2(c.x + 6.0, c.y - 3.0),
+        ],
+        egui::Stroke::new(1.0, visuals.fg_stroke.color),
+    ));
+    let mut chosen = None;
+    egui::Popup::menu(&response)
+        .id(ui.scope_id().with(id_salt))
+        .show(|ui| {
+            for (i, opt) in options.iter().enumerate() {
+                if ui.selectable_label(selected == Some(i), *opt).clicked() {
+                    chosen = Some(i);
+                }
+            }
+        });
+    chosen
+}
+
+/// 可编辑下拉框（C# `ComboBox IsEditable="True"`，如 Baudrate）：白底、1px
+/// `#666666`、2px 圆角；文本可直接编辑，右侧 12×6 折线点击后弹出候选列表。
+///
+/// C# 的内联 TextBox 只占行盒顶部 24px，文本墨迹落在行内 8..16px；
+/// 因此编辑区取顶部 24px 高、左内边距 12px，而不是整行垂直居中。
+pub(crate) fn editable_combo(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    value: &mut String,
+    options: &[&str],
+    width: f32,
+    height: f32,
+) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    ui.painter().rect(
+        rect,
+        2.0,
+        egui::Color32::WHITE,
+        egui::Stroke::new(1.0, FIELD_BORDER),
+        egui::StrokeKind::Inside,
+    );
+    let arrow_w = 24.0;
+    let edit_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + 12.0, rect.top()),
+        egui::pos2(rect.right() - arrow_w, rect.top() + 24.0),
+    );
+    // egui 的 TextEdit 最小高度取 `spacing.interact_size.y`（本对话框为 32），
+    // 会把 24px 的编辑区撑到 32px 并把文字下移 4px；放置期间临时收窄。
+    let prev_interact = ui.spacing().interact_size.y;
+    ui.spacing_mut().interact_size.y = edit_rect.height();
+    ui.place(
+        edit_rect,
+        egui::TextEdit::singleline(value)
+            .frame(egui::Frame::NONE)
+            .align(egui::Align2::LEFT_CENTER)
+            .desired_width(edit_rect.width()),
+    );
+    ui.spacing_mut().interact_size.y = prev_interact;
+    let arrow_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.right() - 28.0, rect.top()),
+        rect.max,
+    );
+    let arrow = ui.interact(
+        arrow_rect,
+        ui.scope_id().with(id_salt).with("__combo_arrow"),
+        egui::Sense::click(),
+    );
+    ui.painter().add(egui::Shape::line(
+        vec![
+            egui::pos2(arrow_rect.right() - 22.5, arrow_rect.center().y - 3.0),
+            egui::pos2(arrow_rect.right() - 16.5, arrow_rect.center().y + 3.0),
+            egui::pos2(arrow_rect.right() - 10.5, arrow_rect.center().y - 3.0),
+        ],
+        egui::Stroke::new(1.0, ui.style().interact(&arrow).fg_stroke.color),
+    ));
+    egui::Popup::menu(&arrow)
+        .id(ui.scope_id().with(id_salt).with("__combo_popup"))
+        .show(|ui| {
+            for opt in options {
+                if ui.selectable_label(value.as_str() == *opt, *opt).clicked() {
+                    *value = (*opt).to_string();
+                }
+            }
+        });
+}
+
+/// C# Fluent 复选框：20×20 白底、1px `#666666` 描边、3px 圆角；勾选为整块
+/// `#0078d7` 填充加 2px 白勾。行高取 `interact_size.y`（至少 20）。
 pub(crate) fn checkbox_row(
     ui: &mut egui::Ui,
     checked: &mut bool,
@@ -66,8 +202,9 @@ pub(crate) fn checkbox_row(
     let font = egui::TextStyle::Body.resolve(ui.style());
     let color = ui.visuals().text_color();
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
-    let width = (18.0 + 8.0 + galley.size().x + 2.0).min(ui.available_width());
-    let row_h = ui.spacing().interact_size.y.max(18.0);
+    // 文字左缘 = 方框右缘 + 9px（C# 截图像素）。
+    let width = (20.0 + 9.0 + galley.size().x).min(ui.available_width());
+    let row_h = ui.spacing().interact_size.y.max(20.0);
     let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(width, row_h), egui::Sense::click());
     if resp.clicked() {
         *checked = !*checked;
@@ -77,8 +214,8 @@ pub(crate) fn checkbox_row(
         egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *checked, text)
     });
     let box_rect = egui::Rect::from_min_size(
-        egui::pos2(rect.left(), rect.center().y - 9.0),
-        egui::vec2(18.0, 18.0),
+        egui::pos2(rect.left(), rect.center().y - 10.0),
+        egui::vec2(20.0, 20.0),
     );
     let painter = ui.painter();
     let (fill, stroke) = if *checked {
@@ -86,9 +223,9 @@ pub(crate) fn checkbox_row(
     } else {
         (egui::Color32::WHITE, egui::Stroke::new(1.0, FIELD_BORDER))
     };
-    painter.rect(box_rect, 2.0, fill, stroke, egui::StrokeKind::Inside);
+    painter.rect(box_rect, 3.0, fill, stroke, egui::StrokeKind::Inside);
     if *checked {
-        let r = box_rect.shrink(3.5);
+        let r = box_rect.shrink(4.0);
         painter.add(egui::Shape::line(
             vec![
                 egui::pos2(r.left(), r.center().y),
@@ -99,7 +236,10 @@ pub(crate) fn checkbox_row(
         ));
     }
     painter.galley(
-        egui::pos2(box_rect.right() + 8.0, rect.center().y - galley.size().y * 0.5),
+        egui::pos2(
+            box_rect.right() + 9.0,
+            rect.center().y - galley.size().y * 0.5 - 1.0,
+        ),
         galley,
         color,
     );

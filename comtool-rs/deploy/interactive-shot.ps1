@@ -346,6 +346,8 @@ if ($hwnd -ne [IntPtr]::Zero) {
     if ($Drag) {
         $parts = $Drag.Split(',')
         if ($parts.Length -eq 4) {
+            $before = New-Object W32+R
+            [void][W32]::GetWindowRect($hwnd, [ref]$before)
             $pt4 = New-Object W32+P
             [void][W32]::ClientToScreen($hwnd, [ref]$pt4)
             $dx1 = $pt4.X + [int]$parts[0]
@@ -355,6 +357,9 @@ if ($hwnd -ne [IntPtr]::Zero) {
             [W32]::Drag($dx1, $dy1, $dx2, $dy2)
             W ("drag ${dx1},${dy1} -> ${dx2},${dy2}")
             Start-Sleep -Milliseconds 600
+            $after = New-Object W32+R
+            [void][W32]::GetWindowRect($hwnd, [ref]$after)
+            W ("window rect before drag L=" + $before.L + " T=" + $before.T + " after L=" + $after.L + " T=" + $after.T)
             [void][W32]::SetCursorPos(5, 5)
         }
     }

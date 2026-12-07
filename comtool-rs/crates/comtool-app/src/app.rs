@@ -25,7 +25,7 @@ use comtool_sftp::{Direction, Entry, Permission};
 use comtool_term::{FontSet, HighlightScheme};
 
 use crate::confirm::RemoveConfirm;
-use crate::field_style::{checkbox_row, combo_chevron, with_field_style};
+use crate::field_style::{checkbox_row, combo_box, editable_combo, with_field_style};
 use crate::net_ui::{NetDemo, NetworkScanState, PortScanState, parse_net_demo};
 use crate::servers_ui::{ServerKind, ServerManager};
 use crate::sftp_pane::{CompletedRead, ReadTarget, SftpPane};
@@ -41,8 +41,25 @@ use crate::zmodem_tab::PendingSend;
 const SCROLLBACK: u32 = 10000;
 /// 后台串口扫描结果：成功后是 (端口名, 描述) 列表，失败是错误文案。
 type PortScanResult = Result<Vec<(String, String)>, String>;
-/// 对话框输入框统一宽度（C# ConnectionSettingsWindow 字段列 155px，取 200 便于读长主机名）。
-const FIELD_W: f32 = 200.0;
+// ── 新建/编辑会话对话框（C# ConnectionSettingsWindow）尺寸常量 ──
+/// 字段列宽（C# Grid ColumnDefinitions="108,*"，P/M/S 等窄字段 67px）。
+const CONN_FIELD_W: f32 = 155.0;
+/// DataBytes/Parity/Stopbits 的窄字段宽度（C# Width=67）。
+const CONN_FIELD_NARROW_W: f32 = 67.0;
+/// 标签列占位宽度（加默认 8px 项间距后与 C# 的 108px 列宽一致）。
+const CONN_LABEL_W: f32 = 100.0;
+/// 标签行与复选框行高（Fluent ComboBox/CheckBox 最小高度 32px）。
+const CONN_ROW_H: f32 = 32.0;
+/// 文本框高度（C# TextBox Height=28）。
+const CONN_TEXT_H: f32 = 28.0;
+/// 行间距（C# Grid RowSpacing=6）。
+const CONN_ROW_GAP: f32 = 6.0;
+/// Baudrate 候选项（C# `ConnectionSettingsWindow.Baudrates` 静态列表）。
+const BAUD_RATES: &[&str] = &[
+    "300", "600", "1200", "2400", "4800", "9600", "14400", "19200", "38400", "57600", "115200",
+    "128000", "230400", "256000", "460800", "500000", "576000", "921600", "1000000", "1500000",
+    "2000000",
+];
 const DEFAULT_COLS: u16 = 119;
 const DEFAULT_ROWS: u16 = 37;
 
@@ -159,6 +176,8 @@ pub struct NewTabDialog {
     pub port: String,
     pub port_index: usize,
     pub baud: u32,
+    /// Baudrate 输入框文本（C# 为可编辑 ComboBox；`baud` 由它同步而来）。
+    pub baud_text: String,
     pub bytesize: u8,
     pub parity: String,
     pub stopbits: String,
@@ -193,6 +212,7 @@ impl Default for NewTabDialog {
             port: String::new(),
             port_index: 0,
             baud: 115200,
+            baud_text: "115200".into(),
             bytesize: 8,
             parity: "None".into(),
             stopbits: "1".into(),
@@ -369,6 +389,11 @@ pub struct ComtoolApp {
     /// 上一轮扫描发起时刻（2s 周期，对齐 C# `DispatcherTimer`）。
     last_port_scan: std::time::Instant,
     pub dialog_open: bool,
+    /// 连接设置窗口是否已首帧显示过（用于每次打开时重新居中，T42）。
+    pub dialog_shown: bool,
+    /// 编辑会话时的窗口标题前缀（C# `_sessionTitle ?? _sessionId`）；
+    /// `None` = 新建连接，标题用 `terminal`。
+    pub dialog_title: Option<String>,
     pub dialog: NewTabDialog,
     /// 配置文件路径（T8：保存新会话时写回该文件）
     pub cfg_path: std::path::PathBuf,
@@ -537,6 +562,8 @@ impl ComtoolApp {
             print_rx: None,
             last_port_scan: std::time::Instant::now(),
             dialog_open: false,
+            dialog_shown: false,
+            dialog_title: None,
             dialog: NewTabDialog::default(),
             cfg_path,
             ssh_prompt: None,
@@ -2613,12 +2640,18 @@ impl ComtoolApp {
                     self.dialog.mode = DialogMode::Serial;
                     self.dialog.port = s.port.clone();
                     self.dialog.baud = s.serial.baudrate;
+                    self.dialog.baud_text = s.serial.baudrate.to_string();
                     self.dialog.bytesize = s.serial.bytesize;
                     self.dialog.parity = s.serial.parity.clone();
                     self.dialog.stopbits = s.serial.stopbits.clone();
                     self.dialog.flowcontrol = s.serial.flowcontrol.clone();
                     self.dialog.rts = s.serial.rts;
                     self.dialog.dtr = s.serial.dtr;
+                    self.dialog_title = Some(if s.name.trim().is_empty() {
+                        s.port.clone()
+                    } else {
+                        s.name.clone()
+                    });
                     self.dialog_open = true;
                 }
             }
@@ -2635,6 +2668,11 @@ impl ComtoolApp {
                     self.dialog.password =
                         comtool_core::resolve_session_password(&s).unwrap_or_default();
                     self.dialog.remember_password = true;
+                    self.dialog_title = Some(if s.alias.trim().is_empty() {
+                        s.key.clone()
+                    } else {
+                        s.alias.clone()
+                    });
                     self.dialog_open = true;
                 }
             }
@@ -2649,6 +2687,11 @@ impl ComtoolApp {
                     self.dialog.alias = s.alias.clone();
                     self.dialog.password = resolve_passwd_enc(&s.passwd_enc).unwrap_or_default();
                     self.dialog.remember_password = true;
+                    self.dialog_title = Some(if s.alias.trim().is_empty() {
+                        s.key.clone()
+                    } else {
+                        s.alias.clone()
+                    });
                     self.dialog_open = true;
                 }
             }
@@ -2662,6 +2705,7 @@ impl ComtoolApp {
                     self.dialog.tcp_port = s.port.to_string();
                     self.dialog.tcp_auto_reconnect = s.auto_reconnect;
                     self.dialog.tcp_interval = format!("{}", s.auto_reconnect_interval);
+                    self.dialog_title = Some(s.key.clone());
                     self.dialog_open = true;
                 }
             }
@@ -4084,265 +4128,554 @@ impl ComtoolApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
 
-        // ── 新建/编辑会话对话框（M2-WP1 T5：字段与 C# ConnectionSettingsWindow 对齐）──
+        // ── 新建/编辑会话对话框（C# ConnectionSettingsWindow：独立 OS 窗口）──
         if self.dialog_open {
             let port_options = self.port_options();
             let mut open = true;
-            // C# ConnectionSettingsWindow：380×500、min 360×440、可缩放。
-            // 应用内窗口高度随内容自适应，仅对齐宽度与最小宽度（差异记 report）。
-            egui::Window::new("terminal - Connection settings")
-                .collapsible(false)
-                .resizable(true)
-                .default_width(380.0)
-                .min_size(egui::vec2(360.0, 0.0))
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(&ctx, |ui| {
-                    // C# 连接类型是 ComboBox（Serial/SSH/Telnet/TCP）；WP1 只有 Serial/SSH，
-                    // Telnet/TCP 在 WP3 追加。
-                    ui.horizontal(|ui| {
-                        ui.label("Connection");
-                        let current = match self.dialog.mode {
-                            DialogMode::Serial => "Serial",
-                            DialogMode::Ssh => "SSH",
-                            DialogMode::Telnet => "Telnet",
-                            DialogMode::Tcp => "TCP",
-                        };
-                        with_field_style(ui, |ui| {
-                            egui::ComboBox::from_id_salt("conn_type")
-                                .icon(combo_chevron)
-                                .selected_text(current)
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(
-                                        &mut self.dialog.mode,
-                                        DialogMode::Serial,
-                                        "Serial",
-                                    );
-                                    ui.selectable_value(&mut self.dialog.mode, DialogMode::Ssh, "SSH");
-                                    ui.selectable_value(
-                                        &mut self.dialog.mode,
-                                        DialogMode::Telnet,
-                                        "Telnet",
-                                    );
-                                    ui.selectable_value(&mut self.dialog.mode, DialogMode::Tcp, "TCP");
-                                });
-                        });
-                    });
-                    ui.separator();
-                    with_field_style(ui, |ui| {
-                    match self.dialog.mode {
-                        DialogMode::Serial => {
-                            // Port：实时枚举下拉（选中才写回）+ 手动输入框（文本为准）
-                            ui.horizontal(|ui| {
-                                ui.label("Port");
-                                if !port_options.is_empty() {
-                                    // 选中项由 port 文本决定；未选中时按钮留空（C# PortCombo
-                                    // 初始 SelectedIndex=-1，不预选），避免"下拉显示 COMxx 但
-                                    // 文本框为空"的错位。
-                                    let sel = port_options
-                                        .iter()
-                                        .position(|(_, p)| p == &self.dialog.port);
-                                    let btn_text =
-                                        sel.map(|i| port_options[i].0.clone()).unwrap_or_default();
-                                    let mut chosen = None;
-                                    egui::ComboBox::from_id_salt("port_combo")
-                                        .icon(combo_chevron)
-                                        .selected_text(btn_text)
-                                        .show_ui(ui, |ui| {
-                                            for (i, (disp, _)) in port_options.iter().enumerate() {
-                                                if ui.selectable_label(sel == Some(i), disp).clicked() {
-                                                    chosen = Some(i);
+            let first_frame = !self.dialog_shown;
+            let bg = self.theme.window_bg;
+            let dark = matches!(
+                crate::theme::normalize_skin(&self.cfg.skin),
+                crate::theme::Skin::Dark
+            );
+            // C# 客户区 380×500（Min 360×440、CanResize=True、ShowInTaskbar=False、
+            // WindowStartupLocation=CenterOwner）：用独立系统窗口复刻，标题栏负责拖动
+            // 与缩放；主窗口不再被 egui 客户区高度截断。
+            // 标题同 C# `$"{_sessionTitle ?? _sessionId} - Connection settings"`。
+            let title = format!(
+                "{} - Connection settings",
+                self.dialog_title.as_deref().unwrap_or("terminal")
+            );
+            let mut builder = egui::ViewportBuilder::default()
+                .with_title(title)
+                .with_inner_size([380.0, 500.0])
+                .with_min_inner_size([360.0, 440.0])
+                .with_resizable(true)
+                .with_taskbar(false);
+            if first_frame
+                && let Some(parent) = ctx.input(|i| i.viewport().outer_rect)
+            {
+                // 居中于主窗口；31 为系统标题栏高度估值（同 ssh_password）。
+                let pos = parent.center() - egui::vec2(380.0, 500.0 + 31.0) * 0.5;
+                builder = builder.with_position([pos.x.round(), pos.y.round()]);
+            }
+            ctx.show_viewport_immediate(
+                egui::ViewportId::from_hash_of("comtool_conn_settings"),
+                builder,
+                |ui, _class| {
+                    self.dialog_shown = true;
+                    if ui.input(|i| i.viewport().close_requested()) {
+                        open = false;
+                    }
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE.fill(bg))
+                        .show(ui, |ui| {
+                            // C# 对话框正文为纯黑（Fluent TextBlock 默认）与
+                            // #b3b3b3 占位；深色沿用主题文字色。
+                            ui.visuals_mut().override_text_color = Some(if dark {
+                                self.theme.window_text
+                            } else {
+                                egui::Color32::BLACK
+                            });
+                            ui.visuals_mut().weak_text_color = Some(if dark {
+                                self.theme.window_text
+                            } else {
+                                egui::Color32::from_rgb(0xb3, 0xb3, 0xb3)
+                            });
+                            ui.spacing_mut().interact_size.y = CONN_ROW_H;
+                            // C# 客户区原点：Grid Margin=12；底部 Close 固定右下（100×30，上距列表 10）。
+                            let full = ui.max_rect();
+                            let area = full.shrink(12.0);
+                            let close_rect = egui::Rect::from_min_size(
+                                egui::pos2(area.right() - 100.0, area.bottom() - 30.0),
+                                egui::vec2(100.0, 30.0),
+                            );
+                            let list_rect = egui::Rect::from_min_max(
+                                area.min,
+                                egui::pos2(area.right(), close_rect.top() - 10.0),
+                            );
+                            let mut list = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(list_rect)
+                                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                            );
+                            egui::ScrollArea::vertical()
+                                .id_salt("conn_settings_scroll")
+                                .auto_shrink([false, false])
+                                .show(&mut list, |ui| {
+                                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
+                                    group_box(ui, "Connection", |ui| {
+                                        with_field_style(ui, |ui| {
+                                            // Connection 类型（C# ConnectionTypeCombo，内容宽 76）。
+                                            let mode_labels =
+                                                ["Serial", "SSH", "Telnet", "TCP"];
+                                            let mode_idx = match self.dialog.mode {
+                                                DialogMode::Serial => 0,
+                                                DialogMode::Ssh => 1,
+                                                DialogMode::Telnet => 2,
+                                                DialogMode::Tcp => 3,
+                                            };
+                                            if let Some(i) = combo_box(
+                                                ui,
+                                                "conn_type",
+                                                egui::vec2(76.0, CONN_ROW_H),
+                                                mode_labels[mode_idx],
+                                                false,
+                                                &mode_labels,
+                                                Some(mode_idx),
+                                            ) {
+                                                self.dialog.mode = match i {
+                                                    1 => DialogMode::Ssh,
+                                                    2 => DialogMode::Telnet,
+                                                    3 => DialogMode::Tcp,
+                                                    _ => DialogMode::Serial,
+                                                };
+                                            }
+                                            ui.add_space(8.0);
+                                            match self.dialog.mode {
+                                                DialogMode::Serial => {
+                                                    // Port：C# PortCombo 无手动输入框；无端口显示占位。
+                                                    let port_sel = port_options
+                                                        .iter()
+                                                        .position(|(_, p)| p == &self.dialog.port);
+                                                    let port_text = port_sel
+                                                        .map(|i| port_options[i].0.clone())
+                                                        .unwrap_or_else(|| {
+                                                            // C# PlaceholderText：未选中任何端口时
+                                                            // 始终显示该占位（即使列表非空）。
+                                                            "No serial ports".to_string()
+                                                        });
+                                                    let port_weak = port_sel.is_none();
+                                                    let port_labels: Vec<&str> = port_options
+                                                        .iter()
+                                                        .map(|(disp, _)| disp.as_str())
+                                                        .collect();
+                                                    grid_row(ui, CONN_ROW_H, "Port", |ui| {
+                                                        if let Some(i) = combo_box(
+                                                            ui,
+                                                            "port_combo",
+                                                            egui::vec2(CONN_FIELD_W, CONN_ROW_H),
+                                                            &port_text,
+                                                            port_weak,
+                                                            &port_labels,
+                                                            port_sel,
+                                                        ) {
+                                                            self.dialog.port =
+                                                                port_options[i].1.clone();
+                                                            self.dialog.port_index = i;
+                                                        }
+                                                    });
+                                                    ui.add_space(CONN_ROW_GAP);
+                                                    grid_row(ui, CONN_ROW_H, "Baudrate", |ui| {
+                                                        editable_combo(
+                                                            ui,
+                                                            "baud_combo",
+                                                            &mut self.dialog.baud_text,
+                                                            BAUD_RATES,
+                                                            CONN_FIELD_W,
+                                                            CONN_ROW_H,
+                                                        );
+                                                        if let Ok(v) =
+                                                            self.dialog.baud_text.trim().parse()
+                                                        {
+                                                            self.dialog.baud = v;
+                                                        }
+                                                    });
+                                                    ui.add_space(CONN_ROW_GAP);
+                                                    grid_row(ui, CONN_ROW_H, "DataBytes", |ui| {
+                                                        let labels = ["5", "6", "7", "8"];
+                                                        let idx = (self.dialog.bytesize as usize)
+                                                            .saturating_sub(5)
+                                                            .min(3);
+                                                        if let Some(i) = combo_box(
+                                                            ui,
+                                                            "bytesize_combo",
+                                                            egui::vec2(
+                                                                CONN_FIELD_NARROW_W,
+                                                                CONN_ROW_H,
+                                                            ),
+                                                            labels[idx],
+                                                            false,
+                                                            &labels,
+                                                            Some(idx),
+                                                        ) {
+                                                            self.dialog.bytesize =
+                                                                [5, 6, 7, 8][i];
+                                                        }
+                                                    });
+                                                    ui.add_space(CONN_ROW_GAP);
+                                                    grid_row(ui, CONN_ROW_H, "Parity", |ui| {
+                                                        let labels = [
+                                                            "None", "Odd", "Even", "Mark", "Space",
+                                                        ];
+                                                        let idx = labels
+                                                            .iter()
+                                                            .position(|p| *p == self.dialog.parity)
+                                                            .unwrap_or(0);
+                                                        if let Some(i) = combo_box(
+                                                            ui,
+                                                            "parity_combo",
+                                                            egui::vec2(
+                                                                CONN_FIELD_NARROW_W,
+                                                                CONN_ROW_H,
+                                                            ),
+                                                            labels[idx],
+                                                            false,
+                                                            &labels,
+                                                            Some(idx),
+                                                        ) {
+                                                            self.dialog.parity =
+                                                                labels[i].to_string();
+                                                        }
+                                                    });
+                                                    ui.add_space(CONN_ROW_GAP);
+                                                    grid_row(ui, CONN_ROW_H, "Stopbits", |ui| {
+                                                        let labels = ["1", "1.5", "2"];
+                                                        let idx = labels
+                                                            .iter()
+                                                            .position(|s| *s == self.dialog.stopbits)
+                                                            .unwrap_or(0);
+                                                        if let Some(i) = combo_box(
+                                                            ui,
+                                                            "stopbits_combo",
+                                                            egui::vec2(
+                                                                CONN_FIELD_NARROW_W,
+                                                                CONN_ROW_H,
+                                                            ),
+                                                            labels[idx],
+                                                            false,
+                                                            &labels,
+                                                            Some(idx),
+                                                        ) {
+                                                            self.dialog.stopbits =
+                                                                labels[i].to_string();
+                                                        }
+                                                    });
+                                                    ui.add_space(CONN_ROW_GAP);
+                                                    grid_row(ui, CONN_ROW_H, "Flow control", |ui| {
+                                                        let labels = [
+                                                            "None",
+                                                            "XON/XOFF",
+                                                            "RTS/CTS",
+                                                            "DSR/DTR",
+                                                        ];
+                                                        let idx = labels
+                                                            .iter()
+                                                            .position(|f| {
+                                                                *f == self.dialog.flowcontrol
+                                                            })
+                                                            .unwrap_or(0);
+                                                        if let Some(i) = combo_box(
+                                                            ui,
+                                                            "flow_combo",
+                                                            egui::vec2(CONN_FIELD_W, CONN_ROW_H),
+                                                            labels[idx],
+                                                            false,
+                                                            &labels,
+                                                            Some(idx),
+                                                        ) {
+                                                            self.dialog.flowcontrol =
+                                                                labels[i].to_string();
+                                                        }
+                                                    });
+                                                    ui.add_space(CONN_ROW_GAP);
+                                                    // C# rts/dtr 复选框行（Fluent 行高 32，框 18 居中）。
+                                                    ui.horizontal(|ui| {
+                                                        ui.spacing_mut().item_spacing.x = 18.0;
+                                                        checkbox_row(ui, &mut self.dialog.rts, "rts");
+                                                        checkbox_row(ui, &mut self.dialog.dtr, "dtr");
+                                                    });
+                                                    ui.add_space(CONN_ROW_GAP);
+                                                }
+                                                DialogMode::Ssh => {
+                                                    grid_row(ui, CONN_TEXT_H, "Host", |ui| {
+                                                        ui.add_sized(
+                                                            [CONN_FIELD_W, CONN_TEXT_H],
+                                                            egui::TextEdit::singleline(
+                                                                &mut self.dialog.host,
+                                                            ),
+                                                        );
+                                                    });
+                                                    ui.add_space(CONN_ROW_GAP);
+                                                    grid_row(ui, CONN_TEXT_H, "Port", |ui| {
+                                                        ui.add_sized(
+                                                            [CONN_FIELD_W, CONN_TEXT_H],
+                                                            egui::TextEdit::singleline(
+                                                                &mut self.dialog.ssh_port,
+                                                            ),
+                                                        );
+                                                    });
+                                                    ui.add_space(CONN_ROW_GAP);
+                                                    grid_row(ui, CONN_TEXT_H, "User", |ui| {
+                                                        ui.add_sized(
+                                                            [CONN_FIELD_W, CONN_TEXT_H],
+                                                            egui::TextEdit::singleline(
+                                                                &mut self.dialog.user,
+                                                            ),
+                                                        );
+                                                    });
+                                                    ui.add_space(CONN_ROW_GAP);
+                                                    grid_row(ui, CONN_TEXT_H, "Alias", |ui| {
+                                                        ui.add_sized(
+                                                            [CONN_FIELD_W, CONN_TEXT_H],
+                                                            egui::TextEdit::singleline(
+                                                                &mut self.dialog.alias,
+                                                            ),
+                                                        );
+                                                    });
+                                                    ui.add_space(CONN_ROW_GAP);
+                                                    grid_row(ui, CONN_TEXT_H, "Key file", |ui| {
+                                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                                        ui.add_sized(
+                                                            [CONN_FIELD_W - 34.0, CONN_TEXT_H],
+                                                            egui::TextEdit::singleline(
+                                                                &mut self.dialog.keyfile,
+                                                            ),
+                                                        );
+                                                        // C# `KeyFileBrowseButton`：30×28、FA f141「…」，
+                                                        // 与文本框间距 4，合计占满 155 字段列。
+                                                        ui.spacing_mut().interact_size =
+                                                            egui::vec2(30.0, CONN_TEXT_H);
+                                                        let browse = ui.add_sized(
+                                                            [30.0, CONN_TEXT_H],
+                                                            egui::Button::new(
+                                                                egui::RichText::new('\u{f141}').font(
+                                                                    egui::FontId::new(
+                                                                        14.0,
+                                                                        egui::FontFamily::Name(
+                                                                            crate::fonts::FA_FAMILY.into(),
+                                                                        ),
+                                                                    ),
+                                                                ),
+                                                            ),
+                                                        );
+                                                        if browse
+                                                            .on_hover_text(
+                                                                "Browse for SSH key file",
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            #[cfg(windows)]
+                                                            if let Some(path) =
+                                                                rfd::FileDialog::new()
+                                                                    .set_title("Select SSH key")
+                                                                    .pick_file()
+                                                            {
+                                                                self.dialog.keyfile =
+                                                                    path.display().to_string();
+                                                            }
+                                                        }
+                                                    });
+                                                    ui.add_space(CONN_ROW_GAP);
+                                                    grid_row(ui, CONN_TEXT_H, "Password", |ui| {
+                                                        ui.add_sized(
+                                                            [CONN_FIELD_W, CONN_TEXT_H],
+                                                            egui::TextEdit::singleline(
+                                                                &mut self.dialog.password,
+                                                            )
+                                                            .password(true),
+                                                        );
+                                                    });
+                                                    ui.add_space(CONN_ROW_GAP);
+                                                    grid_row(ui, CONN_ROW_H, "", |ui| {
+                                                        checkbox_row(
+                                                            ui,
+                                                            &mut self.dialog.remember_password,
+                                                            "Remember password",
+                                                        );
+                                                    });
+                                                    ui.add_space(CONN_ROW_GAP);
+                                                }
+                                                DialogMode::Telnet => {
+                                                    grid_row(ui, CONN_TEXT_H, "Host", |ui| {
+                                                        ui.add_sized(
+                                                            [CONN_FIELD_W, CONN_TEXT_H],
+                                                            egui::TextEdit::singleline(
+                                                                &mut self.dialog.host,
+                                                            ),
+                                                        );
+                                                    });
+                                                    ui.add_space(CONN_ROW_GAP);
+                                                    grid_row(ui, CONN_TEXT_H, "Port", |ui| {
+                                                        ui.add_sized(
+                                                            [CONN_FIELD_W, CONN_TEXT_H],
+                                                            egui::TextEdit::singleline(
+                                                                &mut self.dialog.telnet_port,
+                                                            ),
+                                                        );
+                                                    });
+                                                    ui.add_space(CONN_ROW_GAP);
+                                                    grid_row(ui, CONN_TEXT_H, "User", |ui| {
+                                                        ui.add_sized(
+                                                            [CONN_FIELD_W, CONN_TEXT_H],
+                                                            egui::TextEdit::singleline(
+                                                                &mut self.dialog.user,
+                                                            ),
+                                                        );
+                                                    });
+                                                    ui.add_space(CONN_ROW_GAP);
+                                                    grid_row(ui, CONN_TEXT_H, "Alias", |ui| {
+                                                        ui.add_sized(
+                                                            [CONN_FIELD_W, CONN_TEXT_H],
+                                                            egui::TextEdit::singleline(
+                                                                &mut self.dialog.alias,
+                                                            ),
+                                                        );
+                                                    });
+                                                    ui.add_space(CONN_ROW_GAP);
+                                                    grid_row(ui, CONN_TEXT_H, "Password", |ui| {
+                                                        ui.add_sized(
+                                                            [CONN_FIELD_W, CONN_TEXT_H],
+                                                            egui::TextEdit::singleline(
+                                                                &mut self.dialog.password,
+                                                            )
+                                                            .password(true),
+                                                        );
+                                                    });
+                                                    ui.add_space(CONN_ROW_GAP);
+                                                    grid_row(ui, CONN_ROW_H, "", |ui| {
+                                                        checkbox_row(
+                                                            ui,
+                                                            &mut self.dialog.remember_password,
+                                                            "Remember password",
+                                                        );
+                                                    });
+                                                    ui.add_space(CONN_ROW_GAP);
+                                                    ui.label(
+                                                        egui::RichText::new(
+                                                            "Auto-login sends credentials only when a login prompt appears.",
+                                                        )
+                                                        .size(10.0)
+                                                        .weak(),
+                                                    );
+                                                    ui.add_space(CONN_ROW_GAP);
+                                                }
+                                                DialogMode::Tcp => {
+                                                    let is_server =
+                                                        self.dialog.tcp_mode == "server";
+                                                    grid_row(ui, CONN_ROW_H, "Mode", |ui| {
+                                                        let labels = ["Client", "Server"];
+                                                        let idx = usize::from(is_server);
+                                                        if let Some(i) = combo_box(
+                                                            ui,
+                                                            "tcp_mode",
+                                                            egui::vec2(CONN_FIELD_W, CONN_ROW_H),
+                                                            labels[idx],
+                                                            false,
+                                                            &labels,
+                                                            Some(idx),
+                                                        ) {
+                                                            self.dialog.tcp_mode = if i == 1 {
+                                                                "server".to_string()
+                                                            } else {
+                                                                "client".to_string()
+                                                            };
+                                                        }
+                                                    });
+                                                    ui.add_space(CONN_ROW_GAP);
+                                                    if is_server {
+                                                        grid_row(ui, CONN_TEXT_H, "Port", |ui| {
+                                                            ui.add_sized(
+                                                                [CONN_FIELD_W, CONN_TEXT_H],
+                                                                egui::TextEdit::singleline(
+                                                                    &mut self.dialog.tcp_port,
+                                                                ),
+                                                            );
+                                                        });
+                                                        ui.add_space(CONN_ROW_GAP);
+                                                    } else {
+                                                        grid_row(ui, CONN_TEXT_H, "Target", |ui| {
+                                                            ui.add_sized(
+                                                                [CONN_FIELD_W, CONN_TEXT_H],
+                                                                egui::TextEdit::singleline(
+                                                                    &mut self.dialog.tcp_target,
+                                                                ),
+                                                            );
+                                                        });
+                                                        ui.add_space(CONN_ROW_GAP);
+                                                        grid_row(
+                                                            ui,
+                                                            CONN_ROW_H,
+                                                            "Auto reconnect",
+                                                            |ui| {
+                                                                checkbox_row(
+                                                                    ui,
+                                                                    &mut self.dialog
+                                                                        .tcp_auto_reconnect,
+                                                                    "Enable",
+                                                                );
+                                                            },
+                                                        );
+                                                        ui.add_space(CONN_ROW_GAP);
+                                                        grid_row(
+                                                            ui,
+                                                            CONN_TEXT_H,
+                                                            "Interval (s)",
+                                                            |ui| {
+                                                                ui.add_sized(
+                                                                    [CONN_FIELD_W, CONN_TEXT_H],
+                                                                    egui::TextEdit::singleline(
+                                                                        &mut self.dialog
+                                                                            .tcp_interval,
+                                                                    ),
+                                                                );
+                                                            },
+                                                        );
+                                                        ui.add_space(CONN_ROW_GAP);
+                                                    }
                                                 }
                                             }
                                         });
-                                    if let Some(i) = chosen {
-                                        self.dialog.port = port_options[i].1.clone();
-                                        self.dialog.port_index = i;
-                                    }
-                                }
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.dialog.port)
-                                        .desired_width(FIELD_W),
-                                );
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label("Baudrate");
-                                ui.add(
-                                    egui::DragValue::new(&mut self.dialog.baud)
-                                        .range(1..=2_000_000),
-                                );
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label("DataBytes");
-                                for b in [5u8, 6, 7, 8] {
-                                    ui.selectable_value(&mut self.dialog.bytesize, b, format!("{b}"));
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label("Parity");
-                                for p in ["None", "Odd", "Even", "Mark", "Space"] {
-                                    ui.selectable_value(&mut self.dialog.parity, p.to_string(), p);
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label("Stopbits");
-                                for s in ["1", "1.5", "2"] {
-                                    ui.selectable_value(&mut self.dialog.stopbits, s.to_string(), s);
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label("Flow control");
-                                for f in ["None", "XON/XOFF", "RTS/CTS", "DSR/DTR"] {
-                                    ui.selectable_value(
-                                        &mut self.dialog.flowcontrol,
-                                        f.to_string(),
-                                        f,
-                                    );
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                checkbox_row(ui, &mut self.dialog.rts, "rts");
-                                checkbox_row(ui, &mut self.dialog.dtr, "dtr");
-                            });
-                        }
-                        DialogMode::Ssh => {
-                            ui.horizontal(|ui| {
-                                ui.label("Host");
-                                ui.add(egui::TextEdit::singleline(&mut self.dialog.host).desired_width(FIELD_W));
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label("Port");
-                                ui.add(egui::TextEdit::singleline(&mut self.dialog.ssh_port).desired_width(FIELD_W));
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label("User");
-                                ui.add(egui::TextEdit::singleline(&mut self.dialog.user).desired_width(FIELD_W));
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label("Alias");
-                                ui.add(egui::TextEdit::singleline(&mut self.dialog.alias).desired_width(FIELD_W));
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label("Key file");
-                                ui.add(egui::TextEdit::singleline(&mut self.dialog.keyfile).desired_width(FIELD_W));
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label("Password");
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.dialog.password)
-                                        .password(true)
-                                        .desired_width(FIELD_W),
-                                );
-                            });
-                            checkbox_row(
-                                ui,
-                                &mut self.dialog.remember_password,
-                                "Remember password",
-                            );
-                        }
-                        DialogMode::Telnet => {
-                            ui.horizontal(|ui| {
-                                ui.label("Host");
-                                ui.add(egui::TextEdit::singleline(&mut self.dialog.host).desired_width(FIELD_W));
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label("Port");
-                                ui.add(egui::TextEdit::singleline(&mut self.dialog.telnet_port).desired_width(FIELD_W));
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label("User");
-                                ui.add(egui::TextEdit::singleline(&mut self.dialog.user).desired_width(FIELD_W));
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label("Alias");
-                                ui.add(egui::TextEdit::singleline(&mut self.dialog.alias).desired_width(FIELD_W));
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label("Password");
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.dialog.password)
-                                        .password(true)
-                                        .desired_width(FIELD_W),
-                                );
-                            });
-                            checkbox_row(
-                                ui,
-                                &mut self.dialog.remember_password,
-                                "Remember password",
-                            );
-                            ui.label(
-                                egui::RichText::new(
-                                    "Auto-login sends credentials only when a login prompt appears.",
-                                )
-                                .small()
-                                .weak(),
-                            );
-                        }
-                        DialogMode::Tcp => {
-                            let is_server = self.dialog.tcp_mode == "server";
-                            ui.horizontal(|ui| {
-                                ui.label("Mode");
-                                egui::ComboBox::from_id_salt("tcp_mode")
-                                    .icon(combo_chevron)
-                                    .selected_text(if is_server { "Server" } else { "Client" })
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(
-                                            &mut self.dialog.tcp_mode,
-                                            "client".to_string(),
-                                            "Client",
-                                        );
-                                        ui.selectable_value(
-                                            &mut self.dialog.tcp_mode,
-                                            "server".to_string(),
-                                            "Server",
-                                        );
+                                        if let Some(err) = &self.dialog.error {
+                                            ui.label(egui::RichText::new(err).color(self.theme.danger));
+                                            ui.add_space(CONN_ROW_GAP);
+                                        }
+                                        // C# SerialOpenButton：通栏 30px 蓝色 OPEN，圆角 4、无边框。
+                                        let open_btn = egui::Button::new(
+                                            egui::RichText::new("OPEN").color(egui::Color32::WHITE),
+                                        )
+                                        .fill(self.theme.open_btn)
+                                        .stroke(egui::Stroke::NONE)
+                                        .corner_radius(4.0);
+                                        // egui 按钮高度下限取 `spacing.interact_size.y`，
+                                        // 本对话框内容区为 32；临时改 30 才能得到 C# 的 30px。
+                                        ui.spacing_mut().interact_size.y = 30.0;
+                                        if ui
+                                            .add_sized([ui.available_width(), 30.0], open_btn)
+                                            .clicked()
+                                        {
+                                            self.dialog.error = None;
+                                            self.do_connect();
+                                        }
                                     });
-                            });
-                            if is_server {
-                                ui.horizontal(|ui| {
-                                    ui.label("Port");
-                                    ui.add(egui::TextEdit::singleline(&mut self.dialog.tcp_port).desired_width(FIELD_W));
                                 });
-                            } else {
-                                ui.horizontal(|ui| {
-                                    ui.label("Target");
-                                    ui.add(egui::TextEdit::singleline(&mut self.dialog.tcp_target).desired_width(FIELD_W));
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.label("Auto reconnect");
-                                    checkbox_row(ui, &mut self.dialog.tcp_auto_reconnect, "Enable");
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.label("Interval (s)");
-                                    ui.add(egui::TextEdit::singleline(&mut self.dialog.tcp_interval).desired_width(FIELD_W));
-                                });
+                            // C# CloseButton：100×30、右下、圆角 4、蓝底白字。
+                            // 同样把按钮高度下限收到 30（此处位于滚动区外层的 ui）。
+                            ui.spacing_mut().interact_size.y = 30.0;
+                            let close = ui.place(
+                                close_rect,
+                                egui::Button::new(
+                                    egui::RichText::new("✕  Close").color(egui::Color32::WHITE),
+                                )
+                                .fill(self.theme.open_btn)
+                                .stroke(egui::Stroke::NONE)
+                                .corner_radius(4.0),
+                            );
+                            if close.clicked() {
+                                open = false;
                             }
-                        }
-                    }
-                    });
-                    if let Some(err) = &self.dialog.error {
-                        ui.label(egui::RichText::new(err).color(self.theme.danger));
-                    }
-                    ui.separator();
-                    // C# ConnectionSettingsWindow：单个通栏蓝色 OPEN 按钮 + 底部「✕  Close」
-                    let open_btn = egui::Button::new(
-                        egui::RichText::new("OPEN").color(egui::Color32::WHITE),
-                    )
-                    .fill(self.theme.open_btn);
-                    if ui
-                        .add_sized([ui.available_width(), 28.0], open_btn)
-                        .clicked()
-                    {
-                        self.dialog.error = None;
-                        self.do_connect();
-                    }
-                    if ui.button("✕  Close").clicked() {
-                        open = false;
-                    }
-                });
+                        });
+                },
+            );
             if !open {
                 self.dialog_open = false;
             }
+            if !self.dialog_open {
+                self.dialog_shown = false;
+                self.dialog_title = None;
+            }
         }
+
         // ── SSH 密码重输（C# `SshPasswordDialog`，T34）：独立视口 + 主窗模态遮罩 ──
         if self.ssh_prompt.is_some() {
             crate::macro_ui::block_background(&ctx, "ssh_password_backdrop");
@@ -4352,6 +4685,80 @@ impl ComtoolApp {
         // ── 移除会话确认（M2-WP1 T4，C# `ConfirmDialog` 像素对齐，T33）──
         crate::confirm::draw(self, &ctx);
     }
+}
+
+/// C# `GroupBox` 外观：1px `#666666` 圆角 4 边框，标题 12px 压在左上顶边。
+/// 边框顶端比控件顶高 10px，内容区内缩 14px（与 C# 截图像素一致）。
+fn group_box(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let width = ui.available_width();
+    let left = ui.cursor().left();
+    let top = ui.cursor().top();
+    let border_top = top + 10.0;
+    let mut inner = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(egui::Rect::from_min_size(
+                egui::pos2(left + 14.0, border_top + 18.0),
+                egui::vec2(width - 28.0, ui.available_height()),
+            ))
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    add(&mut inner);
+    let content_bottom = inner.min_rect().bottom();
+    let border = egui::Rect::from_min_max(
+        egui::pos2(left, border_top),
+        egui::pos2(left + width, content_bottom + 14.0),
+    );
+    ui.advance_cursor_after_rect(egui::Rect::from_min_max(
+        egui::pos2(left, top),
+        egui::pos2(left + width, border.bottom()),
+    ));
+    let painter = ui.painter();
+    painter.rect_stroke(
+        border,
+        4.0,
+        egui::Stroke::new(1.0, crate::field_style::FIELD_BORDER),
+        egui::StrokeKind::Inside,
+    );
+    let color = ui.visuals().text_color();
+    let bg = ui.visuals().window_fill;
+    let galley = painter.layout_no_wrap(title.to_owned(), egui::FontId::proportional(16.0), color);
+    let pos = egui::pos2(border.left() + 9.0, border_top - galley.size().y * 0.5);
+    // 标题压住顶边：只擦掉标题文字覆盖的那一段顶边（C# 保留左圆角与左边框），
+    // 再落字。
+    painter.rect_filled(
+        egui::Rect::from_min_max(
+            egui::pos2(border.left() + 7.0, border_top - 9.0),
+            egui::pos2(pos.x + galley.size().x + 6.0, border_top + 6.0),
+        ),
+        0.0,
+        bg,
+    );
+    painter.galley(pos, galley, color);
+}
+
+/// 标签 + 字段两列行，标签列占 100px（加默认 8px 间距 = C# 的 108px 列宽）。
+fn grid_row(ui: &mut egui::Ui, row_h: f32, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        // 标签列必须占满宽度：`allocate_ui_with_layout` 会按内容收缩，
+        // 导致字段列跟着标签文字宽度浮动。这里直接占位后自绘左对齐文字。
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(CONN_LABEL_W, row_h),
+            egui::Sense::hover(),
+        );
+        if !label.is_empty() {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let color = ui.visuals().text_color();
+            let galley = ui
+                .painter()
+                .layout_no_wrap(label.to_owned(), font, color);
+            ui.painter().galley(
+                egui::pos2(rect.left(), rect.center().y - galley.size().y * 0.5 - 1.0),
+                galley,
+                color,
+            );
+        }
+        add(ui);
+    });
 }
 
 /// TCP 服务端 tab 顶部的客户端条（C# 放在会话设置对话框，Rust 移到 tab 内，
@@ -4810,6 +5217,43 @@ mod tests {
         // 28px 按钮在 32px 行内居中 → 上沿 291.33（C# 实测 291）。
         let btn_top = rows[2].center().y - EMPTY_BTN_SIZE / 2.0;
         assert!((btn_top - 291.333).abs() < 0.01);
+    }
+
+    #[test]
+    fn conn_dialog_geometry_matches_csharp() {
+        // 出处：avalonia/src/COMTool.App/Views/ConnectionSettingsWindow.axaml
+        // （Width=380 Height=500 Margin=12、内容列 108/*、字段 155/67、
+        // TextBox 28、按钮 30）与 cs-ref-r50-dialog.png 像素实测。
+        assert_eq!(CONN_FIELD_W, 155.0);
+        assert_eq!(CONN_FIELD_NARROW_W, 67.0);
+        // 标签列 100 + 水平项间距 8 = C# Grid 第 0 列 108，字段列从 x=134 起。
+        assert_eq!(CONN_LABEL_W + 8.0, 108.0);
+        assert_eq!(CONN_ROW_H, 32.0);
+        assert_eq!(CONN_TEXT_H, 28.0);
+        assert_eq!(CONN_ROW_GAP, 6.0);
+        // C# KeyFileBox：字段列 155 − 浏览按钮 30 − 间距 4 = 121。
+        assert_eq!(CONN_FIELD_W - 30.0 - 4.0, 121.0);
+        // C# CloseButton：100×30，客户区右下角留 12px 边距。
+        let client = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(380.0, 500.0));
+        let area = client.shrink(12.0);
+        let close = egui::Rect::from_min_size(
+            egui::pos2(area.right() - 100.0, area.bottom() - 30.0),
+            egui::vec2(100.0, 30.0),
+        );
+        assert_eq!(close, egui::Rect::from_min_size(
+            egui::pos2(268.0, 458.0),
+            egui::vec2(100.0, 30.0)
+        ));
+    }
+
+    #[test]
+    fn edit_session_sets_window_title_like_csharp() {
+        // C# `Title = $"{_sessionTitle ?? _sessionId} - Connection settings"`。
+        let (mut app, _dir) = test_app();
+        app.edit_session(SessionKind::Serial, "/dev/ttyusb0");
+        assert_eq!(app.dialog_title.as_deref(), Some("RK3588"));
+        app.edit_session(SessionKind::Ssh, "root@10.0.0.5:22");
+        assert_eq!(app.dialog_title.as_deref(), Some("rk3588"));
     }
 
     #[test]
