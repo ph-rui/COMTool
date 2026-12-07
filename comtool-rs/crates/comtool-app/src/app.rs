@@ -4232,6 +4232,10 @@ impl ComtoolApp {
                                                 };
                                             }
                                             ui.add_space(8.0);
+                                            // C# 各面板的 TextBox 为 Height=28，而 Fluent
+                                            // ComboBox 为 32；下拉框用 allocate_exact_size 固定
+                                            // 32，文本框行则按 28 排版（行距 6 后步进 34）。
+                                            ui.spacing_mut().interact_size.y = CONN_TEXT_H;
                                             match self.dialog.mode {
                                                 DialogMode::Serial => {
                                                     // Port：C# PortCombo 无手动输入框；无端口显示占位。
@@ -4379,18 +4383,21 @@ impl ComtoolApp {
                                                         }
                                                     });
                                                     ui.add_space(CONN_ROW_GAP);
-                                                    // C# rts/dtr 复选框行（Fluent 行高 32，框 18 居中）。
+                                                    // C# rts/dtr 复选框行（Fluent 行高 32，框 20 居中）。
+                                                    ui.spacing_mut().interact_size.y = CONN_ROW_H;
                                                     ui.horizontal(|ui| {
                                                         ui.spacing_mut().item_spacing.x = 18.0;
                                                         checkbox_row(ui, &mut self.dialog.rts, "rts");
                                                         checkbox_row(ui, &mut self.dialog.dtr, "dtr");
                                                     });
+                                                    ui.spacing_mut().interact_size.y = CONN_TEXT_H;
                                                     ui.add_space(CONN_ROW_GAP);
                                                 }
                                                 DialogMode::Ssh => {
                                                     grid_row(ui, CONN_TEXT_H, "Host", |ui| {
-                                                        ui.add_sized(
-                                                            [CONN_FIELD_W, CONN_TEXT_H],
+                                                        add_conn_text(
+                                                            ui,
+                                                            CONN_FIELD_W,
                                                             egui::TextEdit::singleline(
                                                                 &mut self.dialog.host,
                                                             ),
@@ -4398,8 +4405,9 @@ impl ComtoolApp {
                                                     });
                                                     ui.add_space(CONN_ROW_GAP);
                                                     grid_row(ui, CONN_TEXT_H, "Port", |ui| {
-                                                        ui.add_sized(
-                                                            [CONN_FIELD_W, CONN_TEXT_H],
+                                                        add_conn_text(
+                                                            ui,
+                                                            CONN_FIELD_W,
                                                             egui::TextEdit::singleline(
                                                                 &mut self.dialog.ssh_port,
                                                             ),
@@ -4407,8 +4415,9 @@ impl ComtoolApp {
                                                     });
                                                     ui.add_space(CONN_ROW_GAP);
                                                     grid_row(ui, CONN_TEXT_H, "User", |ui| {
-                                                        ui.add_sized(
-                                                            [CONN_FIELD_W, CONN_TEXT_H],
+                                                        add_conn_text(
+                                                            ui,
+                                                            CONN_FIELD_W,
                                                             egui::TextEdit::singleline(
                                                                 &mut self.dialog.user,
                                                             ),
@@ -4416,8 +4425,9 @@ impl ComtoolApp {
                                                     });
                                                     ui.add_space(CONN_ROW_GAP);
                                                     grid_row(ui, CONN_TEXT_H, "Alias", |ui| {
-                                                        ui.add_sized(
-                                                            [CONN_FIELD_W, CONN_TEXT_H],
+                                                        add_conn_text(
+                                                            ui,
+                                                            CONN_FIELD_W,
                                                             egui::TextEdit::singleline(
                                                                 &mut self.dialog.alias,
                                                             ),
@@ -4426,8 +4436,9 @@ impl ComtoolApp {
                                                     ui.add_space(CONN_ROW_GAP);
                                                     grid_row(ui, CONN_TEXT_H, "Key file", |ui| {
                                                         ui.spacing_mut().item_spacing.x = 4.0;
-                                                        ui.add_sized(
-                                                            [CONN_FIELD_W - 34.0, CONN_TEXT_H],
+                                                        add_conn_text(
+                                                            ui,
+                                                            CONN_FIELD_W - 34.0,
                                                             egui::TextEdit::singleline(
                                                                 &mut self.dialog.keyfile,
                                                             ),
@@ -4468,8 +4479,9 @@ impl ComtoolApp {
                                                     });
                                                     ui.add_space(CONN_ROW_GAP);
                                                     grid_row(ui, CONN_TEXT_H, "Password", |ui| {
-                                                        ui.add_sized(
-                                                            [CONN_FIELD_W, CONN_TEXT_H],
+                                                        add_conn_text(
+                                                            ui,
+                                                            CONN_FIELD_W,
                                                             egui::TextEdit::singleline(
                                                                 &mut self.dialog.password,
                                                             )
@@ -4488,8 +4500,9 @@ impl ComtoolApp {
                                                 }
                                                 DialogMode::Telnet => {
                                                     grid_row(ui, CONN_TEXT_H, "Host", |ui| {
-                                                        ui.add_sized(
-                                                            [CONN_FIELD_W, CONN_TEXT_H],
+                                                        add_conn_text(
+                                                            ui,
+                                                            CONN_FIELD_W,
                                                             egui::TextEdit::singleline(
                                                                 &mut self.dialog.host,
                                                             ),
@@ -4497,8 +4510,9 @@ impl ComtoolApp {
                                                     });
                                                     ui.add_space(CONN_ROW_GAP);
                                                     grid_row(ui, CONN_TEXT_H, "Port", |ui| {
-                                                        ui.add_sized(
-                                                            [CONN_FIELD_W, CONN_TEXT_H],
+                                                        add_conn_text(
+                                                            ui,
+                                                            CONN_FIELD_W,
                                                             egui::TextEdit::singleline(
                                                                 &mut self.dialog.telnet_port,
                                                             ),
@@ -4506,8 +4520,9 @@ impl ComtoolApp {
                                                     });
                                                     ui.add_space(CONN_ROW_GAP);
                                                     grid_row(ui, CONN_TEXT_H, "User", |ui| {
-                                                        ui.add_sized(
-                                                            [CONN_FIELD_W, CONN_TEXT_H],
+                                                        add_conn_text(
+                                                            ui,
+                                                            CONN_FIELD_W,
                                                             egui::TextEdit::singleline(
                                                                 &mut self.dialog.user,
                                                             ),
@@ -4515,8 +4530,9 @@ impl ComtoolApp {
                                                     });
                                                     ui.add_space(CONN_ROW_GAP);
                                                     grid_row(ui, CONN_TEXT_H, "Alias", |ui| {
-                                                        ui.add_sized(
-                                                            [CONN_FIELD_W, CONN_TEXT_H],
+                                                        add_conn_text(
+                                                            ui,
+                                                            CONN_FIELD_W,
                                                             egui::TextEdit::singleline(
                                                                 &mut self.dialog.alias,
                                                             ),
@@ -4524,8 +4540,9 @@ impl ComtoolApp {
                                                     });
                                                     ui.add_space(CONN_ROW_GAP);
                                                     grid_row(ui, CONN_TEXT_H, "Password", |ui| {
-                                                        ui.add_sized(
-                                                            [CONN_FIELD_W, CONN_TEXT_H],
+                                                        add_conn_text(
+                                                            ui,
+                                                            CONN_FIELD_W,
                                                             egui::TextEdit::singleline(
                                                                 &mut self.dialog.password,
                                                             )
@@ -4575,8 +4592,9 @@ impl ComtoolApp {
                                                     ui.add_space(CONN_ROW_GAP);
                                                     if is_server {
                                                         grid_row(ui, CONN_TEXT_H, "Port", |ui| {
-                                                            ui.add_sized(
-                                                                [CONN_FIELD_W, CONN_TEXT_H],
+                                                            add_conn_text(
+                                                                ui,
+                                                                CONN_FIELD_W,
                                                                 egui::TextEdit::singleline(
                                                                     &mut self.dialog.tcp_port,
                                                                 ),
@@ -4585,8 +4603,9 @@ impl ComtoolApp {
                                                         ui.add_space(CONN_ROW_GAP);
                                                     } else {
                                                         grid_row(ui, CONN_TEXT_H, "Target", |ui| {
-                                                            ui.add_sized(
-                                                                [CONN_FIELD_W, CONN_TEXT_H],
+                                                            add_conn_text(
+                                                                ui,
+                                                                CONN_FIELD_W,
                                                                 egui::TextEdit::singleline(
                                                                     &mut self.dialog.tcp_target,
                                                                 ),
@@ -4612,8 +4631,9 @@ impl ComtoolApp {
                                                             CONN_TEXT_H,
                                                             "Interval (s)",
                                                             |ui| {
-                                                                ui.add_sized(
-                                                                    [CONN_FIELD_W, CONN_TEXT_H],
+                                                                add_conn_text(
+                                                                    ui,
+                                                                    CONN_FIELD_W,
                                                                     egui::TextEdit::singleline(
                                                                         &mut self.dialog
                                                                             .tcp_interval,
@@ -4734,6 +4754,24 @@ fn group_box(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
         bg,
     );
     painter.galley(pos, galley, color);
+}
+
+/// 连接对话框的单行文本框（C# `TextBox Height="28"`）：egui 的 TextEdit
+/// 最小高度取 `spacing.interact_size.y`，会被下拉框的 32 撑高 4px；
+/// 放置期间固定为 28，并让文字在框内垂直居中（C# Fluent 默认）。
+fn add_conn_text(
+    ui: &mut egui::Ui,
+    width: f32,
+    edit: egui::TextEdit<'_>,
+) -> egui::Response {
+    let prev = ui.spacing().interact_size.y;
+    ui.spacing_mut().interact_size.y = CONN_TEXT_H;
+    let response = ui.add_sized(
+        [width, CONN_TEXT_H],
+        edit.align(egui::Align2::LEFT_CENTER),
+    );
+    ui.spacing_mut().interact_size.y = prev;
+    response
 }
 
 /// 标签 + 字段两列行，标签列占 100px（加默认 8px 间距 = C# 的 108px 列宽）。
@@ -5244,6 +5282,44 @@ mod tests {
             egui::pos2(268.0, 458.0),
             egui::vec2(100.0, 30.0)
         ));
+    }
+
+    #[test]
+    fn conn_text_edit_matches_csharp_height() {
+        // C# 连接设置 SSH/TCP/Telnet 页的 TextBox 为 Height=28；egui 的
+        // TextEdit 会把 28 撑到 interact_size.y（本对话框 32），本用例锁定 28。
+        let ctx = egui::Context::default();
+        crate::fonts::install_ui_fonts(
+            &ctx,
+            &comtool_term::FontSet::load_system().expect("字体加载失败"),
+        );
+        let mut value = "22".to_string();
+        let mut rect = egui::Rect::NOTHING;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(380.0, 500.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                ui.spacing_mut().interact_size.y = CONN_ROW_H;
+                let response = super::add_conn_text(
+                    ui,
+                    CONN_FIELD_W,
+                    egui::TextEdit::singleline(&mut value),
+                );
+                rect = response.rect;
+            },
+        );
+        output.textures_delta.clear();
+        assert!(
+            (rect.height() - CONN_TEXT_H).abs() < 0.01,
+            "文本框高 {}",
+            rect.height()
+        );
+        assert!((rect.width() - CONN_FIELD_W).abs() < 0.01);
     }
 
     #[test]
