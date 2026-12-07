@@ -1,4 +1,4 @@
-# UI 原生修复残余项对齐（T18–T34）
+# UI 原生修复残余项对齐（T18–T35）
 
 处理 UI 原生修复报告 §7 中仍可由代码对齐的差异：侧栏串口列表过滤、文本输入框
 聚焦边框、终端菜单（尺寸、行高、配色与子菜单箭头）、两个模态对话框的行高/尺寸
@@ -11,7 +11,8 @@ T28 接通终端「终端显示」子菜单与 16px 滚动条，T29 接通终端
 T31 接通 RTF 复制与打印（Win32 `CF_RTF`、PowerShell 系统打印对话框），
 T32 按 C# 客户端像素坐标重排网络扫描与端口扫描窗口，T33 按 C# `ConfirmDialog`
 重绘移除会话确认框并补齐四段文案与密码备注，T34 按 C# `SshPasswordDialog`
-把 SSH 密码框改为独立视口并补齐 `●` 掩码与 Remember/写盘路径。
+把 SSH 密码框改为独立视口并补齐 `●` 掩码与 Remember/写盘路径，T35 增加
+用户名补录（`SSH login` 形态）与空密码 `none` 认证。
 其余环境项（1px 阴影、hinting、非 Windows 字体、debug 构建等）保持原披露。
 
 ## 范围与约束
@@ -595,9 +596,51 @@ Rust 改动：
 Enter/Esc 与连接成功后的写盘路径由代码审查确认，未在 VM 上逐项点击验证。
 深色主题与悬停态未截图比对，见 UI 修复报告 §7 第 22 条。
 
+## SSH 登录框与空密码（T35）
+
+C# 出处：`SshPasswordDialog.cs` 只要求密码非空（`Submit()` 在 `Password.Length > 0`
+时才关闭），没有用户名补录形态；`MainWindow.axaml.cs:1310-1380` 在无密钥且无缓存
+密码时弹密码框，认证失败最多重试两次。
+
+Rust 改动：
+
+- `SshPasswordPrompt` 增加 `needs_username`/`username`/`pending_dialog`。会话用户名
+  为空时标题改为 `SSH login`、客户区 390×230；标题下先放 Username 输入框
+  （358×32、占位 `Username`），密码框、Remember 复选框与按钮行整体下移 40px。
+  OK 在用户名为空时置灰（`#e6e6e6` 底、`#a0a0a0` 字、不响应点击与 Enter）。
+- 两个入口都生效：侧栏点击空用户名会话、或新建连接对话框 SSH 页空用户名点
+  Connect，都打开登录框；后者把表单存入 `pending_dialog`，已填密码带入登录框，
+  补录后按原 host/port/alias/keyfile 保存会话再连接。
+- 补录用户名经 `rewrite_ssh_session_key` 写回配置：旧 `@host:port` 更新为新
+  `user@host:port` 与 user，已开 tab 的 `session_id` 与 `pw_cache` 同步迁移；
+  新 key 已存在时删除空用户名占位项，不产生重复 key。
+- 空密码：`open_ssh_conn_inner` 先把本次输入写入连接用会话副本（空输入清空副本
+  的 `passwd_enc`），`connect_authenticated` 在密码为空时先调用
+  `authenticate_none`，失败再试私钥。空密码不写 `passwd_enc`、不进 `pw_cache`。
+- 修复 T34 遗留：此前输入密码只用于写盘，连接仍读配置中的密码；现连接与写盘
+  都以输入值为准。
+- 截图钩子 `COMTOOL_RS_DEMO_SSH_LOGIN=<host[:port]>`：首帧打开登录形态，不连接、
+  不落盘。
+
+实测（VM 会话 1，构建 85,183,488 B，2026-12-07 11:55:00）：
+
+- `shot-t35-login-empty.png`（390×230）：标题墨迹 (17..194, 20..33)，Username 占位
+  (29..93, 55..65)，Password 占位 (28..88, 95..105)，Remember 文字 (45..183,
+  139..152)，Cancel/OK 文字 y=176..186；用户名框聚焦蓝边 y=45..46、75..76，
+  密码框灰边 y=85、116，按钮填充 y=168..195，OK 底色 `#e6e6e6`。
+- `shot-t35-login-typed.png`（390×230）：Username 为 `alice`，墨迹 (28..57,
+  51..70)，OK 恢复 `#cccccc` 底、黑字。
+- `shot-t35-sshpw-empty.png`（390×190）：与 T34 空态整图差异仅在光标闪烁相位
+  （x=27、y=51..71），密码形态未回归。
+
+未测与残余：C# 无登录形态，390×230 与置灰配色为 Rust 扩展，未做 C# 像素对照；
+`authenticate_none` 的成功路径未用接受 none 认证的服务端实测；两个入口补录后的
+真实连接未在 VM 上完成端到端验证；登录框 Cancel 不返回 SSH 设置窗，表单随之
+丢弃。见 UI 修复报告 §7 第 23 条。
+
 ## 验证
 
-- 本机 `cargo test --workspace`：53 个测试目标、631 项通过、0 失败。
+- 本机 `cargo test --workspace`：53 个测试目标、640 项通过、0 失败。
 - 本机 `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
 - VM `cargo build -p comtool-app`：T18–T21 产物 84,942,336 B（2026-12-05 13:55:03）；
   T22 产物 84,965,376 B（2026-12-05 16:55:49）；T23 产物 84,974,592 B
@@ -608,7 +651,8 @@ Enter/Esc 与连接成功后的写盘路径由代码审查确认，未在 VM 上
   （2026-12-07 01:14:54）；T30 产物 84,979,712 B（2026-12-07 02:45:06）；
   T31 产物 85,079,040 B（2026-12-07 09:31:48）；T32 产物 85,086,208 B
   （2026-12-07 10:26:12）；T33 产物 85,112,832 B（2026-12-07 10:56:43）；
-  T34 产物 85,157,376 B（2026-12-07 11:43:17）。十四次 rc=0，无 `warning`。部署路径
+  T34 产物 85,157,376 B（2026-12-07 11:43:17）；T35 产物 85,183,488 B
+  （2026-12-07 11:55:00）。十五次 rc=0，无 `warning`。部署路径
   `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`。
 - 截图（VM 会话 1，1038×730）：
   - `shot-t20d-term-menu.png`：菜单 232×616，底色/边框/分隔线与 C# 一致，
@@ -657,6 +701,9 @@ Enter/Esc 与连接成功后的写盘路径由代码审查确认，未在 VM 上
   - `shot-t34-sshpw-empty2.png`、`shot-t34-sshpw-typed.png`：T34 SSH 密码框
     空态与输入态（390×190）；`cs-ref-sshpw.png`、`cs-ref-sshpw3.png` 为 C# 同状态对照；
     `ui-t34-sshpw-empty-compare.png`、`ui-t34-sshpw-typed-compare.png` 为左右对照图。
+  - `shot-t35-login-empty.png`、`shot-t35-login-typed.png`：T35 登录框空态与
+    用户名 `alice` 输入态（390×230），OK 由置灰变为可用；`shot-t35-sshpw-empty.png`
+    为密码形态回归截图（390×190）。
   - `shot-t18-find.png`：查找输入框 2px `#0078d7` 聚焦边框。
   - `shot-t18-serial-filter.png`：配置含 COM202/COM9/COM210，扫描成功时仅显示
     COM202/COM210。
