@@ -24,6 +24,7 @@ param(
     [string]$Click = "",
     [string]$Clicks = "",
     [string]$Drag = "",
+    [string]$Paste = "",
     [switch]$Zmodem
 )
 
@@ -162,7 +163,7 @@ $exe = Join-Path $appdir "comtool-app.exe"
 Set-Location $appdir
 Remove-Item Env:EFRAME_SCREENSHOT_TO -ErrorAction SilentlyContinue
 # Remove demo/render env from previous runs, then apply requested ones
-foreach ($k in "COMTOOL_RS_DEMO_OPEN","COMTOOL_RS_DEMO_ABOUT","COMTOOL_RS_DEMO_MACRO_EDIT","COMTOOL_RS_DEMO_SFTP","COMTOOL_RS_DEMO_SERVERS","COMTOOL_RS_DEMO_TERM_FONT","COMTOOL_RS_DEMO_TERM_SETTINGS","COMTOOL_RS_RENDERER") {
+foreach ($k in "COMTOOL_RS_DEMO_OPEN","COMTOOL_RS_DEMO_ABOUT","COMTOOL_RS_DEMO_MACRO_EDIT","COMTOOL_RS_DEMO_SFTP","COMTOOL_RS_DEMO_SERVERS","COMTOOL_RS_DEMO_TERM_FONT","COMTOOL_RS_DEMO_TERM_SETTINGS","COMTOOL_RS_DEMO_SSH_PASSWORD","COMTOOL_RS_RENDERER") {
     Remove-Item "Env:$k" -ErrorAction SilentlyContinue
 }
 $env:COMTOOL_RS_RENDERER = "wgpu"
@@ -373,6 +374,20 @@ if ($hwnd -ne [IntPtr]::Zero) {
         }
         [void][W32]::SetCursorPos(5, 5)
         Start-Sleep -Seconds 1
+    }
+    if ($Paste) {
+        # Focus the already-focused text field and paste via the clipboard
+        # (IME-independent); used to screenshot a filled password field.
+        [void][W32]::SetForegroundWindow($hwnd)
+        Start-Sleep -Milliseconds 300
+        [System.Windows.Forms.Clipboard]::SetText($Paste)
+        Start-Sleep -Milliseconds 200
+        [W32]::CtrlV()
+        Start-Sleep -Milliseconds 800
+        [void][W32]::SetForegroundWindow($hwnd)
+        Start-Sleep -Milliseconds 300
+        [void][W32]::SetCursorPos(5, 5)
+        W ("paste length=" + $Paste.Length)
     }
     Start-Sleep -Seconds $Settle
     # Capture the CLIENT area only: the borderless window's 1px extended frame

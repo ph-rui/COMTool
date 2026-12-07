@@ -24,6 +24,7 @@ pub mod sftp_ui;
 pub mod sftp_windows;
 pub mod sidebar;
 pub mod smoke;
+pub mod ssh_password;
 pub mod tabs;
 pub mod term_clipboard;
 pub mod term_dialogs;

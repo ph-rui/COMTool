@@ -152,13 +152,6 @@ pub enum DialogMode {
     Tcp,
 }
 
-/// SSH 密码重输状态：输入仅用于本次连接，不写入 config（T8）。
-pub struct SshPrompt {
-    pub session: SshSession,
-    pub password: String,
-    pub title: String,
-}
-
 pub struct NewTabDialog {
     pub mode: DialogMode,
     // ── serial（C# SerialPanel 全字段）──
@@ -379,7 +372,7 @@ pub struct ComtoolApp {
     /// 配置文件路径（T8：保存新会话时写回该文件）
     pub cfg_path: std::path::PathBuf,
     /// SSH 密码重输对话框状态（T8）；None = 未打开
-    pub ssh_prompt: Option<SshPrompt>,
+    pub ssh_prompt: Option<crate::ssh_password::SshPasswordPrompt>,
     /// 移除会话确认框状态（M2-WP1 T4）；None = 未打开
     pub remove_confirm: Option<RemoveConfirm>,
     /// 本进程内存中已持有密码的会话 id（C# `PasswordCache`）：移除 SSH/Telnet
@@ -2160,18 +2153,24 @@ impl ComtoolApp {
             .map(|p| !p.trim().is_empty())
             .unwrap_or(false);
         if !has_key && !has_passwd {
-            self.ssh_prompt = Some(SshPrompt {
-                session: s.clone(),
-                password: String::new(),
-                title: format!("{}@{}:{}", s.user, s.host, s.port),
-            });
+            self.ssh_prompt = Some(crate::ssh_password::SshPasswordPrompt::new(s));
             return;
         }
         self.do_open_ssh_conn(s);
     }
 
+    /// 用密码框输入的密码连接：连接成功后写入进程内密码缓存；勾选「记住密码」
+    /// 时把密码写入配置（C# `RememberSshPassword`）。
+    pub fn open_ssh_session_with_password(&mut self, s: &SshSession, password: &str, remember: bool) {
+        self.open_ssh_conn_inner(s, Some((password, remember)));
+    }
+
     /// 建 tab 并发起 SSH 连接（失败记录在 tab 状态）。标题 = 显示名（alias 或 host，C# 对齐）。
     pub fn do_open_ssh_conn(&mut self, s: &SshSession) {
+        self.open_ssh_conn_inner(s, None);
+    }
+
+    fn open_ssh_conn_inner(&mut self, s: &SshSession, typed: Option<(&str, bool)>) {
         let title = comtool_core::ssh_display_name(s);
         let id = self.next_id;
         self.next_id += 1;
@@ -2203,8 +2202,19 @@ impl ComtoolApp {
                 tab.sync_status();
                 // C# 连接成功后把密码放进进程内 `PasswordCache`，供删除确认框
                 // 提示「密码会一并删除」。
-                if has_passwd {
+                if has_passwd || typed.is_some() {
                     self.pw_cache.insert(s.key.clone());
+                }
+                // C# 只在连接成功后按「记住密码」写盘，避免把错误密码存进配置。
+                if let Some((password, true)) = typed
+                    && let Some(saved) = self
+                        .cfg
+                        .ssh_sessions
+                        .iter_mut()
+                        .find(|cfg_s| cfg_s.key == s.key)
+                {
+                    let _ = store_session_password(saved, password);
+                    self.save_config();
                 }
             }
             Err(e) => {
@@ -3554,6 +3564,21 @@ impl ComtoolApp {
                     self.servers_open = true;
                 }
             }
+            // COMTOOL_RS_DEMO_SSH_PASSWORD=<会话 key 或 host>：首帧打开 SSH 密码框
+            // （截图验收用；进程由脚本终止，不发起连接、不落盘）。
+            if let Ok(target) = std::env::var("COMTOOL_RS_DEMO_SSH_PASSWORD") {
+                let target = target.trim().to_string();
+                if let Some(s) = self
+                    .cfg
+                    .ssh_sessions
+                    .iter()
+                    .find(|s| s.key == target || s.host == target)
+                    .cloned()
+                {
+                    self.ssh_prompt =
+                        Some(crate::ssh_password::SshPasswordPrompt::new(&s));
+                }
+            }
             if let Ok(id) = std::env::var("COMTOOL_RS_DEMO_REMOVE") {
                 let sections =
                     crate::sidebar::build_sections(
@@ -4174,44 +4199,11 @@ impl ComtoolApp {
                 self.dialog_open = false;
             }
         }
-        // ── SSH 密码重输（仅本次连接使用，不写盘，T8） ──
+        // ── SSH 密码重输（C# `SshPasswordDialog`，T34）：独立视口 + 主窗模态遮罩 ──
         if self.ssh_prompt.is_some() {
-            let mut ok = false;
-            let mut cancel = false;
-            egui::Window::new("SSH 密码")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(&ctx, |ui| {
-                    if let Some(p) = self.ssh_prompt.as_mut() {
-                        ui.label(&p.title);
-                        ui.label("该会话无可用密码（未保存或解密失败）。输入的密码仅用于本次连接，不写入配置。");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut p.password)
-                                .password(true)
-                                .hint_text("输入 SSH 密码"),
-                        );
-                        ui.horizontal(|ui| {
-                            if ui.button("连接").clicked() {
-                                ok = true;
-                            }
-                            if ui.button("取消").clicked() {
-                                cancel = true;
-                            }
-                        });
-                    }
-                });
-            if ok {
-                if let Some(mut p) = self.ssh_prompt.take()
-                    && !p.password.trim().is_empty()
-                {
-                    let _ = store_session_password(&mut p.session, &p.password); // 仅内存
-                    self.do_open_ssh_conn(&p.session);
-                }
-            } else if cancel {
-                self.ssh_prompt = None;
-            }
+            crate::macro_ui::block_background(&ctx, "ssh_password_backdrop");
         }
+        crate::ssh_password::draw(self, &ctx);
 
         // ── 移除会话确认（M2-WP1 T4，C# `ConfirmDialog` 像素对齐，T33）──
         crate::confirm::draw(self, &ctx);

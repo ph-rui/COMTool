@@ -12,6 +12,11 @@ pub const UI_FAMILY: &str = "Microsoft YaHei UI";
 pub const UI_BOLD_FAMILY: &str = "Microsoft YaHei UI Bold";
 /// 等宽字族（终端主字体）。
 pub const MONO_FAMILY: &str = "Consolas";
+/// 密码掩码字族：C# 的 `PasswordChar='●'`（U+25CF）经 Avalonia 字体回退落在
+/// `Segoe UI Symbol` 上（14px 时墨迹约 10×10、步进约 12），而 `Microsoft YaHei UI`
+/// 自带 U+25CF 只有约 6.5×6.5、步进 9。为保证掩码字形与间距一致，密码框有内容时
+/// 显式使用该字族。
+pub const PASSWORD_MASK_FAMILY: &str = "Segoe UI Symbol";
 /// 图标字族（FontAwesome 6 Free Solid，OFL-1.1）。
 pub const FA_FAMILY: &str = "FontAwesome";
 /// 标题栏窗口按钮字族（Material Design Icons 6，Apache-2.0）。
@@ -76,6 +81,11 @@ pub fn install_ui_fonts(ctx: &egui::Context, fonts: &comtool_term::FontSet) {
                 .entry(egui::FontFamily::Monospace)
                 .or_default()
                 .insert(0, MONO_FAMILY.to_owned());
+        }
+        if let Some((_, data, index)) =
+            comtool_term::fontmap::pick_system_face(PASSWORD_MASK_FAMILY, false)
+        {
+            insert_font(&mut defs, PASSWORD_MASK_FAMILY, data, index);
         }
     }
 
