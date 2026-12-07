@@ -827,12 +827,53 @@ Rust 改动：
 - Rust 按 `fixed_size(440,190)` 绘制，实测外框 442×190（含 egui 标题栏）；
   C# `CreateDialog(440,190)` 的客户区为 190，实测外框 442×222（加 32px
   系统标题栏）。两者均垂直居中，按钮相对外框底边各为 18px，绝对 y 差 12px。
-  外框高度语义差异沿用 T30 记录，本次未改。
+  外框高度语义差异沿用 T30 记录；外框高度已由 T40 修正，见下节。
 - 深色主题下按钮前景与绿勾未单独截图。
+
+## 错误框外框高度（T40）
+
+C# 出处：`MainWindow.axaml.cs:3399-3401` 的 `ShowErrorAsync` 调用
+`CreateDialog(440, 190)`；`5162-5175` 的 `CreateDialog` 把 `Width`/`Height`
+直接赋给 `Window`，即客户区 440×190。Windows 系统标题栏高 32px，C# 实测外框
+442×222（含 1px 边框）。T39 的 Rust 外框为 442×190，按钮绝对 y 比 C# 高 12px。
+
+Rust 改动：
+
+- `term_dialogs.rs` 新增 `ERROR_DIALOG_CLIENT`（440×190）、
+  `ERROR_DIALOG_TITLE_H`（32）与 `ERROR_DIALOG_SIZE`（440×222）；错误框窗口
+  改用 `fixed_size(ERROR_DIALOG_SIZE)`，把 C# 的客户区高度加回系统标题栏。
+- egui 的 `fixed_size` 只限制可用区域，不可缩放窗口仍按内容高度收缩；
+  新增 `error_dialog_content_size()`，在设置 408×120 最小内容区后再
+  `set_min_height(ui.available_height().max(120.0))`，把内容撑到 190，外框
+  稳定在 222。正文、图标与按钮的相对布局未改动。
+- `deploy/interactive-shot.ps1` 增加 `-Exe`，用于部署 exe 被运行实例占用时
+  以新构建的副本截图；`run-shot2.py` 透传该参数。
+
+单测：`error_dialog_frame_matches_csharp` 断言三个尺寸常量，并在无头
+`egui::Context` 中连续运行三帧，断言窗口矩形为 440×222。
+
+实测（VM 会话 1，构建 36,382,208 B，2026-12-07 16:29:58）：
+
+- C# 参照 `cs-ref-error-menu.png`（1038×730）：错误框外框 x=298..739、
+  y=250..471，即 442×222；「确定」按钮填充 x=474..563、y=425..454，
+  相对外框顶边 175px、底边 17px。
+- `shot-t40-error5.png`（1038×730，43,591 B，SHA-256
+  `e852afa8ad4ab2ab837dd098c95478577eb6e549a4541069a3544f36c329d7cf`）：
+  C# 同一路径（未连接 TCP → Shift+右键 → 特殊命令 → SIGINT）弹出错误框；
+  外框 x=298..739、y=254..475，即 442×222；按钮填充 x=473..564、
+  y=429..458，相对外框顶边 175px、底边 17px，与 C# 相同。外框绝对 y 比
+  C# 低 4px；外框内相对位置不受影响，居中基准未调整。
+- 截图前指针移到 (5,5)，日志记录 `ime detached`，无悬停态、工具提示或
+  遮挡窗口。
+
+未截图与残余：
+
+- 深色主题下错误框外框与按钮的配色未单独复核。
+- 对话框绝对位置的 4px 差异未消除；本次范围是外框高度与内部相对布局。
 
 ## 验证
 
-- 本机 `cargo test --workspace`：53 个测试目标、649 项通过、0 失败。
+- 本机 `cargo test --workspace`：53 个测试目标、653 项通过、0 失败。
 - 本机 `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
 - VM `cargo build -p comtool-app`：T18–T21 产物 84,942,336 B（2026-12-05 13:55:03）；
   T22 产物 84,965,376 B（2026-12-05 16:55:49）；T23 产物 84,974,592 B
@@ -846,7 +887,10 @@ Rust 改动：
   T34 产物 85,157,376 B（2026-12-07 11:43:17）；T35 产物 85,183,488 B
   （2026-12-07 11:55:00）；T36/T37 产物 85,201,408 B（2026-12-07 12:35:51）；
   T38 产物 85,208,064 B（2026-12-07 14:12:11）；T39 产物 85,209,600 B
-  （2026-12-07 15:26:46）。十八次 rc=0，无 `warning`。部署路径
+  （2026-12-07 15:26:46）；T40 产物 36,382,208 B（2026-12-07 16:29:58）。
+  十九次 rc=0，无 `warning`。T40 产物小于此前的 85 MB 记录：仓库
+  `Cargo.toml` 的 `[profile.release]` 仅设 `opt-level = 3`，未包含调试信息；
+  本轮同步后的全量链接结果即为 36 MB。部署路径
   `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`。
 - 截图（VM 会话 1，1038×730）：
   - `shot-t20d-term-menu.png`：菜单 232×616，底色/边框/分隔线与 C# 一致，
@@ -911,6 +955,14 @@ Rust 改动：
   - `shot-t39-error5.png`：T39 错误框按钮（1038×730，43,530 B），绿勾 12px、
     `#16a34a`、距文字 6px，按钮 96×30 水平居中；`cs-ref-error-menu.png`
     为 C# 同对话框参照（1038×730，23,217 B）。
+  - `shot-t40-error5.png`：T40 错误框外框（1038×730，43,591 B，SHA-256
+    `e852afa8…`），外框 442×222，按钮相对外框顶边 175px、底边 17px，与 C#
+    参照相同；`cs-ref-error-menu.png` 外框同为 442×222。
+  - `shot-t40-net.png`、`shot-t40-net-wide2.png`：ICMP 目标地址修正后的
+    192.168.90.1–254 扫描结果（6 台主机，均有开放服务），以及窗口加宽到
+    1645×803 后内容水平居中、左右留白对称。
+  - `shot-t40-serial.png`：COM196 以 115200 打开后保持「已连接」，读超时
+    不再判为断线。
   - `shot-t18-find.png`：查找输入框 2px `#0078d7` 聚焦边框。
   - `shot-t18-serial-filter.png`：配置含 COM202/COM9/COM210，扫描成功时仅显示
     COM202/COM210。
