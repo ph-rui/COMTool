@@ -49,6 +49,9 @@ fn main() {
     if std::env::args().any(|a| a == "--selftest-replay-raw4") {
         std::process::exit(comtool_app::selftest_raw4::run());
     }
+    if std::env::args().any(|a| a == "--selftest-rtf") {
+        std::process::exit(comtool_app::selftest_rtf::run());
+    }
 
     // T8：--config <path> 指定配置文件（默认 ~/.config/comtool-avalonia/config.json）。
     let args: Vec<String> = std::env::args().collect();

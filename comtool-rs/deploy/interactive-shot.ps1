@@ -23,6 +23,7 @@ param(
     [string]$ShiftRightClick = "",
     [string]$Click = "",
     [string]$Clicks = "",
+    [string]$Drag = "",
     [switch]$Zmodem
 )
 
@@ -87,6 +88,15 @@ public class W32 {
         mouse_event(0x2, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(60);
         mouse_event(0x4, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(70);
         mouse_event(0x2, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(60);
+        mouse_event(0x4, 0, 0, 0, UIntPtr.Zero);
+    }
+    public static void Drag(int x1, int y1, int x2, int y2) {
+        SetCursorPos(x1, y1); System.Threading.Thread.Sleep(250);
+        mouse_event(0x2, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(120);
+        for (int i = 1; i <= 10; i++) {
+            SetCursorPos(x1 + (x2 - x1) * i / 10, y1 + (y2 - y1) * i / 10);
+            System.Threading.Thread.Sleep(30);
+        }
         mouse_event(0x4, 0, 0, 0, UIntPtr.Zero);
     }
     public static void RClick(int x, int y) {
@@ -286,6 +296,21 @@ if ($hwnd -ne [IntPtr]::Zero) {
             Start-Sleep -Milliseconds 700
             [void][W32]::SetCursorPos(5, 5)
             Start-Sleep -Seconds 1
+        }
+    }
+    if ($Drag) {
+        $parts = $Drag.Split(',')
+        if ($parts.Length -eq 4) {
+            $pt4 = New-Object W32+P
+            [void][W32]::ClientToScreen($hwnd, [ref]$pt4)
+            $dx1 = $pt4.X + [int]$parts[0]
+            $dy1 = $pt4.Y + [int]$parts[1]
+            $dx2 = $pt4.X + [int]$parts[2]
+            $dy2 = $pt4.Y + [int]$parts[3]
+            [W32]::Drag($dx1, $dy1, $dx2, $dy2)
+            W ("drag ${dx1},${dy1} -> ${dx2},${dy2}")
+            Start-Sleep -Milliseconds 600
+            [void][W32]::SetCursorPos(5, 5)
         }
     }
     if ($ShiftRightClick) {

@@ -15,6 +15,7 @@ pub mod theme;
 pub mod net_ui;
 pub mod net_view;
 pub mod selftest_raw4;
+pub mod selftest_rtf;
 pub mod servers_ui;
 pub mod servers_view;
 pub mod sftp_pane;
