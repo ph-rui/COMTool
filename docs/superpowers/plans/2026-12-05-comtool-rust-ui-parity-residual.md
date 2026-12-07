@@ -1,4 +1,4 @@
-# UI 原生修复残余项对齐（T18–T30）
+# UI 原生修复残余项对齐（T18–T31）
 
 处理 UI 原生修复报告 §7 中仍可由代码对齐的差异：侧栏串口列表过滤、文本输入框
 聚焦边框、终端菜单（尺寸、行高、配色与子菜单箭头）、两个模态对话框的行高/尺寸
@@ -7,7 +7,8 @@
 按钮，T25 接入键盘 ↑/↓ 与鼠标滚轮调节，T26 对齐宏编辑列表尺寸与底行位置，
 T27 对齐主窗口外壳（删除应用菜单、rail 折叠、标签脱离/换位与串口右键重连）。
 T28 接通终端「终端显示」子菜单与 16px 滚动条，T29 接通终端输出录制、保存到
-文件与事件日志，T30 接通「特殊命令」子菜单（SSH 信号、串口 Break 与控制字节）。
+文件与事件日志，T30 接通「特殊命令」子菜单（SSH 信号、串口 Break 与控制字节），
+T31 接通 RTF 复制与打印（Win32 `CF_RTF`、PowerShell 系统打印对话框）。
 其余环境项（1px 阴影、hinting、非 Windows 字体、debug 构建等）保持原披露。
 
 ## 范围与约束
@@ -363,7 +364,7 @@ Rust 改动：
 未测与残余：录制与保存的落盘未通过截图驱动验证（原生保存框无法用现有脚本操作），
 由单测覆盖；非 Windows 保存路径未在 VM 上运行；C# 录制原始输出字节，Rust 记录经
 行尾仿真与关键字着色后的终端输入字节；保存成功不更新状态栏；`run.log` 行格式与
-C# 不同但可同文件混排。RTF 复制、打印仍置灰；特殊命令由 T30 接通。
+C# 不同但可同文件混排。RTF 复制、打印由 T31 接通。
 
 ## 特殊命令子菜单（T30）
 
@@ -422,9 +423,52 @@ Rust 改动：
 错误框按钮无 C# 的绿色勾图标；串口 Break 与 TCP/Telnet 控制字节未接真实对端验证，
 派发分支由 mock 单测覆盖；远端信号效果未做进程级观测。
 
+## RTF 复制与打印（T31）
+
+C# 出处：
+
+- `TerminalRtf.BuildRtf`（`TerminalRtf.cs:17-198`）：按选区逐格取前景/背景色合并为
+  同色 run；颜色表默认前景/背景占前两位、其余按出现顺序去重；输出纯 ASCII RTF，
+  非 ASCII 写 `\uNNNN `，字号按 px×1.5 取半点值。
+- `Win32RtfClipboard.SetRtfAndText`（`Win32RtfClipboard.cs:1-120`）：`OpenClipboard` →
+  `EmptyClipboard` → `SetClipboardData(CF_RTF, ANSI)` + `SetClipboardData(CF_UNICODETEXT)`；
+  不走 Avalonia 剪贴板，因为后者把 `CF_RTF` 按 UTF-16 写入会在首个 NUL 处截断。
+- `TerminalPrint`（`TerminalPrint.cs:1-141`）：文本落临时 UTF-8 文件，起 PowerShell +
+  WinForms `PrintDocument`/`PrintDialog`；`PrintTerminalAsync`
+  （`MainWindow.axaml.cs:7317-7342`）选区优先，无选区取整屏转录。
+
+Rust 改动：
+
+- `term_rtf.rs`：`build_rtf` 逐行裁剪选区、合并同色 run、去重颜色表；转义 `\ { }`，
+  非 ASCII 按 UTF-16 单元写 `\uNNNN `；字号 `(px × 1.5).round()`，下限 2。宽字符
+  占位格跳过，空格保留以维持列对齐。
+- `term_clipboard.rs`：`#[link]` 声明 `user32`/`kernel32`，`GlobalAlloc(GMEM_MOVEABLE)`
+  写 `CF_RTF`(ANSI) 与 `CF_UNICODETEXT`(UTF-16LE)，剪贴板占用时重试 5 次；非 Windows
+  返回 `false`，调用方退回 `Context::copy_text`。
+- `term_print.rs`：`build_script` 与 C# 脚本逐行一致，路径单引号翻倍；Base64 编码
+  UTF-16LE 脚本后经 `-EncodedCommand` 交给 `powershell.exe`；临时文件用完即删，
+  CLIXML 噪声按 C# `TrimNoise` 过滤。
+- `term_menu.rs`：新增 `Action::CopyRtf`/`Action::Print`；RTF 按 `has_selection` 启用，
+  打印按 `live` 启用。`app.rs` 新增 `copy_rtf`/`print_terminal`/`poll_print`，打印在
+  后台线程等待系统对话框，结果写 `run.log`。
+- `selftest_rtf.rs`：`--selftest-rtf` 与生产同路径写入并回读 `CF_RTF`/
+  `CF_UNICODETEXT`，结果写 `run.log`，退出码 0/2。
+
+实测（VM 会话 1，1038×730，构建 85,079,040 B，2026-12-07 09:31:48）：
+
+- `shot-t31-menu.png`：SSH 会话，拖拽选中多行后 Shift+右键。菜单外框 232×616，
+  「复制带格式文本（RTF）」「打印」均为黑色启用态。
+- `--selftest-rtf`：`run.log` 记录
+  `[SelfTest] rtf: write=true rtf_len=72 rtf_match=true text_match=true`。
+- GUI 点击 RTF 项后，`run.log` 记录 `已复制带格式文本（RTF）：624 字节`。
+
+未测与残余：系统打印对话框未实际弹出（会阻塞 VM 会话且无打印机），仅验证脚本
+生成、Base64 编码、Windows 编译与菜单启用态；RTF 不输出下划线/粗体（C# 同）；
+选区空格保留使列对齐比 C# 更完整；打印成功/失败只写 `run.log`，C# 显示在状态栏。
+
 ## 验证
 
-- 本机 `cargo test --workspace`：53 个测试目标、606 项通过、0 失败。
+- 本机 `cargo test --workspace`：53 个测试目标、621 项通过、0 失败。
 - 本机 `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
 - VM `cargo build -p comtool-app`：T18–T21 产物 84,942,336 B（2026-12-05 13:55:03）；
   T22 产物 84,965,376 B（2026-12-05 16:55:49）；T23 产物 84,974,592 B
@@ -432,8 +476,9 @@ Rust 改动：
   T25 产物 85,030,912 B（2026-12-05 18:58:39）；T26 产物 85,030,912 B
   （2026-12-05 22:29:38）；T27 产物 84,896,256 B（2026-12-05 23:12:44）；
   T28 产物 84,918,272 B（2026-12-07 00:15:54）；T29 产物 84,954,624 B
-  （2026-12-07 01:14:54）；T30 产物 84,979,712 B（2026-12-07 02:45:06）。
-  十次 rc=0，无 `warning`。部署路径
+  （2026-12-07 01:14:54）；T30 产物 84,979,712 B（2026-12-07 02:45:06）；
+  T31 产物 85,079,040 B（2026-12-07 09:31:48）。
+  十一次 rc=0，无 `warning`。部署路径
   `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`。
 - 截图（VM 会话 1，1038×730）：
   - `shot-t20d-term-menu.png`：菜单 232×616，底色/边框/分隔线与 C# 一致，
@@ -474,6 +519,7 @@ Rust 改动：
   - `shot-t30-more3.png`：T30「更多信号」14 项，232×430。
   - `shot-t30-tcp2.png`：T30 TCP 会话只启用 SIGINT 与「更多信号」。
   - `shot-t30-error3.png`：T30 发送失败错误框，440×190、96×30 确定按钮。
+  - `shot-t31-menu.png`：T31 终端拖拽选区后的菜单，RTF 复制与打印启用。
   - `shot-t18-find.png`：查找输入框 2px `#0078d7` 聚焦边框。
   - `shot-t18-serial-filter.png`：配置含 COM202/COM9/COM210，扫描成功时仅显示
     COM202/COM210。
