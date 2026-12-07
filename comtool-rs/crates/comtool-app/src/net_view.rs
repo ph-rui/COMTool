@@ -180,7 +180,42 @@ fn draw_port_window(app: &mut ComtoolApp, ctx: &egui::Context) {
     }
 }
 
+/// 网络扫描窗口默认客户区 880 宽，减两侧 12px 内边距后的内容宽度。
+const NET_CONTENT_W: f32 = 856.0;
+/// 端口扫描窗口默认客户区 820 宽，减两侧 12px 内边距后的内容宽度。
+const PORT_CONTENT_W: f32 = 796.0;
+
+/// 窗口拉宽时把内容整体水平居中，左右留白对称；默认宽度下偏移为 0，
+/// 布局与逐像素对齐时完全一致。C# 的 Grid 在加宽后仍左对齐，这里按
+/// 用户要求补上自动排版。
+fn draw_centered_body(
+    ui: &mut egui::Ui,
+    natural_w: f32,
+    add: impl FnOnce(&mut egui::Ui) -> bool,
+) -> bool {
+    let avail = ui.available_rect_before_wrap();
+    let width = avail.width().min(natural_w);
+    let offset = (avail.width() - width) * 0.5;
+    if offset <= 0.5 {
+        return add(ui);
+    }
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(avail.left() + offset, avail.top()),
+        egui::vec2(width, avail.height()),
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    add(&mut child)
+}
+
 fn draw_network_body(app: &mut ComtoolApp, ui: &mut egui::Ui) -> bool {
+    draw_centered_body(ui, NET_CONTENT_W, |ui| draw_network_body_at(app, ui))
+}
+
+fn draw_network_body_at(app: &mut ComtoolApp, ui: &mut egui::Ui) -> bool {
     let width = ui.available_width();
 
     // 顶部表单：C# Border Padding="12,8"，内含 24px 高输入框与 25px 高按钮，
@@ -434,6 +469,10 @@ fn draw_network_body(app: &mut ComtoolApp, ui: &mut egui::Ui) -> bool {
 }
 
 fn draw_port_body(app: &mut ComtoolApp, ui: &mut egui::Ui) -> bool {
+    draw_centered_body(ui, PORT_CONTENT_W, |ui| draw_port_body_at(app, ui))
+}
+
+fn draw_port_body_at(app: &mut ComtoolApp, ui: &mut egui::Ui) -> bool {
     let width = ui.available_width();
     let (header, _) = ui.allocate_exact_size(egui::vec2(width, 131.0), egui::Sense::hover());
     let painter = ui.painter().clone();
