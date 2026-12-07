@@ -5,6 +5,8 @@
 #   -EnvVars  ';'-separated KEY=VALUE pairs exported before launch
 #   -Cfg      config.json path to pass via --config (empty = app default)
 #   -Settle   seconds to wait after window appears (default 4)
+#   -Exe      explicit exe path (default: <appdir>\comtool-app.exe); used to
+#             test a fresh build while the deployed exe is locked by a running app
 #   -Title    if set, capture the top-level window with this exact title
 #             (instead of the first window of the launched PID)
 #   -MoveTo   "x,y": move the captured window before the settle delay. Some
@@ -29,7 +31,8 @@ param(
     [switch]$Enter,
     [int]$PreDelay = 0,
     [switch]$NoIme,
-    [switch]$Zmodem
+    [switch]$Zmodem,
+    [string]$Exe = ""
 )
 
 Add-Type -AssemblyName System.Drawing
@@ -174,7 +177,7 @@ try {
 }
 
 $appdir = "C:\Users\zhangrui\COMTool-Rust"
-$exe = Join-Path $appdir "comtool-app.exe"
+$exe = if ($Exe) { $Exe } else { Join-Path $appdir "comtool-app.exe" }
 Set-Location $appdir
 Remove-Item Env:EFRAME_SCREENSHOT_TO -ErrorAction SilentlyContinue
 # Remove demo/render env from previous runs, then apply requested ones
