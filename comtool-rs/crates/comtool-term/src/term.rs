@@ -393,14 +393,16 @@ impl Term {
         let grid = self.term.grid();
         let mut rows: Vec<HighlightRow> = Vec::new();
         let mut text = String::new();
+        let mut text_len = 0usize;
         let mut cells: Vec<CellOffset> = Vec::new();
         for e in grid.display_iter() {
             if e.point.column.0 == 0 && !cells.is_empty() {
                 rows.push((std::mem::take(&mut text), std::mem::take(&mut cells)));
+                text_len = 0;
             }
             let c = e.cell;
             let col = e.point.column.0 as u16;
-            let start = text.chars().count();
+            let start = text_len;
             let width = if c.flags.contains(Flags::WIDE_CHAR) {
                 2
             } else if c.flags.contains(Flags::WIDE_CHAR_SPACER)
@@ -412,10 +414,11 @@ impl Term {
             };
             if width > 0 {
                 text.push(c.c);
+                text_len += 1;
             }
             cells.push((
                 start,
-                text.chars().count(),
+                text_len,
                 col,
                 width,
                 matches!(c.fg, Color::Named(NamedColor::Foreground)),
@@ -647,6 +650,24 @@ mod tests {
             "https://example.com/a",
             "只有 URL 段带下划线: {underlined:?}"
         );
+    }
+
+    /// 宽字符的起始/结束偏移以 `char` 计，占位格宽度 0 且不推进文本偏移：
+    /// 你(0..1, 列 0, 宽 2)、占位(1..1, 列 1, 宽 0)、好(1..2, 列 2, 宽 2)、
+    /// 占位(2..2, 列 3, 宽 0)、a(2..3, 列 4, 宽 1)。
+    /// 固定 `visible_rows_with_offsets` 的不变量，供递增计数重构回归。
+    #[test]
+    fn visible_rows_offsets_advance_with_wide_chars() {
+        let mut term = Term::new(6, 3, 100);
+        term.write("你好a\r\n".as_bytes());
+        let rows = term.visible_rows_with_offsets();
+        let cells = &rows[0].1;
+        let cell = |i: usize| (cells[i].0, cells[i].1, cells[i].2, cells[i].3);
+        assert_eq!(cell(0), (0, 1, 0, 2), "你：偏移 0..1，列 0，宽 2");
+        assert_eq!(cell(1), (1, 1, 1, 0), "你 的占位格：偏移不前进");
+        assert_eq!(cell(2), (1, 2, 2, 2), "好：偏移 1..2，列 2，宽 2");
+        assert_eq!(cell(3), (2, 2, 3, 0), "好 的占位格：偏移不前进");
+        assert_eq!(cell(4), (2, 3, 4, 1), "a：偏移 2..3，列 4，宽 1");
     }
 
     #[test]
