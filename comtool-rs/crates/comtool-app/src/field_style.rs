@@ -123,18 +123,17 @@ pub(crate) fn radio_row(ui: &mut egui::Ui, checked: bool, text: &str) -> egui::R
     });
     let center = egui::pos2(rect.left() + 10.0, rect.center().y);
     let painter = ui.painter();
-    painter.circle(
-        center,
-        9.5,
-        if checked {
-            CHECK_BLUE
-        } else {
-            egui::Color32::WHITE
-        },
-        egui::Stroke::new(1.0, FIELD_BORDER),
-    );
     if checked {
+        // C# Fluent 选中态：整圆 accent 蓝，无描边，中心 8px 白点。
+        painter.circle(center, 10.0, CHECK_BLUE, egui::Stroke::NONE);
         painter.circle(center, 4.0, egui::Color32::WHITE, egui::Stroke::NONE);
+    } else {
+        painter.circle(
+            center,
+            9.5,
+            egui::Color32::WHITE,
+            egui::Stroke::new(1.0, FIELD_BORDER),
+        );
     }
     painter.galley(
         egui::pos2(rect.left() + 28.0, rect.center().y - galley.size().y * 0.5),
