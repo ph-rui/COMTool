@@ -544,6 +544,10 @@ const HOLD_STEP_MS: f32 = 16.0;
 /// C# `TerminalSmoothPager.LinesPerStep`：每个时间步滚动的行数。
 const HOLD_LINES_PER_STEP: i32 = 1;
 
+/// 单帧最多补发的步数。15 fps 时 4 个 16 ms 步长仍是 60 行/秒；更慢的帧说明
+/// UI 线程曾卡住，此时丢弃积压比一次跳几十行更接近 C# 的定时器行为。
+const HOLD_MAX_STEPS_PER_FRAME: f32 = 4.0;
+
 /// 按住轨道空白区的连续翻页状态（C# `TerminalSmoothPager`）。
 /// 按下立即翻一屏由调用方完成；这里只负责「满 350ms 后每 16ms 一行」的
 /// 时间累计，跨帧余量保留，与 C# `Advance` 的算法一致。
@@ -586,6 +590,10 @@ impl ScrollHold {
         let steps = (self.step_ms / HOLD_STEP_MS).floor();
         if steps <= 0.0 {
             return 0;
+        }
+        if steps >= HOLD_MAX_STEPS_PER_FRAME {
+            self.step_ms = 0.0;
+            return self.dir as i32 * HOLD_LINES_PER_STEP * HOLD_MAX_STEPS_PER_FRAME as i32;
         }
         self.step_ms -= steps * HOLD_STEP_MS;
         self.dir as i32 * steps as i32 * HOLD_LINES_PER_STEP
@@ -853,9 +861,10 @@ mod tests {
 
     #[test]
     fn scroll_hold_advances_multiple_steps_in_one_frame() {
+        // 一帧 510 ms（10 个步长）只补到上限 4 行：多出的时间属于卡顿，不再补发。
         let mut hold = ScrollHold::default();
         hold.press(1);
-        assert_eq!(hold.advance(350.0 + 160.0), 10);
+        assert_eq!(hold.advance(350.0 + 160.0), 4);
     }
 
     #[test]
@@ -891,6 +900,17 @@ mod tests {
         assert_eq!(hit(108.0, 320.0), ScrollZone::Thumb);
         assert_eq!(hit(50.0, 320.0), ScrollZone::None);
         assert_eq!(hit(108.0, 600.0), ScrollZone::None);
+    }
+
+    /// 卡顿帧不补发积压：500 ms 的慢帧最多补 4 行，丢掉的节拍不在下一帧继续消费
+    /// （C# 的 `DispatcherTimer` 会合并迟到节拍）。
+    #[test]
+    fn scroll_hold_caps_catch_up_after_a_stalled_frame() {
+        let mut hold = ScrollHold::default();
+        hold.press(1);
+        assert_eq!(hold.advance(350.0), 0, "先走完按住延迟");
+        assert_eq!(hold.advance(500.0), 4, "慢帧最多补 4 行");
+        assert_eq!(hold.advance(16.0), 1, "丢弃的时间不再回补");
     }
 
     /// 回归：egui 把按住不放的键作为 `repeat: true` 重复投递，终端必须逐次发送。
