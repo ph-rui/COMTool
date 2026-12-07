@@ -12,7 +12,9 @@ T31 接通 RTF 复制与打印（Win32 `CF_RTF`、PowerShell 系统打印对话�
 T32 按 C# 客户端像素坐标重排网络扫描与端口扫描窗口，T33 按 C# `ConfirmDialog`
 重绘移除会话确认框并补齐四段文案与密码备注，T34 按 C# `SshPasswordDialog`
 把 SSH 密码框改为独立视口并补齐 `●` 掩码与 Remember/写盘路径，T35 增加
-用户名补录（`SSH login` 形态）与空密码 `none` 认证。
+用户名补录（`SSH login` 形态）与空密码 `none` 认证；T36 按 C# `SftpPane.axaml`
+重绘 SFTP 底部「远程监控」通栏开关，T37 按 C# `MainWindow.axaml` 的 `MonSeg`
+模板与 `MainViewModel.Monitor.cs` 重绘状态栏监控分段。
 其余环境项（1px 阴影、hinting、非 Windows 字体、debug 构建等）保持原披露。
 
 ## 范围与约束
@@ -638,9 +640,111 @@ Rust 改动：
 真实连接未在 VM 上完成端到端验证；登录框 Cancel 不返回 SSH 设置窗，表单随之
 丢弃。见 UI 修复报告 §7 第 23 条。
 
+## SFTP 远程监控开关（T36）
+
+C# 出处：`SftpPane.axaml:47-83` 的 `ToggleButton.MonitorToggle` 样式与
+`559-598` 的 `MonitorBar`。该条位于 SFTP 面板第 7 行，`Border` 无外边距、
+只有 1px 上边框，`ToggleButton` 拉伸填满整行，内容用 `StackPanel` 居中：
+FontAwesome `\u{e163}` 11px + 4px 间距 + 11px「远程监控」。未选中前景
+`#666666`、悬停 `#e7e7e7`/`#3d3d3d`、选中 `#e8f5ee`/`#0f8a63` SemiBold、
+选中悬停 `#dcf0e5`/`#0b7454`。
+
+Rust 改动：
+
+- `sftp_footer` 面板改为 `Frame::NONE` 并关闭分隔线，去掉 egui
+  `side_top_panel` 默认的 8,2 内边距和 1px 分隔线；此前监控条位于
+  x=48..451、y=694..717。
+- `draw_footer` 末行改为自绘 24px 通栏：底色 `#f1f1f1`（选中 `#e8f5ee`）、
+  上边框 `#d4d4d4`；悬停 `#e7e7e7`、选中悬停 `#dcf0e5`、选中按下
+  `#d0e9dc`；前景 `#666666`/`#3d3d3d`/`#0f8a63`/`#0b7454`。图标与文字
+  均 11px、间距 4px，按整条中心水平居中；选中时文字使用
+  `Microsoft YaHei UI Bold` 对应 C# SemiBold。`SftpAct::SetMonitor` 的
+  切换行为不变，悬停提示仍为「远程监控」。
+
+实测（VM 会话 1，构建 85,201,408 B，2026-12-07 12:35:51）：
+
+- `shot-t36-sftp-off.png`（1038×730）：上边框 y=696 `#d4d4d4`，填充
+  y=697..719 `#f1f1f1`，横跨 x=40..459；图标与文字墨迹 (220..279,
+  703..712)。
+- `shot-t36-sftp-on.png`（1038×730）：填充 `#e8f5ee`，文字 `#0f8a63`，
+  墨迹 (220..279, 703..713)。
+- C# 参照 `cs-ref-monitor-off.png`、`cs-ref-monitor-on2.png`（均 1038×730）：
+  上边框 y=696、填充 y=697..719、横跨 x=40..457，墨迹 (220..280, 703..713)。
+  Rust 的 y 范围、边框与两套底色和 C# 相同；右缘比 C# 多 2px，来自 SFTP
+  面板宽度（侧栏 40px 图标轨 + 420px 面板，取整差），不是监控条自身布局；
+  文字墨迹左缘与 C# 相同，右缘少 1px，为 Bold 对 SemiBold 的字宽差。
+- 悬停与按下态按 C# `MonitorToggle` 样式实现，按「截图无悬停态、无工具
+  提示」的要求未采集。C# 该条使用字面色值、无深色覆盖，Rust 同样固定为
+  这组颜色；T37 的深色取值见 `theme.rs` 的 `mon_*` 断言。
+
+## 状态栏监控分段（T37）
+
+C# 出处：`MainWindow.axaml:27-58` 的 `Border.MonSeg` 样式、
+`456-541` 的分段模板（含 56×18 CPU 条与 28 列 × 2px）、
+`MainViewModel.Monitor.cs:359-460` 的分段文本与可见性、`186-200` 的
+`CpuBarColor`、`ThemeLight.axaml:55-70` 与 `ThemeDark.axaml:44-56` 的
+`MonSeg*` / `Mon*IconBrush` / `MonCpuBarTrackBrush`。
+
+Rust 改动：
+
+- `theme.rs` 新增 `mon_seg_text`、`mon_icon`、`mon_icon_dark`、
+  `mon_cpu_icon`、`mon_ram_icon`、`mon_net_up_icon`、`mon_net_down_icon`、
+  `mon_icon_disk`、`mon_icon_uptime`、`mon_cpu_track`，浅色与深色分别按
+  C# 资源取值；`mon_seg_border` 由 `#d0d0d0` 改为 `#b4b4b4`，
+  `mon_seg_hot` 浅色 `#ff6400`、深色 `#ff8a3d`。主题断言同步补充。
+- `monitor_ui.rs` 的 `seg_frame` 改为圆角 2、内边距 7,3、外边距 0,1；
+  新增 `seg_box`/`seg_line`/`seg_icon`/`seg_text`，13px 文本的行盒固定为
+  18px（`TextFormat.line_height`），使盒子总高为 26px。此前 epaint 的
+  13px 默认行高为 20px，盒子高 28px（截图 y=691..718）。
+- 新增 C# 文本格式 `seg_cpu_text`（`{n}%`）、`seg_ram_text`
+  （`x.xx GB / y.xx GB`）、`seg_net_text`（`x.xx Mb/s`）、
+  `seg_partition_text`（`{mount}: {pct}%`）。`draw_segments` 改为
+  图标 + 文本 + 56×18 CPU 迷你条，分组 `Spacing=3`、左 4、右 8；
+  CPU 条轨道 `#1f1f1f`（深色 `#111111`）、圆角 2、28 列 × 2px，
+  按轨道裁剪，列色沿用 `CpuBarColor`（≥80 `#d84a2f`、≥50 `#e8a31a`、
+  其余 `#2e9e4f`）；分区段只在首个盒子画磁盘图标，占用率 ≥80% 用
+  `mon_seg_hot`。
+- `app.rs` 的状态栏 `Panel::bottom("comtool_status_bar")` 关闭
+  `show_separator_line`，顶边不再画 `#b4b4b4` 分隔线；无快照时中间列
+  补 4px 左边距对应 C# `Margin="4,0,4,0"`。
+- 新增单测 `seg_box_height_matches_csharp`（1px 边框 + 3px 内边距 +
+  18px 内容 + 3px + 1px = 26px，加外边距后 28px）与
+  `segment_texts_match_csharp_view_model`（CPU/RAM/网络/分区文本格式）。
+
+实测（VM 会话 1，构建 85,201,408 B，2026-12-07 12:35:51）：
+
+- `shot-t37-monitor-off.png`（1038×730）：y=686 起为 `#f0f0f0`，顶边无
+  `#b4b4b4` 分隔线；监控关闭时不显示分段。
+- `shot-t37-monitor-on.png`（1038×730）：分段盒 y=690..715（26px），内容
+  行高 18px；自左至右 host 467..562、CPU 568..681、RAM 685..834、上传
+  840..933、下载 939..1027（右缘被状态栏边界裁剪）。
+- C# 参照 `cs-ref-monitor-on2.png`：分段盒同为 y=690..715；host 467..562、
+  CPU 568..682、RAM 686..838、上传 842..938、下载 942..1036。Rust 各盒
+  比 C# 窄 1–3px，累计左移不超过 3px。墨迹对照（Rust 对 C#）：
+  host (475..555, 696..710) 对 (475..555, 697..710)，CPU
+  (577..673, 694..711) 对 (577..674, 694..711)，RAM (693..826, 698..709)
+  对 (695..828, 698..709)，上传 (848..927, 697..709) 对 (850..929,
+  697..709)，下载 (947..1026, 697..709) 对 (950..1029, 697..709)。
+  差异来自灰度抗锯齿相对 C# ClearType 的字形步进，配色与盒子高度一致。
+- CPU 迷你条：Rust (618..673, 694..711)，C# (619..674, 694..711)，均
+  56×18；轨道 `#1f1f1f`，列色 `#2e9e4f`/`#e8a31a`/`#d84a2f` 与
+  C# `CpuBarColor` 相同。
+- 1038px 窗口宽度下，C# 与 Rust 都只显示 host、CPU、RAM、上传、下载五段。
+  为区分「字段缺失」与「宽度裁切」，另把窗口加宽到 1700px 复采一轮：
+  C# `cs-ref-monitor-wide.png`（1700×800，98,889 B，SHA-256
+  `0c9386d7…`）与 Rust `shot-t37-wide.png`（1700×730，163,363 B，
+  `18ef44e4…`）都在下载段之后继续显示正常运行时间与 `/`、`/boot/efi`、
+  `/media/sangfor/vdb` 三个分区段，其中 90% 的分区段为热色；因此 1038px
+  下的缺段来自宽度裁切，不是字段缺失。该轮只用于确认字段存在，监控数值
+  随采样时刻变化，不计入交付截图。
+- C# 的下载盒边框溢出 BodyGrid 的 10px 右边距到 x=1036，Rust 在状态栏
+  边界 x=1027 裁剪，因而末盒右侧边框与 8px 内边距不可见，文字完整。该
+  差异不影响前四段与文字内容，见 UI 修复报告 §7 第 25 条。
+- 深色主题配色按 C# 资源实现并有断言，未采集截图。
+
 ## 验证
 
-- 本机 `cargo test --workspace`：53 个测试目标、640 项通过、0 失败。
+- 本机 `cargo test --workspace`：53 个测试目标、642 项通过、0 失败。
 - 本机 `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
 - VM `cargo build -p comtool-app`：T18–T21 产物 84,942,336 B（2026-12-05 13:55:03）；
   T22 产物 84,965,376 B（2026-12-05 16:55:49）；T23 产物 84,974,592 B
@@ -652,7 +756,8 @@ Rust 改动：
   T31 产物 85,079,040 B（2026-12-07 09:31:48）；T32 产物 85,086,208 B
   （2026-12-07 10:26:12）；T33 产物 85,112,832 B（2026-12-07 10:56:43）；
   T34 产物 85,157,376 B（2026-12-07 11:43:17）；T35 产物 85,183,488 B
-  （2026-12-07 11:55:00）。十五次 rc=0，无 `warning`。部署路径
+  （2026-12-07 11:55:00）；T36/T37 产物 85,201,408 B（2026-12-07 12:35:51）。
+  十六次 rc=0，无 `warning`。部署路径
   `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`。
 - 截图（VM 会话 1，1038×730）：
   - `shot-t20d-term-menu.png`：菜单 232×616，底色/边框/分隔线与 C# 一致，
@@ -704,6 +809,13 @@ Rust 改动：
   - `shot-t35-login-empty.png`、`shot-t35-login-typed.png`：T35 登录框空态与
     用户名 `alice` 输入态（390×230），OK 由置灰变为可用；`shot-t35-sshpw-empty.png`
     为密码形态回归截图（390×190）。
+  - `shot-t36-sftp-off.png`、`shot-t36-sftp-on.png`：T36 SFTP 底部
+    「远程监控」通栏开关未选中与选中态（1038×730，147,509 B / 153,012 B）。
+  - `shot-t37-monitor-off.png`、`shot-t37-monitor-on.png`：T37 监控关闭时
+    状态栏无顶部分隔线、开启时五段监控盒（1038×730，147,060 B / 152,978 B）；
+    `cs-ref-monitor-off.png`、`cs-ref-monitor-on2.png` 为 C# 同状态对照；
+    另采 1700px 宽补充图 `shot-t37-wide.png`、`cs-ref-monitor-wide.png`，
+    用于确认 1038px 下未显示的正常运行时间与分区段确实存在（见上文）。
   - `shot-t18-find.png`：查找输入框 2px `#0078d7` 聚焦边框。
   - `shot-t18-serial-filter.png`：配置含 COM202/COM9/COM210，扫描成功时仅显示
     COM202/COM210。
