@@ -143,12 +143,20 @@ pub fn draw_event_log_dialog(app: &mut ComtoolApp, ctx: &egui::Context) {
     }
 }
 
-/// 通用错误提示框（C# `ShowErrorAsync`：窗口 440×190、红色 28px 图标、
-/// 12px 自动换行正文、右下「确定」96×30）。
+/// 通用错误提示框（C# `ShowErrorAsync`：客户区 440×190、红色 28px 图标、
+/// 12px 自动换行正文、底部居中「确定」96×30）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ErrorDialog {
     pub message: String,
 }
+
+/// C# `CreateDialog(440, 190)` 的客户区尺寸（`MainWindow.axaml.cs:3401`）。
+pub const ERROR_DIALOG_CLIENT: egui::Vec2 = egui::vec2(440.0, 190.0);
+/// C# 窗口在 Windows 上的系统标题栏高度；实测外框 442×222（190 + 32）。
+pub const ERROR_DIALOG_TITLE_H: f32 = 32.0;
+/// egui `fixed_size` 指定含自绘标题栏的外框，因此要加上 C# 的标题栏高度。
+pub const ERROR_DIALOG_SIZE: egui::Vec2 =
+    egui::vec2(ERROR_DIALOG_CLIENT.x, ERROR_DIALOG_CLIENT.y + ERROR_DIALOG_TITLE_H);
 
 impl ErrorDialog {
     pub fn new(message: impl Into<String>) -> Self {
@@ -189,6 +197,14 @@ fn error_ok_label() -> egui::text::LayoutJob {
     job
 }
 
+/// 错误框内容区：C# `Grid Margin="16"` 后的正文区为 408×120；窗口外框
+/// 高度由内容决定，这里把内容拉到 `fixed_size` 给出的可用高度，使外框
+/// 保持 222（客户区 190 + 32 标题栏）。
+fn error_dialog_content_size(ui: &mut egui::Ui) {
+    ui.set_min_size(egui::vec2(408.0, 120.0));
+    ui.set_min_height(ui.available_height().max(120.0));
+}
+
 /// 绘制错误提示框；关闭（含右上角 ×）即丢弃状态。
 pub fn draw_error_dialog(app: &mut ComtoolApp, ctx: &egui::Context) {
     let Some(dialog) = app.error_dialog.as_ref() else {
@@ -204,16 +220,17 @@ pub fn draw_error_dialog(app: &mut ComtoolApp, ctx: &egui::Context) {
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
-        // C# `CreateDialog(440, 190)` 固定外框；egui 的 default_height 只是
-        // 初值，内容不足时会收缩，这里用 fixed_size 保持外框一致。
-        .fixed_size(egui::vec2(440.0, 190.0))
+        // C# `CreateDialog(440, 190)` 的 `Height` 是客户区；Windows 系统标题栏
+        // 32px，实测外框 442×222。egui 的 `fixed_size` 含自绘标题栏，因此用
+        // `ERROR_DIALOG_SIZE`（客户区高度加标题栏）才能对齐 C# 外框与按钮绝对位置。
+        .fixed_size(ERROR_DIALOG_SIZE)
         .show(ctx, |ui| {
             // C# Grid `Margin="16"`；egui 窗框自带约 6px 内边距，这里再补 10px，
             // 使正文与按钮相对外框的缩进与 C# 相同。
             egui::Frame::NONE
                 .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
-                    ui.set_min_size(egui::vec2(408.0, 120.0));
+                    error_dialog_content_size(ui);
                     ui.horizontal_top(|ui| {
                         ui.add(egui::Label::new(
                             egui::RichText::new("\u{f05e}")
@@ -565,5 +582,43 @@ mod tests {
         output.textures_delta.clear();
         assert!(size.x <= 88.0, "内容宽 {}", size.x);
         assert!(size.y <= 26.0, "内容高 {}", size.y);
+    }
+
+    /// C# `CreateDialog(440, 190)`：客户区 190 + 32px 系统标题栏 = 外框 222。
+    #[test]
+    fn error_dialog_frame_matches_csharp() {
+        assert_eq!(ERROR_DIALOG_CLIENT, egui::vec2(440.0, 190.0));
+        assert_eq!(ERROR_DIALOG_TITLE_H, 32.0);
+        assert_eq!(ERROR_DIALOG_SIZE, egui::vec2(440.0, 222.0));
+        let ctx = egui::Context::default();
+        let mut rect = egui::Rect::NOTHING;
+        // 无头运行默认屏幕极小会把窗口钳到内容高度，显式给足屏幕。
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1024.0, 768.0),
+            )),
+            ..Default::default()
+        };
+        // 窗口尺寸经 `Resize` 在两三帧内收敛，连续跑几帧取稳定值。
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(input.clone(), |ui| {
+                if let Some(r) = egui::Window::new("COMTool")
+                    .id(egui::Id::unique("error_dialog_test"))
+                    .fixed_size(ERROR_DIALOG_SIZE)
+                    .show(ui.ctx(), |ui| {
+                        error_dialog_content_size(ui);
+                    })
+                {
+                    rect = r.response.rect;
+                }
+            });
+            output.textures_delta.clear();
+        }
+        assert_eq!(
+            rect.size(),
+            ERROR_DIALOG_SIZE,
+            "egui 外框应与 C# 同为 440×222"
+        );
     }
 }
