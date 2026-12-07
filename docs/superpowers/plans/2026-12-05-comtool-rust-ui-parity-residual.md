@@ -1,4 +1,4 @@
-# UI 原生修复残余项对齐（T18–T33）
+# UI 原生修复残余项对齐（T18–T34）
 
 处理 UI 原生修复报告 §7 中仍可由代码对齐的差异：侧栏串口列表过滤、文本输入框
 聚焦边框、终端菜单（尺寸、行高、配色与子菜单箭头）、两个模态对话框的行高/尺寸
@@ -10,7 +10,8 @@ T28 接通终端「终端显示」子菜单与 16px 滚动条，T29 接通终端
 文件与事件日志，T30 接通「特殊命令」子菜单（SSH 信号、串口 Break 与控制字节），
 T31 接通 RTF 复制与打印（Win32 `CF_RTF`、PowerShell 系统打印对话框），
 T32 按 C# 客户端像素坐标重排网络扫描与端口扫描窗口，T33 按 C# `ConfirmDialog`
-重绘移除会话确认框并补齐四段文案与密码备注。
+重绘移除会话确认框并补齐四段文案与密码备注，T34 按 C# `SshPasswordDialog`
+把 SSH 密码框改为独立视口并补齐 `●` 掩码与 Remember/写盘路径。
 其余环境项（1px 阴影、hinting、非 Windows 字体、debug 构建等）保持原披露。
 
 ## 范围与约束
@@ -544,9 +545,59 @@ Rust 改动：
 未测与残余：备注行无 C# 对照截图；按钮填充边缘存在 ≤1px 抗锯齿差异；悬停色与
 深色主题未逐像素比对；标题栏拖动未实现，见 UI 修复报告 §7 第 21 条。
 
+## SSH 密码框（T34）
+
+C# 出处：
+
+- `SshPasswordDialog.cs`：独立 `Window`，`Width=390`、`Height=190`、
+  `MinWidth=320`、`MinHeight=170`、`CanResize=False`、`WindowStartupLocation=CenterOwner`；
+  内容外边距 16；标题 `SSH password` 14px SemiBold；密码框 358×32、圆角 4，
+  聚焦 2px `#0078d7`、失焦 1px `#666666`，左右内距 9，占位 `Password`，
+  `PasswordChar='\u25cf'`；`Remember password` 复选框 20×20、默认勾选、文字 14px
+  自 x=44 起；Cancel/OK 各 80×28、间距 8、右对齐，按钮行 y=128。
+- `MainWindow.axaml.cs`：连接成功后才调用 `RememberSshPassword`，未勾选时仅写入
+  进程内密码缓存，勾选时同时加密写回配置。
+
+Rust 改动：
+
+- 新增 `ssh_password.rs`：`egui::Viewport` 复刻独立窗口（标题 `SSH password`、
+  390×190、不可缩放、首帧按父窗居中）；删除原 `egui::Window("SSH 密码")` 与
+  `SshPrompt`，改由 `SshPasswordPrompt` 持有会话、密码缓冲与 Remember。
+- 新增 `PasswordBuffer: TextBuffer`：界面显示 U+25CF「●」，内部保留明文，
+  撤销/重做按掩码快照还原明文；不使用 egui 内置 `.password(true)`（其掩码为
+  U+2022「•」）。
+- `fonts.rs` 在 Windows 注册 `Segoe UI Symbol`。密码框有内容时改用该字族并设置
+  自定义 layouter：补 0.8px 字距、行盒压到 17px，使掩码步进约 12.8px，与 C# 的
+  28/41/54/67/80/92 起点一致。
+- 焦点与键盘：首帧聚焦密码框；Enter 提交、Esc 与关闭请求取消；点击 Remember
+  行切换勾选；密码为空时提交不关闭窗口。提交后经
+  `open_ssh_session_with_password` → `open_ssh_conn_inner(s, Some((password,
+  remember)))` 建立连接，连接成功才写 `pw_cache`，勾选 Remember 时写回 `passwd_enc`
+  并保存配置。
+- `deploy/interactive-shot.ps1` 新增 `-Paste`，配合
+  `COMTOOL_RS_DEMO_SSH_PASSWORD=<会话 key 或 host>` 采集输入态。
+
+实测（VM 会话 1，构建 85,157,376 B，2026-12-07 11:43:17）：
+
+- `shot-t34-sshpw-empty2.png`（390×190）：标题墨迹 (17..287, 20..33) 对 C#
+  (17..277, 19..32)；占位文字 (29..87, 55..65) 对 C# (28..89, 56..65)；
+  复选框蓝区 (16..35, 93..112) 色值 `#0078d7`；Remember 文字 (45..183, 99..112)
+  对 C# (45..182, 99..111)；Cancel/OK 填充 x=206..373、y=128..155 对 C#
+  207..372、128..155。
+- `shot-t34-sshpw-typed.png`（390×190）：6 个 `●` 起点 28/41/54/66/79/92、
+  宽 10px，C# 28/41/54/67/80/92；光标 x=103、y=51..70，C# x=102、y=52..68；
+  聚焦边框两行 `#0078d7`，与 C# 相同。
+
+未测与残余：标题块因 Rust 用 `Microsoft YaHei UI Bold` 对应 C# SemiBold，墨迹
+右缘多 10px（287 对 277）；C# 为 ClearType、Rust 为灰度抗锯齿；掩码基线比 C# 低
+1px；egui `cursor_rect` 上下各扩 1.5px，光标高 20px 对 C# 17px；按钮填充存在
+0.5px 相位差；本轮只采集空态与输入态截图，Remember 切换、Cancel/OK 点击、
+Enter/Esc 与连接成功后的写盘路径由代码审查确认，未在 VM 上逐项点击验证。
+深色主题与悬停态未截图比对，见 UI 修复报告 §7 第 22 条。
+
 ## 验证
 
-- 本机 `cargo test --workspace`：53 个测试目标、626 项通过、0 失败。
+- 本机 `cargo test --workspace`：53 个测试目标、631 项通过、0 失败。
 - 本机 `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
 - VM `cargo build -p comtool-app`：T18–T21 产物 84,942,336 B（2026-12-05 13:55:03）；
   T22 产物 84,965,376 B（2026-12-05 16:55:49）；T23 产物 84,974,592 B
@@ -556,8 +607,8 @@ Rust 改动：
   T28 产物 84,918,272 B（2026-12-07 00:15:54）；T29 产物 84,954,624 B
   （2026-12-07 01:14:54）；T30 产物 84,979,712 B（2026-12-07 02:45:06）；
   T31 产物 85,079,040 B（2026-12-07 09:31:48）；T32 产物 85,086,208 B
-  （2026-12-07 10:26:12）；T33 产物 85,112,832 B（2026-12-07 10:56:43）。
-  十三次 rc=0，无 `warning`。部署路径
+  （2026-12-07 10:26:12）；T33 产物 85,112,832 B（2026-12-07 10:56:43）；
+  T34 产物 85,157,376 B（2026-12-07 11:43:17）。十四次 rc=0，无 `warning`。部署路径
   `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`。
 - 截图（VM 会话 1，1038×730）：
   - `shot-t20d-term-menu.png`：菜单 232×616，底色/边框/分隔线与 C# 一致，
@@ -603,11 +654,14 @@ Rust 改动：
     （820×480）终版，按钮、表头分隔线与结果区位置逐像素对齐 C#。
   - `shot-t33-confirm.png`、`shot-t33-confirm-note.png`：T33 移除会话确认框
     436×172 与带密码备注的 436×194 版本；`cs-ref-confirm.png` 为 C# 对照。
+  - `shot-t34-sshpw-empty2.png`、`shot-t34-sshpw-typed.png`：T34 SSH 密码框
+    空态与输入态（390×190）；`cs-ref-sshpw.png`、`cs-ref-sshpw3.png` 为 C# 同状态对照；
+    `ui-t34-sshpw-empty-compare.png`、`ui-t34-sshpw-typed-compare.png` 为左右对照图。
   - `shot-t18-find.png`：查找输入框 2px `#0078d7` 聚焦边框。
   - `shot-t18-serial-filter.png`：配置含 COM202/COM9/COM210，扫描成功时仅显示
     COM202/COM210。
   - `shot-cs14-filter.png`：同配置的 C# 临时实例，与 Rust 侧栏一致隐藏 COM9；
     图像 SHA-256 与此前 `shot-cs14-sessions.png` 相同，证明 C# 同样过滤且渲染未变。
 - 原 C# 实例 PID 33400 在本轮开始前已随 VM 重启消失；T32/T33 的 C# 参照使用
-  `--selftest-r70` 临时实例，结束后按 PID 终止；Rust 实例均按 PID 终止，未触碰
-  用户运行中的 C# 实例。
+  `--selftest-r70` 临时实例，T34 的 C# 参照使用独立配置目录的临时实例，均按 PID
+  终止；Rust 实例均按 PID 终止，未触碰用户运行中的 C# 实例。
