@@ -7,7 +7,7 @@
 
 use comtool_core::{AppConfig, SerialSession, SshSession, TcpSession, TelnetSession, session};
 
-use crate::app::{ComtoolApp, RemoveConfirm};
+use crate::app::ComtoolApp;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SessionKind {
@@ -562,7 +562,6 @@ fn draw_session_row(app: &mut ComtoolApp, ui: &mut egui::Ui, row: &SidebarRow) {
         row.sub.clone(),
         row.state,
     );
-    let detail = title.clone();
     let two_line = sub.is_some();
     let row_h = if two_line {
         SESSION_ROW_H_TWO_LINE
@@ -663,18 +662,12 @@ fn draw_session_row(app: &mut ComtoolApp, ui: &mut egui::Ui, row: &SidebarRow) {
             ui.close();
         }
         if ui.button("移除会话").clicked() {
-            let question = match kind {
-                SessionKind::Serial => "Remove this serial session?",
-                SessionKind::Ssh => "Remove this SSH session?",
-                SessionKind::Telnet => "Remove this Telnet session?",
-                SessionKind::Tcp => "Remove this TCP session?",
-            };
-            app.remove_confirm = Some(RemoveConfirm {
+            app.remove_confirm = Some(crate::confirm::remove_prompt(
+                &app.cfg,
+                &app.pw_cache,
                 kind,
-                id: id.clone(),
-                question: question.into(),
-                detail,
-            });
+                &id,
+            ));
             ui.close();
         }
     });

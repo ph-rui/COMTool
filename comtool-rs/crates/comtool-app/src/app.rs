@@ -24,6 +24,7 @@ use comtool_sftp::conflict::ConflictAction;
 use comtool_sftp::{Direction, Entry, Permission};
 use comtool_term::{FontSet, HighlightScheme};
 
+use crate::confirm::RemoveConfirm;
 use crate::field_style::{checkbox_row, combo_chevron, with_field_style};
 use crate::net_ui::{NetDemo, NetworkScanState, PortScanState, parse_net_demo};
 use crate::servers_ui::{ServerKind, ServerManager};
@@ -156,14 +157,6 @@ pub struct SshPrompt {
     pub session: SshSession,
     pub password: String,
     pub title: String,
-}
-
-/// 移除会话确认框状态（M2-WP1 T4；C# ConfirmDialog 对齐，问句英文）。
-pub struct RemoveConfirm {
-    pub kind: crate::sidebar::SessionKind,
-    pub id: String,
-    pub question: String,
-    pub detail: String,
 }
 
 pub struct NewTabDialog {
@@ -389,6 +382,9 @@ pub struct ComtoolApp {
     pub ssh_prompt: Option<SshPrompt>,
     /// 移除会话确认框状态（M2-WP1 T4）；None = 未打开
     pub remove_confirm: Option<RemoveConfirm>,
+    /// 本进程内存中已持有密码的会话 id（C# `PasswordCache`）：移除 SSH/Telnet
+    /// 会话时要在确认框里提示密码一并删除。
+    pub pw_cache: std::collections::HashSet<String>,
     /// 调试钩子已处理标记（COMTOOL_RS_DEMO_DIALOG，仅首帧生效，T7 截图验收用）
     demo_dialog_done: bool,
     /// 服务器管理窗口是否打开（关闭窗口不停止服务器）。
@@ -551,6 +547,7 @@ impl ComtoolApp {
             cfg_path,
             ssh_prompt: None,
             remove_confirm: None,
+            pw_cache: std::collections::HashSet::new(),
             demo_dialog_done: false,
             servers_open: false,
             servers_selected: None,
@@ -2196,11 +2193,19 @@ impl ComtoolApp {
         // SFTP 面板随 tab 建立（M2-WP5）；连接在面板首次显示时发起。
         tab.sftp = Some(crate::sftp_pane::SftpPane::new(s.clone()));
         self.tabs.push(tab);
+        let has_passwd = resolve_session_password(s)
+            .map(|p| !p.trim().is_empty())
+            .unwrap_or(false);
         match open_ssh(s) {
             Ok(conn) => {
                 let tab = &mut self.tabs[idx];
                 tab.conn = Some(conn);
                 tab.sync_status();
+                // C# 连接成功后把密码放进进程内 `PasswordCache`，供删除确认框
+                // 提示「密码会一并删除」。
+                if has_passwd {
+                    self.pw_cache.insert(s.key.clone());
+                }
             }
             Err(e) => {
                 let tab = &mut self.tabs[idx];
@@ -2229,6 +2234,7 @@ impl ComtoolApp {
         tab.session_id = Some(s.key.clone());
         tab.kind = Some(SessionKind::Telnet);
         self.tabs.push(tab);
+        let has_passwd = !password.trim().is_empty();
         match open_telnet(&TelnetOpenOptions {
             host: s.host.clone(),
             port: s.port,
@@ -2242,6 +2248,9 @@ impl ComtoolApp {
                 let tab = &mut self.tabs[idx];
                 tab.conn = Some(Box::new(conn));
                 tab.sync_status();
+                if has_passwd {
+                    self.pw_cache.insert(s.key.clone());
+                }
             }
             Err(e) => {
                 let tab = &mut self.tabs[idx];
@@ -2431,6 +2440,13 @@ impl ComtoolApp {
         }
     }
 
+    /// 确认移除当前 `remove_confirm` 里的会话（C# `OnSessionRemoveRequested`）。
+    pub fn confirm_remove(&mut self) {
+        if let Some(rc) = self.remove_confirm.take() {
+            self.remove_session(rc.kind, &rc.id);
+        }
+    }
+
     /// (M2-WP1) 移除会话：连带关 tab → 删 config → 写盘。返回是否命中。
     pub fn remove_session(&mut self, kind: SessionKind, id: &str) -> bool {
         self.close_tabs_for_session(id);
@@ -2440,6 +2456,8 @@ impl ComtoolApp {
             SessionKind::Telnet => comtool_core::remove_telnet_session(&mut self.cfg, id),
             SessionKind::Tcp => comtool_core::remove_tcp_session(&mut self.cfg, id),
         };
+        // C# 确认后无论配置里是否还有该会话都会清密码缓存。
+        self.pw_cache.remove(id);
         if ok {
             self.save_config();
         }
@@ -3547,22 +3565,19 @@ impl ComtoolApp {
                 for sec in &sections {
                     for row in &sec.rows {
                         if row.id == id {
-                            let question = match row.kind {
-                                crate::sidebar::SessionKind::Serial => {
-                                    "Remove this serial session?"
-                                }
-                                crate::sidebar::SessionKind::Ssh => "Remove this SSH session?",
-                                crate::sidebar::SessionKind::Telnet => {
-                                    "Remove this Telnet session?"
-                                }
-                                crate::sidebar::SessionKind::Tcp => "Remove this TCP session?",
-                            };
-                            self.remove_confirm = Some(RemoveConfirm {
-                                kind: row.kind,
-                                id: row.id.clone(),
-                                question: question.into(),
-                                detail: row.title.clone(),
-                            });
+                            // COMTOOL_RS_DEMO_REMOVE_NOTE=1：截图时伪造「本进程已持有
+                            // 密码」，验证备注行排版（C# 备注依赖真实连接成功后写入缓存）。
+                            if std::env::var("COMTOOL_RS_DEMO_REMOVE_NOTE")
+                                .is_ok_and(|v| v.trim() == "1")
+                            {
+                                self.pw_cache.insert(row.id.clone());
+                            }
+                            self.remove_confirm = Some(crate::confirm::remove_prompt(
+                                &self.cfg,
+                                &self.pw_cache,
+                                row.kind,
+                                &row.id,
+                            ));
                             break;
                         }
                     }
@@ -4198,38 +4213,8 @@ impl ComtoolApp {
             }
         }
 
-        // ── 移除会话确认（M2-WP1 T4，C# ConfirmDialog 对齐）──
-        if self.remove_confirm.is_some() {
-            let mut removed = false;
-            let mut cancelled = false;
-            if let Some(rc) = self.remove_confirm.as_ref() {
-                egui::Window::new("Remove session")
-                    .collapsible(false)
-                    .resizable(false)
-                    .min_size(egui::vec2(320.0, 0.0))
-                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                    .show(&ctx, |ui| {
-                        ui.label(&rc.question);
-                        ui.label(egui::RichText::new(&rc.detail).strong());
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("Remove").clicked() {
-                                removed = true;
-                            }
-                            if ui.button("Cancel").clicked() {
-                                cancelled = true;
-                            }
-                        });
-                    });
-            }
-            if removed {
-                if let Some(rc) = self.remove_confirm.take() {
-                    self.remove_session(rc.kind, &rc.id);
-                }
-            } else if cancelled {
-                self.remove_confirm = None;
-            }
-        }
+        // ── 移除会话确认（M2-WP1 T4，C# `ConfirmDialog` 像素对齐，T33）──
+        crate::confirm::draw(self, &ctx);
     }
 }
 

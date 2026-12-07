@@ -89,6 +89,12 @@ pub struct Theme {
     pub btn_border: Color32,
     pub btn_hover: Color32,
     pub btn_active: Color32,
+    // 确认框等标准对话框按钮：C# Fluent 默认按钮实测 `#cccccc`（浅色）、
+    // `DialogDanger` 的 `DangerBrush`（浅色 #c42b1c / 深色 #d13438）。
+    pub dialog_btn_bg: Color32,
+    pub dialog_btn_hover: Color32,
+    pub danger_btn: Color32,
+    pub danger_btn_hover: Color32,
 }
 
 const fn rgb(v: u32) -> Color32 {
@@ -161,6 +167,13 @@ impl Theme {
                 btn_border: egui::Color32::from_black_alpha(0x1a),
                 btn_hover: egui::Color32::from_black_alpha(0x1a),
                 btn_active: egui::Color32::from_black_alpha(0x66),
+                // 436×172 确认框截图实测填充 #cccccc（悬停色未取到 C# 样本，按
+                // Fluent 悬停压暗 10% 推导）；危险色取 `ThemeLight.axaml` 的
+                // `DangerBrush` / `DangerHoverBrush`。
+                dialog_btn_bg: rgb(0xcccccc),
+                dialog_btn_hover: rgb(0xb8b8b8),
+                danger_btn: rgb(0xc42b1c),
+                danger_btn_hover: rgb(0xa3221a),
             },
             Skin::Dark => Self {
                 window_bg: rgb(0x212121),
@@ -221,6 +234,12 @@ impl Theme {
                 btn_border: rgb(0x404040),
                 btn_hover: rgb(0x3a3a3a),
                 btn_active: rgb(0x4a4a4a),
+                // 深色确认框按钮未取得 C# 截图：中性按钮按深色 Fluent 推导，
+                // 危险色取 `ThemeDark.axaml` 的 `DangerBrush` / `DangerHoverBrush`。
+                dialog_btn_bg: rgb(0x333333),
+                dialog_btn_hover: rgb(0x3f3f3f),
+                danger_btn: rgb(0xd13438),
+                danger_btn_hover: rgb(0xe05257),
             },
         }
     }

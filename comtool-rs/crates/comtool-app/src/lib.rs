@@ -3,6 +3,7 @@
 
 pub mod about;
 pub mod app;
+pub mod confirm;
 pub mod event_log;
 pub mod find_ui;
 pub mod field_style;
