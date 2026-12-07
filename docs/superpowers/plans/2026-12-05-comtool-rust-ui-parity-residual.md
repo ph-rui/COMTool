@@ -784,9 +784,54 @@ Rust 改动：
   1200ms 多 55 行）；未在 30/60/144Hz 下逐档测量。
 - 按下后窗口失焦、滚动条隐藏与标签切换的清零路径由状态逻辑覆盖，未逐项点击。
 
+## 错误框按钮图标与居中（T39）
+
+C# 出处：`MainWindow.axaml.cs:3399-3420` 的 `ShowErrorAsync` 使用
+`DialogButtonContent("确定", "\uf00c", "#16a34a")`，按钮 96×30；`5112-5137`
+的 `DialogButtonContent` 为水平 StackPanel，`Spacing=6` 且居中，Font Awesome
+勾 12px、显式色 `#16a34a`，文字 12px 继承按钮前景；`5140-5157` 的
+`BottomButtonRow` 把按钮行置于内容区底部并水平居中。
+
+Rust 改动：
+
+- `term_dialogs.rs` 新增 `error_ok_label()`：两段 `LayoutJob`，FA `\u{f00c}`
+  12px `#16a34a`，第二段以 6px `leading_space` 接 12px「确定」；文字色用
+  `Color32::PLACEHOLDER`，由按钮前景解析。
+- 错误框按钮改用该 job，尺寸仍为 96×30；按钮行由右对齐改为
+  `Layout::bottom_up(Align::Center)`，贴内容区底边并水平居中，与 C#
+  `BottomButtonRow` 一致。
+- `deploy/interactive-shot.ps1` 增加 `-NoIme`，截图前解除 IME 关联，避免
+  候选窗与组合文本进入验收截图；`run-shot2.py` 透传该参数。
+
+单测：`error_ok_button_matches_csharp_dialog_button_content` 校验两段文本、
+字族、12px 字号、勾色、6px 间距与文字占位色；
+`error_ok_button_content_fits_csharp_button` 在安装字体后断言内容宽 ≤88px、
+高 ≤26px。
+
+实测（VM 会话 1，构建 85,209,600 B，2026-12-07 15:26:46）：
+
+- C# 参照 `cs-ref-error-menu.png`（1038×730，23,217 B，SHA-256 `c6179110…`）：
+  临时实例以同一配置打开未连接的 TCP 会话，`ShowErrorAsync` 弹出「连接失败」
+  错误框；按钮可见范围 x=472..565、y=426..453，绿勾 x=500..508、y=436..442，
+  「确定」墨迹 x=517..538。
+- `shot-t39-error5.png`（1038×730，43,530 B，SHA-256 `74c67ed5…`）：同一路径
+  （未连接 TCP → Shift+右键 → 特殊命令 → SIGINT）弹出错误框；按钮可见范围
+  x=472..565、y=414..441，绿勾 x=499..508、y=426..432，「确定」墨迹
+  x=516..538。按钮左右边界与 C# 相同，内容横向墨迹差 ≤1px；纵向差 12px
+  来自外框高度，见下条。
+- 截图前指针移到 (5,5)，无悬停态与工具提示；`-NoIme` 在截图日志中记录
+  `ime detached`。
+
+未截图与残余：
+
+- Rust 外框 440×190 含 egui 标题栏，C# 外框 442×222（客户区 190 + 系统
+  标题栏 32）；两者均垂直居中，按钮相对外框底边各为 18px，绝对 y 差 12px。
+  外框高度语义差异沿用 T30 记录，本次未改。
+- 深色主题下按钮前景与绿勾未单独截图。
+
 ## 验证
 
-- 本机 `cargo test --workspace`：53 个测试目标、647 项通过、0 失败。
+- 本机 `cargo test --workspace`：53 个测试目标、649 项通过、0 失败。
 - 本机 `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
 - VM `cargo build -p comtool-app`：T18–T21 产物 84,942,336 B（2026-12-05 13:55:03）；
   T22 产物 84,965,376 B（2026-12-05 16:55:49）；T23 产物 84,974,592 B
@@ -799,7 +844,8 @@ Rust 改动：
   （2026-12-07 10:26:12）；T33 产物 85,112,832 B（2026-12-07 10:56:43）；
   T34 产物 85,157,376 B（2026-12-07 11:43:17）；T35 产物 85,183,488 B
   （2026-12-07 11:55:00）；T36/T37 产物 85,201,408 B（2026-12-07 12:35:51）；
-  T38 产物 85,208,064 B（2026-12-07 14:12:11）。十七次 rc=0，无 `warning`。部署路径
+  T38 产物 85,208,064 B（2026-12-07 14:12:11）；T39 产物 85,209,600 B
+  （2026-12-07 15:26:46）。十八次 rc=0，无 `warning`。部署路径
   `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`。
 - 截图（VM 会话 1，1038×730）：
   - `shot-t20d-term-menu.png`：菜单 232×616，底色/边框/分隔线与 C# 一致，
@@ -861,11 +907,14 @@ Rust 改动：
   - `shot-t38-page2.png`、`shot-t38-hold2.png`：T38 滚动条轨道空白区按住
     80ms 与 1200ms 的滚动态（1038×730，123,914 B / 124,139 B）；顶端行号
     218 对 163，确认单击一屏与按住连续逐行。
+  - `shot-t39-error5.png`：T39 错误框按钮（1038×730，43,530 B），绿勾 12px、
+    `#16a34a`、距文字 6px，按钮 96×30 水平居中；`cs-ref-error-menu.png`
+    为 C# 同对话框参照（1038×730，23,217 B）。
   - `shot-t18-find.png`：查找输入框 2px `#0078d7` 聚焦边框。
   - `shot-t18-serial-filter.png`：配置含 COM202/COM9/COM210，扫描成功时仅显示
     COM202/COM210。
   - `shot-cs14-filter.png`：同配置的 C# 临时实例，与 Rust 侧栏一致隐藏 COM9；
     图像 SHA-256 与此前 `shot-cs14-sessions.png` 相同，证明 C# 同样过滤且渲染未变。
 - 原 C# 实例 PID 33400 在本轮开始前已随 VM 重启消失；T32/T33 的 C# 参照使用
-  `--selftest-r70` 临时实例，T34 的 C# 参照使用独立配置目录的临时实例，均按 PID
+  `--selftest-r70` 临时实例，T34/T39 的 C# 参照使用独立配置目录的临时实例，均按 PID
   终止；Rust 实例均按 PID 终止，未触碰用户运行中的 C# 实例。
