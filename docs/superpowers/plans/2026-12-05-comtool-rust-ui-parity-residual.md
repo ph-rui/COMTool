@@ -1052,16 +1052,103 @@ Rust 改动：
   睡眠不持锁），驱动卡死时仍可能阻塞。`tcp.rs` 与 `telnet.rs` 的 `tx` 也仍是
   同步写，对端不读导致发送缓冲满时会阻塞 UI 线程。两者均记为后续项。
 
+## SFTP 分栏拖动与窗口几何持久化（T44）
+
+现象（用户复现录屏 `/home/zlgmcu/tftp_dir/test.mp4`，1710×830、24 fps、
+20.5 s、492 帧）：
+
+- 拖动 SFTP 侧栏右缘后，侧栏与右侧内容区之间出现纯黑竖带，色值 RGB(5,5,5)，
+  x=895..964（70px），纵向自标题栏下沿至窗口底边（y=327..771）。同一帧内
+  侧栏内容止于 x=894，右侧内容区的标签条自 x=965 起；以窗口左缘 x≈535 计，
+  竖带占窗口内 x=360..429。该竖带在拖动中出现三次：帧 151–175（25 帧，
+  约 1.0 s）、215–232（18 帧，约 0.75 s）、401–440（40 帧，约 1.7 s），
+  拖动结束后消失。
+- 关闭窗口后重新打开，窗口回到默认 850×500，配置中的 1052×742 不生效。
+
+原因：
+
+- SFTP 页是唯一用 egui 面板自带拖拽调整宽度的页面（`default_size`、
+  `min_size`、`max_size` 加面板边缘的 resize 热区）。拖动中该页侧栏的绘制
+  范围与后续内容区的布局起点不一致：实测侧栏内容止于窗口内 x=359，内容区
+  自 x=430 起，中间 70px 没有任何绘制，露出 eframe 清屏色。会话页用 3px
+  自绘分栏条加 `exact_size`，同一状态下边界连续。
+- 3px 分栏条的拖拽把 `Response::drag_delta()` 的逐帧增量叠加到按下时的固定
+  宽度上。连续拖动时每帧都按「起点宽 + 本帧增量」重算，侧栏只在起点附近
+  抖动，无法跟随指针。
+- 窗口尺寸：Rust 的 `AppConfig` 没有 `window` 字段，`base_viewport()` 固定
+  850×500，退出时也不写盘。C# 的 `WindowConfig{width,height,maximized}` 在
+  关闭窗口与切换最大化时由 `PersistWindowSize()` 写回，启动时由
+  `ApplyWindowSizeConfig()` 恢复。
+
+改动：
+
+- `comtool-core/config.rs`：新增 `WindowConfig`（默认 850×500、不最大化，
+  `extra` 原样保留未知字段），`AppConfig` 增加 `window`；`config_roundtrip`
+  的测试配置补 1024×716 与 `maximized=true` 并断言往返一致。
+- `main.rs`：`base_viewport(&WindowConfig)` 按配置设置内尺寸与最大化状态，
+  小于 C# 下限 500×320 时取下限；建窗前先读一次配置。
+- `app.rs`：`observe_window_geometry()` 每帧记录非最大化时的内尺寸，最大化
+  状态变化时立即写回；`on_exit()` 写回；首次拿到监视器尺寸时按整块屏幕
+  夹取一次（近似 C# `FitWindowToPrimaryScreen`）。
+- `app.rs`：分隔条绘制抽为 `draw_splitter()`，位置取侧栏占位之后的
+  `available_rect` 左缘，宽度按 `PointerState::total_drag_delta()` 的累计位移
+  计算；命中区在 3px 列两侧各扩 3px，绘制宽度仍为 3px。
+- `sidebar.rs`：SFTP 页改用 `exact_size(按窗口宽夹取的宽度)` 并关闭面板自带
+  resize，宽度取 `browser_sidebar_width`（默认 460、区间同 C#
+  `_browserSidebarWidth`，只保留在内存、不写 config）；会话页面板同样关闭
+  resize，避免与自绘分栏条争用指针。
+- 新增 `devshot.rs`：应用内截图钩子（`COMTOOL_RS_SHOT_DIR`、
+  `COMTOOL_RS_SHOT_EVERY_MS`），直接取 egui 渲染结果写 PNG。桌面会话断开时
+  GDI 抓屏全黑，验收图片改由该钩子采集。
+
+实测（VM 172.16.66.163；debug 构建 85,284,864 B，2026-12-08 00:30；release
+构建 36,402,176 B，2026-12-08 00:41）：
+
+- 窗口几何（`winsize.ps1`，release 构建）：配置 900×560 → 客户区 900×560；以
+  `SetWindowPos` 改到 1000×640 后正常关闭（退出码 0）→ config
+  `window={1000,640,maximized:false}`；重启客户区 1000×640；最大化后关闭 →
+  config `window={1000,640,maximized:true}`；再启动客户区 1920×1080、
+  `IsZoomed=true`。debug 构建在 00:33 的运行得到相同结果。
+- SFTP 分栏（`sftpdrag.ps1`，900×560）：采集 24 帧，其中 21 帧为启动即最大化
+  时的 1920×1080，另有 3 帧为脚本把窗口改为 900×560 之后。两种尺寸下侧栏背景均止于
+  x=459，x=460..462 为 3px 分栏条，终端自 x=463 起，边界两侧没有
+  RGB(5,5,5) 或其它未被绘制的列。
+- 拖动路径由进程内合成指针事件覆盖：`splitter_follows_pointer_absolute_movement`
+  以 `PointerMoved`/`PointerButton` 事件把 SFTP 栏从 460 拖到 400、再拖回
+  480，逐帧断言「侧栏占位等于本帧宽度、紧随其后 3px 为分栏条」；修复前同一
+  事件序列下宽度停在 460。
+- VM 会话 2 处于断开状态，没有接收输入的桌面，`PostMessage` 与
+  `mouse_event` 注入的鼠标事件不生效（拖动前后侧栏均为 460，进程
+  `Responding=True`），因此未在 VM 上重放真实鼠标拖动。
+
+残余：
+
+- `FitWindowToPrimaryScreen` 只按整块屏幕夹取，未扣除任务栏；C# 用
+  `Screen.WorkingArea`。
+- SFTP 侧栏宽度按 C# 语义只保留在内存，重开回到 460。
+- release 产物未覆盖 `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`：该文件
+  正由用户运行中的实例（PID 3336）占用，新产物暂存为
+  `comtool-app-t44-release.exe`。
+- `send_break` 与 `tcp`/`telnet` 的同步写仍为后续项（见 T43 残余）。
+
 ## 验证
 
-- 本机 `cargo test --workspace`：53 个测试目标、661 项通过、0 失败（T41 新增
+- 本机 `cargo test --workspace`：53 个测试目标、671 项通过、0 失败（T41 新增
   `palette_matches_mobaxterm_theme` 与 `glyph_origin_uses_shared_baseline_across_faces`，
   T42 新增 `conn_dialog_geometry_matches_csharp`、
   `edit_session_sets_window_title_like_csharp` 与
   `conn_text_edit_matches_csharp_height`，T43 新增
   `tx_enqueues_without_waiting_for_the_port_lock`、
   `tx_ignores_closed_connection_and_empty_payload` 与
-  `lock_within_gives_up_when_held`）。
+  `lock_within_gives_up_when_held`；T44 新增 `window_config_defaults_match_csharp`、
+  `window_config_loads_csharp_values_and_round_trips`、
+  `base_viewport_restores_saved_size_and_maximized`、
+  `base_viewport_clamps_to_minimum_size`、
+  `sftp_sidebar_uses_browser_width_for_layout`、
+  `sftp_sidebar_splitter_drag_keeps_browser_width_in_memory`、
+  `splitter_follows_pointer_absolute_movement`、
+  `window_geometry_persists_on_exit`、
+  `fit_window_to_monitor_clamps_only_when_needed` 与 `disabled_without_env`）。
 - 本机 `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
 - VM `cargo build -p comtool-app`：T18–T21 产物 84,942,336 B（2026-12-05 13:55:03）；
   T22 产物 84,965,376 B（2026-12-05 16:55:49）；T23 产物 84,974,592 B
@@ -1077,7 +1164,9 @@ Rust 改动：
   T38 产物 85,208,064 B（2026-12-07 14:12:11）；T39 产物 85,209,600 B
   （2026-12-07 15:26:46）；T40 产物 36,382,208 B（2026-12-07 16:29:58）；
   T41 产物 36,380,160 B（2026-12-07 17:12:01）；T42 产物 36,360,704 B
-  （2026-12-07 20:04:28）；T43 产物 36,379,136 B（2026-12-07 21:19:47）。
+  （2026-12-07 20:04:28）；T43 产物 36,379,136 B（2026-12-07 21:19:47）；
+  T44 调试构建 85,284,864 B（2026-12-08 00:30）、release 构建 36,402,176 B
+  （2026-12-08 00:41，两次构建均无告警输出）。
   每轮 rc=0，无 `warning`。T40 产物小于此前的 85 MB 记录：仓库
   `Cargo.toml` 的 `[profile.release]` 仅设 `opt-level = 3`，未包含调试信息；
   本轮同步后的全量链接结果即为 36 MB。部署路径
@@ -1177,6 +1266,14 @@ Rust 改动：
     COM202/COM210。
   - `shot-cs14-filter.png`：同配置的 C# 临时实例，与 Rust 侧栏一致隐藏 COM9；
     图像 SHA-256 与此前 `shot-cs14-sessions.png` 相同，证明 C# 同样过滤且渲染未变。
+  - `phase-1-restored.png`…`phase-5-restart-maximized.png`：T44 窗口几何五阶段，
+    由应用内截图钩子抓帧。`phase-1-restored.png` 900×560（30,027 B，SHA-256
+    `f9c6c356…`）为按配置恢复；`phase-2-resized.png`、`phase-3-restart.png`
+    1000×640（均 33,044 B，`c0d44d0a…`，两帧字节相同）为改尺寸后关闭与重启
+    恢复；`phase-4-maximized.png`、`phase-5-restart-maximized.png` 1920×1080
+    （均 61,765 B，`b1582977…`）为最大化关闭后与重启后。
+  - `shot-0024.png`：T44 SFTP 页 900×560（235,565 B，SHA-256 `5751f369…`），
+    侧栏背景止于 x=459，x=460..462 为 3px 分栏条，终端自 x=463 起。
 - 原 C# 实例 PID 33400 在本轮开始前已随 VM 重启消失；T32/T33 的 C# 参照使用
   `--selftest-r70` 临时实例，T34/T39 的 C# 参照使用独立配置目录的临时实例，均按 PID
   终止；Rust 实例均按 PID 终止，未触碰用户运行中的 C# 实例。

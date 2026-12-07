@@ -741,6 +741,41 @@ impl Default for PortScanSettings {
     }
 }
 
+/// C# `WindowConfig`：窗口尺寸与最大化状态（`config.json` 的 `window`）。
+/// C# 在关闭窗口和切换最大化状态时写回（`MainWindow.PersistWindowSize`），
+/// 启动时按保存值恢复（`ApplyWindowSizeConfig`）；Rust 与之对齐。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowConfig {
+    #[serde(rename = "width", default = "def_window_width")]
+    pub width: u32,
+    #[serde(rename = "height", default = "def_window_height")]
+    pub height: u32,
+    #[serde(rename = "maximized", default)]
+    pub maximized: bool,
+    /// 未知字段原样保留，保证与 C# 双向兼容。
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+impl Default for WindowConfig {
+    fn default() -> Self {
+        Self {
+            width: def_window_width(),
+            height: def_window_height(),
+            maximized: false,
+            extra: HashMap::new(),
+        }
+    }
+}
+
+/// C# `MainWindow.DefaultWindowWidth/Height`。
+fn def_window_width() -> u32 {
+    850
+}
+fn def_window_height() -> u32 {
+    500
+}
+
 /// C# `SessionSidebarConfig`：侧栏可见性与宽度（`config.json` 的
 /// `sessionSidebar`）。Rust 当前只使用宽度做分隔条拖拽；`visible` 与未知
 /// 字段原样保留，保证与 C# 双向兼容。
@@ -797,6 +832,8 @@ pub struct AppConfig {
     pub port_scan: PortScanSettings,
     #[serde(rename = "sessionSidebar", default)]
     pub session_sidebar: SessionSidebarConfig,
+    #[serde(rename = "window", default)]
+    pub window: WindowConfig,
     #[serde(default)]
     pub servers: ServerSettings,
     /// 其余未知顶层字段原样保留（C# JsonExtensionData 对等语义）。
@@ -822,6 +859,7 @@ impl Default for AppConfig {
             macros: Vec::new(),
             port_scan: PortScanSettings::default(),
             session_sidebar: SessionSidebarConfig::default(),
+            window: WindowConfig::default(),
             servers: ServerSettings::default(),
             extra: HashMap::new(),
         }
@@ -959,6 +997,49 @@ mod terminal_config_tests {
         let v3: serde_json::Value = serde_json::from_str(&raw3).unwrap();
         assert_eq!(v3["terminal"]["fontSize"], 16.0);
         assert_eq!(v3["terminal"]["fontSizeRevision"], 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod window_config_tests {
+    use super::*;
+
+    #[test]
+    fn window_config_defaults_match_csharp() {
+        // C# `WindowConfig`：850×500、非最大化。
+        let cfg = serde_json::from_str::<AppConfig>("{}").unwrap();
+        assert_eq!(cfg.window.width, 850);
+        assert_eq!(cfg.window.height, 500);
+        assert!(!cfg.window.maximized);
+    }
+
+    #[test]
+    fn window_config_loads_csharp_values_and_round_trips() {
+        let dir = std::env::temp_dir().join(format!("comtool-window-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("config.json");
+        std::fs::write(
+            &p,
+            r#"{"version":7,"window":{"width":1052,"height":742,"maximized":true,"futureField":3}}"#,
+        )
+        .unwrap();
+
+        let cfg = AppConfig::load(&p).unwrap();
+        assert_eq!(cfg.window.width, 1052);
+        assert_eq!(cfg.window.height, 742);
+        assert!(cfg.window.maximized);
+
+        cfg.save(&p).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(v["window"]["width"], 1052);
+        assert_eq!(v["window"]["height"], 742);
+        assert_eq!(v["window"]["maximized"], true);
+        // C# `WindowConfig.Extra` 语义：未知子字段原样保留。
+        assert_eq!(v["window"]["futureField"], 3);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

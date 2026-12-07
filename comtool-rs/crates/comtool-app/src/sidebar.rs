@@ -282,7 +282,7 @@ pub enum SidebarTab {
 
 /// SFTP 侧栏宽度区间（C# `MainWindow.axaml.cs:36,4170-4178`）：
 /// `limit=max(300, 窗口宽-260)`，下限 `min(360, limit)`，上限 `min(720, limit)`。
-fn sftp_panel_limits(window_w: f32) -> (f32, f32) {
+pub fn sftp_panel_limits(window_w: f32) -> (f32, f32) {
     let limit = (window_w - 260.0).max(300.0);
     (360.0_f32.min(limit), 720.0_f32.min(limit))
 }
@@ -327,20 +327,28 @@ pub fn draw_sidebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
             .exact_size(RAIL_W)
             .resizable(false)
     } else if app.sidebar_tab == SidebarTab::SshBrowser {
+        // SFTP 页与 C# 一样走 3px 分隔条：宽度取 `_browserSidebarWidth`
+        // （默认 460），按当前窗口宽夹取。不要用 egui 面板自带的 resize：
+        // 拖动时它只把内容裁剪到指针位置，面板矩形和内容区宽度保持不变，
+        // 中间露出未绘制的清屏色（黑带），且松手后宽度才生效。
         let (min_w, max_w) = sftp_panel_limits(ui.available_width());
+        app.sftp_width_range = (min_w, max_w);
+        let width = app.browser_sidebar_width.clamp(min_w, max_w);
         egui::Panel::left("comtool_sftp_browser")
             .frame(frame)
             // Panel 默认开启 `show_separator_line`，会在边界另画一条
             // 1px #b4b4b4 竖线；C# 侧栏与内容区之间没有这条线。
             .show_separator_line(false)
-            .default_size(460.0_f32.min(max_w))
-            .min_size(min_w)
-            .max_size(max_w)
+            .exact_size(width)
+            .resizable(false)
     } else {
+        // 宽度由 `app.rs` 的 3px 分隔条控制；面板自带 resize 会另开一条
+        // 不可见的拖拽热区，与分隔条抢指针且不写 config。
         egui::Panel::left("comtool_sidebar")
             .frame(frame)
             .show_separator_line(false)
             .exact_size(sidebar_w)
+            .resizable(false)
     };
     panel.show(ui, |ui| {
         // C# 侧栏文本全部是 TextBlock：不可选中、指针经过会话行时为手形

@@ -100,11 +100,29 @@ pub const BODY_MARGIN_RIGHT: f32 = 10.0;
 pub const BODY_MARGIN_BOTTOM: f32 = 10.0;
 /// 侧栏与内容之间的 GridSplitter 宽度（C# `ColumnDefinitions="260,3,*"`）。
 pub const SPLITTER_W: f32 = 3.0;
+/// 分隔条命中区在 3px 列以外额外扩展的宽度（仅影响鼠标命中）。
+pub const SPLITTER_HIT_PAD: f32 = 3.0;
 /// 侧栏宽度夹取区间（C# `ClampSidebarWidth`：260–360）。
 pub const SIDEBAR_MIN_W: f32 = 260.0;
 pub const SIDEBAR_MAX_W: f32 = 360.0;
 /// 空态固定行合计：20+6+20+6+32（C# `RowDefinitions="*,20,6,20,6,32,2*"`）。
 const EMPTY_FIXED_H: f32 = 84.0;
+
+/// 把配置里的窗口尺寸夹到监视器内（C# `FitWindowToPrimaryScreen`）。
+/// 尺寸未超出监视器时返回 `None`，不对窗口做多余的重设。
+pub fn fit_window_to_monitor(
+    size: egui::Vec2,
+    monitor: egui::Vec2,
+) -> Option<egui::Vec2> {
+    if monitor.x <= 0.0 || monitor.y <= 0.0 || !monitor.x.is_finite() || !monitor.y.is_finite()
+    {
+        return None;
+    }
+    if size.x <= monitor.x && size.y <= monitor.y {
+        return None;
+    }
+    Some(egui::vec2(size.x.min(monitor.x), size.y.min(monitor.y)))
+}
 
 /// 空态水平对齐修正。内容列 x=295、宽 733，居中后文案与按钮左沿落在
 /// 579.5 / 647.5；Avalonia 取整向下（579 / 647），egui 取整向上（580 / 648）。
@@ -435,7 +453,19 @@ pub struct ComtoolApp {
     /// 正在拖动换位的标签 id；None = 未拖拽（C# r67 标签拖动）。
     tab_drag: Option<u64>,
     /// 分隔条拖拽起点宽度；None = 未拖拽。
-    splitter_drag_start: Option<f32>,
+    splitter_drag: Option<f32>,
+    /// SFTP 侧栏宽度（C# `_browserSidebarWidth`：默认 460、不落盘）。
+    pub browser_sidebar_width: f32,
+    /// SFTP 侧栏宽度夹取区间；`draw_sidebar` 按当前窗口宽度算出（C#
+    /// `BrowserSidebarWidth`），分隔条拖拽用同一区间。
+    pub sftp_width_range: (f32, f32),
+    /// 最近一次非最大化/非全屏的内层尺寸；退出时写回 `config.window`
+    /// （C# `_lastNormalWidth/_lastNormalHeight`）。
+    last_window_size: Option<(u32, u32)>,
+    /// 最近一次观察到的最大化状态；变化时写回（C# `PersistWindowSize`）。
+    last_window_maximized: bool,
+    /// 是否已按监视器尺寸校正过窗口（只做一次，C# `FitWindowToPrimaryScreen`）。
+    window_fit_done: bool,
     /// 标题栏 logo 纹理（懒加载；窗口图标另由 eframe 设置）。
     pub(crate) logo_texture: Option<egui::TextureHandle>,
     /// 已应用到 egui 上下文的皮肤；变化时重设 `Visuals`。
@@ -546,6 +576,8 @@ impl ComtoolApp {
             .width
             .clamp(SIDEBAR_MIN_W as u32, SIDEBAR_MAX_W as u32) as f32;
         let sidebar_visible = cfg.session_sidebar.visible;
+        let (cfg_window_width, cfg_window_height) = (cfg.window.width, cfg.window.height);
+        let cfg_window_maximized = cfg.window.maximized;
         let (ports, ports_scan_succeeded) = match try_list_serial_ports() {
             Ok(ports) => (ports, true),
             Err(_) => (Vec::new(), false),
@@ -584,7 +616,12 @@ impl ComtoolApp {
             sidebar_width,
             sidebar_visible,
             tab_drag: None,
-            splitter_drag_start: None,
+            splitter_drag: None,
+            browser_sidebar_width: 460.0,
+            sftp_width_range: (360.0, 720.0),
+            last_window_size: Some((cfg_window_width, cfg_window_height)),
+            last_window_maximized: cfg_window_maximized,
+            window_fit_done: false,
             logo_texture: None,
             applied_skin: None,
             about_open: false,
@@ -689,6 +726,161 @@ impl ComtoolApp {
                 "配置保存失败：{}（{e}）",
                 self.cfg_path.display()
             ));
+        }
+    }
+
+    /// 3px 侧栏分隔条（C# `ColumnDefinitions="260,3,*"` 的第 1 列）。
+    ///
+    /// SFTP 浏览器页用 `_browserSidebarWidth`（默认 460，按窗口宽夹取，不落盘），
+    /// 会话页用 `_sidebarWidth`（260–360，松手写 `sessionSidebar.width`）。
+    /// 拖动按指针绝对位移计算：egui 的 `Response::drag_delta()` 是逐帧增量，
+    /// 逐帧「起点宽 + 本帧增量」会把宽度反复拉回起点（用户反馈的拖动困难）。
+    ///
+    /// 命中区向两侧各扩 [`SPLITTER_HIT_PAD`]：3px 宽的列在 egui 里很难按住，
+    /// 但绘制宽度仍是 3px，布局与 C# 一致。
+    fn draw_splitter(&mut self, ui: &mut egui::Ui) {
+        if self.sidebar_visible {
+            // 分隔条画的正是侧栏占位之后的第一个 3px 列：取 `available_rect`
+            // 左缘（侧栏面板已经吃掉的空间之后），不再按「窗口左缘 + 宽度」
+            // 重算，避免侧栏自身内边距/折叠态导致两处对不上、边界留缝。
+            let body = ui.available_rect_before_wrap();
+            let hit = egui::Rect::from_min_max(
+                egui::pos2(body.left() - SPLITTER_HIT_PAD, body.top()),
+                egui::pos2(body.left() + SPLITTER_W + SPLITTER_HIT_PAD, body.bottom()),
+            );
+            let grip = ui
+                .interact(
+                    hit,
+                    ui.scope_id().with("sidebar_splitter_grip"),
+                    egui::Sense::drag(),
+                )
+                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+            if grip.drag_started() {
+                self.splitter_drag_started();
+            }
+            if grip.dragged() {
+                let total_dx = ui
+                    .ctx()
+                    .input(|i| i.pointer.total_drag_delta())
+                    .map_or(0.0, |d| d.x);
+                self.splitter_dragged(total_dx);
+            }
+            if grip.drag_stopped() {
+                self.splitter_drag_stopped();
+            }
+
+            let splitter_frame = egui::Frame::default().fill(self.theme.window_bg);
+            egui::Panel::left("comtool_sidebar_splitter")
+                .frame(splitter_frame)
+                .show_separator_line(false)
+                .exact_size(SPLITTER_W)
+                .resizable(false)
+                .show(ui, |_| {});
+        }
+    }
+
+    /// 每帧记录窗口几何（C# `OnWindowSizeChanged`）：只记非最大化、非全屏的
+    /// 尺寸；最大化状态变化时立即写回 config（C# `PersistWindowSize`）。
+    pub fn observe_window_geometry(&mut self, ctx: &egui::Context) {
+        let (inner_size, maximized_raw, fullscreen, monitor) = ctx.input(|i| {
+            let v = i.viewport();
+            (
+                v.inner_rect.map(|r| r.size()),
+                v.maximized,
+                v.fullscreen,
+                v.monitor_size,
+            )
+        });
+        // C# `FitWindowToPrimaryScreen`：保存的尺寸可能来自更大的显示器，
+        // 直接还原会让窗口落到屏幕外。首次拿到监视器尺寸时夹取一次
+        // （无显示器工作区信息，只能按整块屏幕夹取）。
+        if !self.window_fit_done
+            && let (Some(size), Some(monitor)) = (inner_size, monitor)
+        {
+            self.window_fit_done = true;
+            if let Some(fitted) = fit_window_to_monitor(size, monitor) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(fitted));
+            }
+        }
+        let maximized = maximized_raw.unwrap_or(false);
+        if let Some(size) = inner_size
+            && !maximized
+            && !fullscreen.unwrap_or(false)
+            && !self.fullscreen
+            && size.x >= 500.0
+            && size.y >= 320.0
+        {
+            self.last_window_size = Some((
+                size.x.round().max(1.0) as u32,
+                size.y.round().max(1.0) as u32,
+            ));
+        }
+        // 只有后端明确报告最大化状态时才写回，避免首帧未知（None）时把
+        // config 里的 maximized=true 误清掉。
+        if let Some(maximized) = maximized_raw
+            && maximized != self.last_window_maximized
+        {
+            self.last_window_maximized = maximized;
+            self.persist_window_geometry();
+        }
+    }
+
+    /// 把最近一次窗口尺寸/最大化状态写回 config（C# `PersistWindowSize`）。
+    pub fn persist_window_geometry(&mut self) {
+        if let Some((width, height)) = self.last_window_size {
+            self.cfg.window.width = width;
+            self.cfg.window.height = height;
+        }
+        self.cfg.window.maximized = self.last_window_maximized;
+        self.save_config();
+    }
+
+    /// 侧栏分隔条按下：记下起点宽度。SFTP 页用 `_browserSidebarWidth`，
+    /// 其余页用 `_sidebarWidth`（C# `SetSidebarWidthForTests` 同样按页分流）。
+    fn splitter_drag_started(&mut self) {
+        let width = if self.sidebar_tab == SidebarTab::SshBrowser {
+            self.browser_sidebar_width
+        } else {
+            self.sidebar_width
+        };
+        self.splitter_drag = Some(width);
+    }
+
+    /// 侧栏分隔条拖动：宽度 = 起点宽 + 指针自按下以来的**累计**水平位移，
+    /// 按当前页区间夹取。
+    ///
+    /// 必须用累计位移：egui 的 `Response::drag_delta()` 是逐帧增量，若每帧
+    /// 都用「起点宽 + 本帧增量」，宽度会被反复拉回起点，拖动表现为几乎不动
+    /// （用户反馈的「拖动困难」）。`PointerState::total_drag_delta()` 从按下
+    /// 点算起，包含拖拽阈值之前的移动。
+    fn splitter_dragged(&mut self, total_dx: f32) {
+        let Some(start_w) = self.splitter_drag else {
+            return;
+        };
+        let (min_w, max_w) = if self.sidebar_tab == SidebarTab::SshBrowser {
+            // 区间由 `draw_sidebar` 按当前窗口宽度算出（C#
+            // `BrowserSidebarWidth`：min(360/720, 窗口宽-260)）。
+            self.sftp_width_range
+        } else {
+            (SIDEBAR_MIN_W, SIDEBAR_MAX_W)
+        };
+        let width = (start_w + total_dx).clamp(min_w, max_w);
+        if self.sidebar_tab == SidebarTab::SshBrowser {
+            self.browser_sidebar_width = width;
+        } else {
+            self.sidebar_width = width;
+        }
+    }
+
+    /// 侧栏分隔条松开：会话页宽度落盘（C# `sessionSidebar.width`）；
+    /// SFTP 栏宽度按 C# 只保留在内存，不写 config。
+    fn splitter_drag_stopped(&mut self) {
+        let Some(start) = self.splitter_drag.take() else {
+            return;
+        };
+        if self.sidebar_tab != SidebarTab::SshBrowser && start != self.sidebar_width {
+            self.cfg.session_sidebar.width = self.sidebar_width.round() as u32;
+            self.save_config();
         }
     }
 
@@ -3589,6 +3781,8 @@ impl ComtoolApp {
 
     fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        // 窗口几何：每帧记录，最大化状态变化时写回（C# `PersistWindowSize`）。
+        self.observe_window_geometry(&ctx);
         // F11：全屏终端切换（C# `OnWindowKeyDown` 无条件处理，先于终端输入消费）。
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F11)) {
             self.toggle_fullscreen(&ctx);
@@ -3859,42 +4053,8 @@ impl ComtoolApp {
         // ── 左侧会话栏（C# BodyGrid 第 0 列：整高，贯穿标签条/状态栏行）──
         crate::sidebar::draw_sidebar(self, ui);
 
-        // ── 3px GridSplitter（C# 第 1 列；可拖拽调整侧栏宽度 260–360）──
-        // 侧栏折叠时 C# 把分隔条列宽设为 0（`SidebarSplitter.IsVisible = false`）。
-        if self.sidebar_visible {
-            let splitter_frame = egui::Frame::default().fill(self.theme.window_bg);
-            egui::Panel::left("comtool_sidebar_splitter")
-                .frame(splitter_frame)
-                .show_separator_line(false)
-                .exact_size(SPLITTER_W)
-                .show(ui, |ui| {
-                    let grip = ui
-                        .interact(
-                            ui.max_rect(),
-                            ui.scope_id().with("sidebar_splitter_grip"),
-                            egui::Sense::drag(),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-                    if grip.drag_started() {
-                        self.splitter_drag_start = Some(self.sidebar_width);
-                    }
-                    if grip.dragged()
-                        && let Some(start) = self.splitter_drag_start
-                        && self.sidebar_tab != SidebarTab::SshBrowser
-                    {
-                        self.sidebar_width = (start + grip.drag_delta().x)
-                            .clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
-                    }
-                    if grip.drag_stopped()
-                        && let Some(start) = self.splitter_drag_start.take()
-                        && start != self.sidebar_width
-                        && self.sidebar_tab != SidebarTab::SshBrowser
-                    {
-                        self.cfg.session_sidebar.width = self.sidebar_width.round() as u32;
-                        self.save_config();
-                    }
-                });
-        }
+        // ── 3px GridSplitter（C# 第 1 列）──
+        self.draw_splitter(ui);
 
         // C# `ApplySidebarMode`：SSH 浏览器（SFTP）页时 `ContentArea.Margin`
         // 清零，其余页左内边距 32px（`MainWindow.axaml.cs:4156`）。侧栏页
@@ -5153,6 +5313,11 @@ impl eframe::App for ComtoolApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.ui(ui);
     }
+
+    /// 退出时写回窗口尺寸（C# `Window.Closing` → `PersistWindowSize`）。
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.persist_window_geometry();
+    }
 }
 
 /// 供 main 构造：加载配置 + 字体。config_path 为 None 时用默认路径。
@@ -5282,6 +5447,240 @@ mod tests {
             egui::pos2(268.0, 458.0),
             egui::vec2(100.0, 30.0)
         ));
+    }
+
+    #[test]
+    fn sftp_sidebar_uses_browser_width_for_layout() {
+        // 回归：SFTP 页曾用 egui 面板自带的 resize，拖动时只裁剪内容、面板矩形
+        // 不动，中间露出清屏色（黑带）。现在与 C# 一样走 3px 分隔条 + 固定宽度。
+        let (mut app, _p) = test_app();
+        app.sidebar_tab = SidebarTab::SshBrowser;
+        app.sidebar_visible = true;
+        app.browser_sidebar_width = 430.0;
+        let ctx = egui::Context::default();
+        crate::fonts::install_ui_fonts(
+            &ctx,
+            &comtool_term::FontSet::load_system().expect("字体加载失败"),
+        );
+        let mut central_left = 0.0;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(850.0, 500.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                crate::sidebar::draw_sidebar(&mut app, ui);
+                egui::Panel::left("split_test")
+                    .exact_size(SPLITTER_W)
+                    .show(ui, |_| {});
+                central_left = egui::CentralPanel::default()
+                    .show(ui, |_| {})
+                    .response
+                    .rect
+                    .left();
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(app.sftp_width_range, (360.0, 590.0));
+        assert!(
+            (central_left - (430.0 + SPLITTER_W)).abs() < 0.5,
+            "内容列应从 {:.1} 开始，实际 {central_left:.1}",
+            430.0 + SPLITTER_W
+        );
+    }
+
+    #[test]
+    fn sftp_sidebar_splitter_drag_keeps_browser_width_in_memory() {
+        // C# `SetSidebarWidthForTests`：SSH 浏览器页改 `_browserSidebarWidth`，
+        // 与会话页的 `_sidebarWidth` 互不干扰；该宽度不落盘。
+        let (mut app, _p) = test_app();
+        app.sidebar_tab = SidebarTab::SshBrowser;
+        app.sftp_width_range = (360.0, 580.0);
+        app.browser_sidebar_width = 460.0;
+        let session_width = app.sidebar_width;
+        let saved_session_width = app.cfg.session_sidebar.width;
+
+        app.splitter_drag_started();
+        app.splitter_dragged(-40.0);
+        assert_eq!(app.browser_sidebar_width, 420.0);
+        assert_eq!(app.sidebar_width, session_width);
+        // 指针继续左移越过下限，按 360 夹取。
+        app.splitter_dragged(-1000.0);
+        assert_eq!(app.browser_sidebar_width, 360.0);
+        app.splitter_drag_stopped();
+        assert_eq!(app.cfg.session_sidebar.width, saved_session_width);
+
+        // 会话页仍按 260–360 夹取并写回 config。
+        app.sidebar_tab = SidebarTab::Sessions;
+        app.sidebar_width = 300.0;
+        app.splitter_drag_started();
+        app.splitter_dragged(10.0);
+        app.splitter_drag_stopped();
+        assert_eq!(app.sidebar_width, 310.0);
+        assert_eq!(app.cfg.session_sidebar.width, 310);
+    }
+
+    #[test]
+    fn fit_window_to_monitor_clamps_only_when_needed() {
+        // C# `FitWindowToPrimaryScreen`：尺寸超出监视器时按监视器夹取，
+        // 否则不动（避免每次都重设窗口尺寸）。
+        assert_eq!(
+            super::fit_window_to_monitor(egui::vec2(1052.0, 742.0), egui::vec2(1920.0, 1080.0)),
+            None
+        );
+        assert_eq!(
+            super::fit_window_to_monitor(egui::vec2(2000.0, 900.0), egui::vec2(1920.0, 1080.0)),
+            Some(egui::vec2(1920.0, 900.0))
+        );
+        assert_eq!(
+            super::fit_window_to_monitor(egui::vec2(2000.0, 1500.0), egui::vec2(1920.0, 1080.0)),
+            Some(egui::vec2(1920.0, 1080.0))
+        );
+        // 监视器尺寸未知（0/NaN）时不做夹取。
+        assert_eq!(
+            super::fit_window_to_monitor(egui::vec2(2000.0, 1500.0), egui::vec2(0.0, 0.0)),
+            None
+        );
+    }
+
+    #[test]
+    fn splitter_follows_pointer_absolute_movement() {
+        // 回归 1（拖动困难）：egui 的 `drag_delta()` 是逐帧增量。若每帧都用
+        // 「起点宽 + 本帧增量」，连续拖动时宽度会被反复拉回起点，侧栏几乎
+        // 拖不动。这里用真实指针事件逐帧拖拽，断言宽度跟随指针。
+        //
+        // 回归 2（拖动时出现黑边）：分隔条必须是与侧栏、内容区首尾相接的
+        // 3px 布局列。旧实现用 egui 自带的可拖拽 Panel，拖动期间只裁剪绘制、
+        // 布局仍按旧宽度推进，侧栏右缘与内容区之间会留出无人绘制的窄带。
+        // 这里逐帧断言「侧栏占位恰好等于宽度，紧随其后是 3px 分隔条」。
+        use egui::{Event, PointerButton, Pos2, RawInput, Rect, vec2};
+
+        let (mut app, _p) = test_app();
+        app.sidebar_tab = SidebarTab::SshBrowser;
+        app.sidebar_visible = true;
+        app.browser_sidebar_width = 460.0;
+        let ctx = egui::Context::default();
+        crate::fonts::install_ui_fonts(
+            &ctx,
+            &comtool_term::FontSet::load_system().expect("字体加载失败"),
+        );
+
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 560.0));
+        // 返回 (本帧绘制用的侧栏宽, 侧栏占位后的左缘, 分隔条占位后的左缘)。
+        let shot_frame = |app: &mut ComtoolApp, events: Vec<Event>| -> (f32, f32, f32) {
+            let input = RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut out = (0.0, 0.0, 0.0);
+            let mut output = ctx.run_ui(input, |ui| {
+                crate::sidebar::draw_sidebar(app, ui);
+                let drawn_w = app.browser_sidebar_width;
+                let after_sidebar = ui.available_rect_before_wrap().left();
+                app.draw_splitter(ui);
+                out = (drawn_w, after_sidebar, ui.available_rect_before_wrap().left());
+                egui::CentralPanel::default().show(ui, |_| {});
+            });
+            output.textures_delta.clear();
+            out
+        };
+        // 每帧都必须首尾相接：侧栏占位 == 本帧宽度，紧随其后正好 3px。
+        let assert_contiguous = |frame: (f32, f32, f32), ctx_label: &str| {
+            let (drawn_w, after_sidebar, after_splitter) = frame;
+            assert!(
+                (after_sidebar - drawn_w).abs() < 0.5,
+                "{ctx_label}: 侧栏占位应等于本帧宽度 {drawn_w}，实际 {after_sidebar}"
+            );
+            assert!(
+                (after_splitter - (after_sidebar + SPLITTER_W)).abs() < 0.5,
+                "{ctx_label}: 分隔条应紧贴侧栏右缘占 3px，实际 {after_sidebar} -> {after_splitter}"
+            );
+        };
+
+        let y = 280.0;
+        assert_contiguous(
+            shot_frame(&mut app, vec![Event::PointerMoved(Pos2::new(461.0, y))]),
+            "拖拽前",
+        );
+        assert_contiguous(
+            shot_frame(
+                &mut app,
+                vec![
+                    Event::PointerButton {
+                        pos: Pos2::new(461.0, y),
+                        button: PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Default::default(),
+                    },
+                    Event::PointerMoved(Pos2::new(461.0, y)),
+                ],
+            ),
+            "按下",
+        );
+        // 分三段左拖：460 -> 440 -> 420 -> 400。
+        for x in [441.0_f32, 421.0, 401.0] {
+            assert_contiguous(
+                shot_frame(&mut app, vec![Event::PointerMoved(Pos2::new(x, y))]),
+                &format!("拖动到 {x}"),
+            );
+        }
+        assert!(
+            (app.browser_sidebar_width - 400.0).abs() < 1.0,
+            "侧栏宽度应跟随指针到 400，实际 {}",
+            app.browser_sidebar_width
+        );
+        // 手指不动再来一帧：布局按新宽度重排，侧栏 400 + 分隔条 3px。
+        let frame = shot_frame(&mut app, vec![]);
+        assert!(
+            (frame.1 - 400.0).abs() < 1.0,
+            "静止帧侧栏占位应为 400，实际 {}",
+            frame.1
+        );
+        assert_contiguous(frame, "静止");
+
+        // 反向拖回右侧，越过起点：400 -> 440 -> 480。
+        for x in [441.0_f32, 481.0] {
+            assert_contiguous(
+                shot_frame(&mut app, vec![Event::PointerMoved(Pos2::new(x, y))]),
+                &format!("右拖到 {x}"),
+            );
+        }
+        assert!(
+            (app.browser_sidebar_width - 480.0).abs() < 1.0,
+            "右拖后侧栏宽度应为 480，实际 {}",
+            app.browser_sidebar_width
+        );
+
+        shot_frame(
+            &mut app,
+            vec![Event::PointerButton {
+                pos: Pos2::new(481.0, y),
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            }],
+        );
+        assert!(app.splitter_drag.is_none(), "松开后拖拽状态应清除");
+    }
+
+    #[test]
+    fn window_geometry_persists_on_exit() {
+        // C# `PersistWindowSize`：退出时把正常态尺寸写回 `config.window`。
+        let (mut app, path) = test_app();
+        app.last_window_size = Some((1000, 640));
+        app.last_window_maximized = false;
+        app.persist_window_geometry();
+
+        let cfg = AppConfig::load(&path).unwrap();
+        assert_eq!(cfg.window.width, 1000);
+        assert_eq!(cfg.window.height, 640);
+        assert!(!cfg.window.maximized);
+        // 其他字段不受影响。
+        assert_eq!(cfg.ssh_sessions.len(), 1);
     }
 
     #[test]
@@ -6144,3 +6543,4 @@ mod tests {
         assert_eq!(status_text(&ConnStatus::Closed("x".into())), "断开/失败: x");
     }
 }
+

@@ -37,6 +37,10 @@ fn load_fixture_fields() {
     // C# `SessionSidebarConfig`：fixture 为收缩态、360px。
     assert!(!cfg.session_sidebar.visible);
     assert_eq!(cfg.session_sidebar.width, 360);
+    // C# `WindowConfig`：fixture 为 1024×716、最大化。
+    assert_eq!(cfg.window.width, 1024);
+    assert_eq!(cfg.window.height, 716);
+    assert!(cfg.window.maximized);
 }
 
 #[test]
@@ -49,7 +53,6 @@ fn unknown_top_level_fields_preserved() {
         "currItem",
         "serialSessionsMigrated",
         "sshSessionsMigrated",
-        "window",
         "items",
         "recentSessions",
     ] {
@@ -68,6 +71,7 @@ fn unknown_top_level_fields_preserved() {
         "terminal",
         "macros",
         "sessionSidebar",
+        "window",
     ] {
         assert!(!cfg.extra.contains_key(key), "已显式建模: {key}");
     }
