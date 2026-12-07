@@ -489,10 +489,115 @@ pub fn draw_term(
             egui::pos2(full_right, area_rect.bottom()),
         );
         draw_scrollbar(ui, tab, bar, scroll);
+    } else {
+        // 滚动条隐藏时清掉按住状态，重新显示后不会凭旧方向继续滚动。
+        let state_id = scroll_state_id(ui, tab.id);
+        ui.data_mut(|d| d.remove::<ScrollState>(state_id));
     }
 }
 
-/// 绘制并处理终端滚动条：上下箭头各走一行，轨道点击翻一屏，拖动滑块定位。
+/// C# `TerminalSmoothPager.HoldDelayMs`：按住轨道空白区多久后从翻一屏
+/// 切到逐行连续滚动。
+const HOLD_DELAY_MS: f32 = 350.0;
+/// C# `TerminalSmoothPager.StepIntervalMs`：连续滚动的时间步长。
+const HOLD_STEP_MS: f32 = 16.0;
+/// C# `TerminalSmoothPager.LinesPerStep`：每个时间步滚动的行数。
+const HOLD_LINES_PER_STEP: i32 = 1;
+
+/// 按住轨道空白区的连续翻页状态（C# `TerminalSmoothPager`）。
+/// 按下立即翻一屏由调用方完成；这里只负责「满 350ms 后每 16ms 一行」的
+/// 时间累计，跨帧余量保留，与 C# `Advance` 的算法一致。
+#[derive(Clone, Copy, Default)]
+struct ScrollHold {
+    dir: i8,
+    hold_ms: f32,
+    step_ms: f32,
+}
+
+impl ScrollHold {
+    fn press(&mut self, dir: i8) {
+        if dir == 0 {
+            return;
+        }
+        self.dir = dir;
+        self.hold_ms = 0.0;
+        self.step_ms = 0.0;
+    }
+
+    fn release(&mut self) {
+        *self = Self::default();
+    }
+
+    /// 推进 `dt_ms`，返回本次应滚动的行数（正数向上、负数向下）。
+    fn advance(&mut self, dt_ms: f32) -> i32 {
+        if self.dir == 0 || dt_ms <= 0.0 {
+            return 0;
+        }
+        let mut remaining = dt_ms;
+        if self.hold_ms < HOLD_DELAY_MS {
+            let consumed = remaining.min(HOLD_DELAY_MS - self.hold_ms);
+            self.hold_ms += consumed;
+            remaining -= consumed;
+            if remaining <= 0.0 {
+                return 0;
+            }
+        }
+        self.step_ms += remaining;
+        let steps = (self.step_ms / HOLD_STEP_MS).floor();
+        if steps <= 0.0 {
+            return 0;
+        }
+        self.step_ms -= steps * HOLD_STEP_MS;
+        self.dir as i32 * steps as i32 * HOLD_LINES_PER_STEP
+    }
+}
+
+/// 滚动条按下位置的分区。C# 只接管轨道空白区（`PART_PageUp/DownButton`），
+/// 箭头与滑块保持原有手势。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ScrollZone {
+    ArrowUp,
+    ArrowDown,
+    TrackUp,
+    TrackDown,
+    Thumb,
+    None,
+}
+
+impl ScrollZone {
+    fn hit(pos: egui::Pos2, rect: egui::Rect, track: egui::Rect, thumb: egui::Rect) -> Self {
+        if !rect.contains(pos) {
+            return Self::None;
+        }
+        if thumb.contains(pos) {
+            return Self::Thumb;
+        }
+        if pos.y < track.top() {
+            return Self::ArrowUp;
+        }
+        if pos.y > track.bottom() {
+            return Self::ArrowDown;
+        }
+        if pos.y < thumb.top() {
+            return Self::TrackUp;
+        }
+        Self::TrackDown
+    }
+}
+
+/// 滚动条的手势状态：按住翻页与滑块拖动互斥，按下起点决定本次手势。
+#[derive(Clone, Copy, Default)]
+struct ScrollState {
+    hold: ScrollHold,
+    dragging: bool,
+}
+
+fn scroll_state_id(ui: &egui::Ui, tab_id: u64) -> egui::Id {
+    ui.scope_id().with(("term_scroll_hold", tab_id))
+}
+
+/// 绘制并处理终端滚动条：上下箭头各走一行，轨道按下翻一屏并支持按住连续
+/// 滚动，拖动滑块定位（C# `TerminalSmoothPager`）。
 fn draw_scrollbar(ui: &mut egui::Ui, tab: &mut Tab, rect: egui::Rect, style: ScrollStyle) {
     if rect.width() < 2.0 || rect.height() < 4.0 {
         return;
@@ -543,28 +648,139 @@ fn draw_scrollbar(ui: &mut egui::Ui, tab: &mut Tab, rect: egui::Rect, style: Scr
         ui.scope_id().with(("term_scrollbar", tab.id)),
         egui::Sense::click_and_drag(),
     );
-    let pointer = ui.ctx().input(|i| i.pointer.interact_pos());
-    if resp.dragged_by(egui::PointerButton::Primary) || resp.drag_started() {
-        if let Some(pos) = pointer {
-            let span = (track.height() - thumb_h).max(1.0);
-            let f = ((pos.y - track.top() - thumb_h * 0.5) / span).clamp(0.0, 1.0);
-            tab.term
-                .scroll_to_offset(((1.0 - f) * history).round() as usize);
-        }
-    } else if resp.clicked_by(egui::PointerButton::Primary)
+    let state_id = scroll_state_id(ui, tab.id);
+    let mut state = ui
+        .data(|d| d.get_temp::<ScrollState>(state_id))
+        .unwrap_or_default();
+    let (pointer, primary_down, pressed, released, dt_ms, focused) = ui.input(|i| {
+        (
+            i.pointer.interact_pos(),
+            i.pointer.primary_down(),
+            i.pointer.primary_pressed(),
+            i.pointer.primary_released(),
+            i.stable_dt * 1000.0,
+            i.focused,
+        )
+    });
+
+    // 按下起点决定本次手势：滑块拖动、轨道按住翻页或箭头单击。
+    if pressed
         && let Some(pos) = pointer
+        && rect.contains(pos)
     {
-        if pos.y < track.top() {
-            tab.term.scroll(1);
-        } else if pos.y > track.bottom() {
-            tab.term.scroll(-1);
-        } else if !thumb.contains(pos) {
-            let step = (rows as i32).max(1);
-            if pos.y < thumb.top() {
-                tab.term.scroll(step);
-            } else {
-                tab.term.scroll(-step);
+        match ScrollZone::hit(pos, rect, track, thumb) {
+            ScrollZone::Thumb => {
+                state.hold.release();
+                state.dragging = true;
+            }
+            ScrollZone::TrackUp | ScrollZone::TrackDown => {
+                state.dragging = false;
+                let dir: i8 = if pos.y < thumb.top() { 1 } else { -1 };
+                state.hold.press(dir);
+                // C# 按下立即翻一屏，之后才进入连续逐行。
+                tab.term.scroll(dir as i32 * (rows as i32).max(1));
+            }
+            _ => {
+                state.hold.release();
+                state.dragging = false;
             }
         }
+    }
+
+    if released || !primary_down || !focused {
+        state.hold.release();
+        state.dragging = false;
+    }
+
+    // 连续翻页：满 350ms 后每 16ms 一行，方向在按下时固定。按下那一帧
+    // 只翻一屏，不把「距上一帧」的空闲时间算进按住时长（C# 定时器在
+    // Press 之后才起第一拍）。
+    if state.hold.dir != 0 && !pressed {
+        ui.ctx().request_repaint();
+        let lines = state.hold.advance(dt_ms);
+        if lines != 0 {
+            tab.term.scroll(lines);
+        }
+    }
+
+    if state.dragging
+        && (resp.dragged_by(egui::PointerButton::Primary) || resp.drag_started())
+        && let Some(pos) = pointer
+    {
+        let span = (track.height() - thumb_h).max(1.0);
+        let f = ((pos.y - track.top() - thumb_h * 0.5) / span).clamp(0.0, 1.0);
+        tab.term
+            .scroll_to_offset(((1.0 - f) * history).round() as usize);
+    } else if resp.clicked_by(egui::PointerButton::Primary)
+        && let Some(pos) = pointer
+        && matches!(
+            ScrollZone::hit(pos, rect, track, thumb),
+            ScrollZone::ArrowUp | ScrollZone::ArrowDown
+        )
+    {
+        tab.term.scroll(if pos.y < track.top() { 1 } else { -1 });
+    }
+
+    ui.data_mut(|d| d.insert_temp(state_id, state));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ScrollHold, ScrollZone};
+
+    /// C# `TerminalSmoothPager`：按下立即翻一屏，满 350ms 后每 16ms 一行。
+    #[test]
+    fn scroll_hold_waits_350ms_then_steps_one_line_per_16ms() {
+        let mut hold = ScrollHold::default();
+        hold.press(1);
+        assert_eq!(hold.advance(300.0), 0, "350ms 前不滚");
+        assert_eq!(hold.advance(49.0), 0, "349ms 仍不滚");
+        assert_eq!(hold.advance(1.0), 0, "刚到 350ms 且余量为 0");
+        assert_eq!(hold.advance(15.0), 0, "不足一个 16ms 步长");
+        assert_eq!(hold.advance(1.0), 1, "满 16ms 滚一行");
+        assert_eq!(hold.advance(31.0), 1, "多帧累计，余量保留");
+        assert_eq!(hold.advance(1.0), 1, "余量在下一帧补足");
+    }
+
+    #[test]
+    fn scroll_hold_advances_multiple_steps_in_one_frame() {
+        let mut hold = ScrollHold::default();
+        hold.press(1);
+        assert_eq!(hold.advance(350.0 + 160.0), 10);
+    }
+
+    #[test]
+    fn scroll_hold_honours_direction() {
+        let mut hold = ScrollHold::default();
+        hold.press(-1);
+        assert_eq!(hold.advance(400.0), -3);
+    }
+
+    #[test]
+    fn scroll_hold_release_resets_timeline() {
+        let mut hold = ScrollHold::default();
+        hold.press(1);
+        assert_eq!(hold.advance(400.0), 3);
+        hold.release();
+        assert_eq!(hold.advance(1000.0), 0);
+        hold.press(1);
+        assert_eq!(hold.advance(349.0), 0, "释放后重新计时");
+    }
+
+    #[test]
+    fn scrollbar_zones_match_press_origins() {
+        let rect = egui::Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(116.0, 500.0));
+        let track =
+            egui::Rect::from_min_max(egui::pos2(100.0, 116.0), egui::pos2(116.0, 484.0));
+        let thumb =
+            egui::Rect::from_min_max(egui::pos2(104.0, 300.0), egui::pos2(112.0, 340.0));
+        let hit = |x, y| ScrollZone::hit(egui::pos2(x, y), rect, track, thumb);
+        assert_eq!(hit(108.0, 105.0), ScrollZone::ArrowUp);
+        assert_eq!(hit(108.0, 490.0), ScrollZone::ArrowDown);
+        assert_eq!(hit(108.0, 200.0), ScrollZone::TrackUp);
+        assert_eq!(hit(108.0, 400.0), ScrollZone::TrackDown);
+        assert_eq!(hit(108.0, 320.0), ScrollZone::Thumb);
+        assert_eq!(hit(50.0, 320.0), ScrollZone::None);
+        assert_eq!(hit(108.0, 600.0), ScrollZone::None);
     }
 }

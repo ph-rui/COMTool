@@ -25,6 +25,9 @@ param(
     [string]$Clicks = "",
     [string]$Drag = "",
     [string]$Paste = "",
+    [string]$Hold = "",
+    [switch]$Enter,
+    [int]$PreDelay = 0,
     [switch]$Zmodem
 )
 
@@ -99,6 +102,17 @@ public class W32 {
         SetCursorPos(x, y); System.Threading.Thread.Sleep(250);
         mouse_event(0x2, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(80);
         mouse_event(0x4, 0, 0, 0, UIntPtr.Zero);
+    }
+    public static void MouseDown(int x, int y) {
+        SetCursorPos(x, y); System.Threading.Thread.Sleep(150);
+        mouse_event(0x2, 0, 0, 0, UIntPtr.Zero);
+    }
+    public static void MouseUp() {
+        mouse_event(0x4, 0, 0, 0, UIntPtr.Zero);
+    }
+    public static void EnterKey() {
+        keybd_event(0x0D, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(60);
+        keybd_event(0x0D, 0, 2, UIntPtr.Zero);
     }
     public static void DblClick(int x, int y) {
         SetCursorPos(x, y); System.Threading.Thread.Sleep(250);
@@ -295,6 +309,10 @@ if ($hwnd -ne [IntPtr]::Zero) {
         [void][W32]::SetCursorPos(5, 5)
         W ("find query: $Find")
     }
+    if ($PreDelay -gt 0) {
+        Start-Sleep -Seconds $PreDelay
+        W ("pre-delay " + $PreDelay + "s")
+    }
     if ($Click) {
         $parts = $Click.Split(',')
         if ($parts.Length -ge 2) {
@@ -388,6 +406,29 @@ if ($hwnd -ne [IntPtr]::Zero) {
         Start-Sleep -Milliseconds 300
         [void][W32]::SetCursorPos(5, 5)
         W ("paste length=" + $Paste.Length)
+    }
+    if ($Enter) {
+        [void][W32]::SetForegroundWindow($hwnd)
+        [W32]::EnterKey()
+        W 'enter'
+        Start-Sleep -Seconds 3
+    }
+    if ($Hold) {
+        # Press-hold on a client coordinate: used to verify the scrollbar's
+        # 350ms delay + continuous line stepping (T38).
+        $parts = $Hold.Split(',')
+        if ($parts.Length -eq 3) {
+            $horg = New-Object W32+P
+            [void][W32]::ClientToScreen($hwnd, [ref]$horg)
+            $hx = $horg.X + [int]$parts[0]
+            $hy = $horg.Y + [int]$parts[1]
+            [W32]::MouseDown($hx, $hy)
+            W ("hold ${hx},${hy} " + $parts[2] + "ms")
+            Start-Sleep -Milliseconds ([int]$parts[2])
+            [W32]::MouseUp()
+            Start-Sleep -Milliseconds 400
+            [void][W32]::SetCursorPos(5, 5)
+        }
     }
     Start-Sleep -Seconds $Settle
     # Capture the CLIENT area only: the borderless window's 1px extended frame
