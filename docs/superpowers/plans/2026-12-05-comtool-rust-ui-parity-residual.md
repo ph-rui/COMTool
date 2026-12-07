@@ -1,4 +1,4 @@
-# UI 原生修复残余项对齐（T18–T32）
+# UI 原生修复残余项对齐（T18–T33）
 
 处理 UI 原生修复报告 §7 中仍可由代码对齐的差异：侧栏串口列表过滤、文本输入框
 聚焦边框、终端菜单（尺寸、行高、配色与子菜单箭头）、两个模态对话框的行高/尺寸
@@ -9,7 +9,8 @@ T27 对齐主窗口外壳（删除应用菜单、rail 折叠、标签脱离/换�
 T28 接通终端「终端显示」子菜单与 16px 滚动条，T29 接通终端输出录制、保存到
 文件与事件日志，T30 接通「特殊命令」子菜单（SSH 信号、串口 Break 与控制字节），
 T31 接通 RTF 复制与打印（Win32 `CF_RTF`、PowerShell 系统打印对话框），
-T32 按 C# 客户端像素坐标重排网络扫描与端口扫描窗口。
+T32 按 C# 客户端像素坐标重排网络扫描与端口扫描窗口，T33 按 C# `ConfirmDialog`
+重绘移除会话确认框并补齐四段文案与密码备注。
 其余环境项（1px 阴影、hinting、非 Windows 字体、debug 构建等）保持原披露。
 
 ## 范围与约束
@@ -506,9 +507,46 @@ Rust 改动：
 未测与残余：网络扫描空状态未截图（验收钩子打开窗口即开始扫描），间距按 C#
 带状态与空状态的 16px 高度差反推；字体光栅化差异见 UI 修复报告 §7 第 20 条。
 
+## 移除会话确认框（T33）
+
+C# 出处：
+
+- `ConfirmDialog.axaml`：436 宽、`SizeToContent="Height"`、无系统装饰；外框 1px
+  `TitleBarBorderBrush`；`Grid RowDefinitions="35,Auto,Auto"`，标题栏下沿 1px；
+  标题 12px 左距 12、关闭按钮 35 宽、MDI `f05ad` 13px；内容 `Margin="16,14,16,0"`、
+  `Spacing="6"`，问句 13px、名称/端点/备注 12px；按钮行 `Margin="16,16,16,14"`、
+  `Spacing="8"`，两按钮 `Width="80"`，危险按钮 `Classes="DialogDanger"`。
+- `SessionRemovalPrompt.cs`：标题 `Remove session`；问句
+  `Remove this {kind} session?`；SSH/Telnet/TCP 取会话显示名与端点，串口用会话 id；
+  名称与端点按 `StringComparison.Ordinal` 相同则省略端点；SSH/Telnet 且
+  `PasswordCache` 有值时备注 `The saved password will also be deleted.`。
+- `MainWindow.axaml.cs:940-976`：确认后按类型移除会话，SSH/Telnet 同时清密码缓存。
+
+Rust 改动：
+
+- 新增 `confirm.rs`：`RemoveConfirm` 增加 title/name/note，`remove_prompt` 复用
+  `ssh_display_name`/`ssh_detail`/`telnet_*`/`tcp_*` 组装文案；`ComtoolApp` 新增
+  `pw_cache`，在带密码的 SSH/Telnet 连接成功后写入，移除会话时清除。
+- 绘制由 `egui::Window` 改为 `egui::Area`：436 宽、高度按内容计算；自绘 1px 外框、
+  35px 标题栏（12px 标题、35×34 关闭叉、悬停 `#e5e5e5`）、问句/名称/端点/备注四段、
+  80×28 按钮（Cancel `#cccccc`、Remove `#c42b1c` 白字、圆角 3）；Enter/Esc 取消。
+- 高度按 C# 截图整数行盒计算：无备注 172（1+34+1+14+18+6+16+6+16+16+28+14+1+1），
+  带备注 194；背景层用透明 `Modal` 阻断主窗口交互。
+
+实测（VM 会话 1，构建 85,112,832 B，2026-12-07 10:56:43）：
+
+- `shot-t33-confirm.png`：外框 436×172，标题 y=13..22 x=14..420、问句 y=54..63
+  x=18..176、名称 y=78..86 x=18..87，与 C# 参照相同；整图平均绝对差 2.97/255。
+- `shot-t33-confirm-note.png`：外框 436×194，备注行 y=121..129、按钮行下移。
+- 客户区点击关闭叉 (620,182)、Cancel (498,306)、Remove (586,306) 均关闭对话框；
+  点击 Remove 后远端临时 config 的 `sshSessions` 为空。
+
+未测与残余：备注行无 C# 对照截图；按钮填充边缘存在 ≤1px 抗锯齿差异；悬停色与
+深色主题未逐像素比对；标题栏拖动未实现，见 UI 修复报告 §7 第 21 条。
+
 ## 验证
 
-- 本机 `cargo test --workspace`：53 个测试目标、621 项通过、0 失败。
+- 本机 `cargo test --workspace`：53 个测试目标、626 项通过、0 失败。
 - 本机 `cargo clippy --workspace --all-targets -- -D warnings`：无告警。
 - VM `cargo build -p comtool-app`：T18–T21 产物 84,942,336 B（2026-12-05 13:55:03）；
   T22 产物 84,965,376 B（2026-12-05 16:55:49）；T23 产物 84,974,592 B
@@ -518,7 +556,8 @@ Rust 改动：
   T28 产物 84,918,272 B（2026-12-07 00:15:54）；T29 产物 84,954,624 B
   （2026-12-07 01:14:54）；T30 产物 84,979,712 B（2026-12-07 02:45:06）；
   T31 产物 85,079,040 B（2026-12-07 09:31:48）；T32 产物 85,086,208 B
-  （2026-12-07 10:26:12）。十二次 rc=0，无 `warning`。部署路径
+  （2026-12-07 10:26:12）；T33 产物 85,112,832 B（2026-12-07 10:56:43）。
+  十三次 rc=0，无 `warning`。部署路径
   `C:\Users\zhangrui\COMTool-Rust\comtool-app.exe`。
 - 截图（VM 会话 1，1038×730）：
   - `shot-t20d-term-menu.png`：菜单 232×616，底色/边框/分隔线与 C# 一致，
@@ -562,9 +601,13 @@ Rust 改动：
   - `shot-t31-menu.png`：T31 终端拖拽选区后的菜单，RTF 复制与打印启用。
   - `shot-netfin2.png`、`shot-portfin.png`：T32 网络扫描（880×540）与端口扫描
     （820×480）终版，按钮、表头分隔线与结果区位置逐像素对齐 C#。
+  - `shot-t33-confirm.png`、`shot-t33-confirm-note.png`：T33 移除会话确认框
+    436×172 与带密码备注的 436×194 版本；`cs-ref-confirm.png` 为 C# 对照。
   - `shot-t18-find.png`：查找输入框 2px `#0078d7` 聚焦边框。
   - `shot-t18-serial-filter.png`：配置含 COM202/COM9/COM210，扫描成功时仅显示
     COM202/COM210。
   - `shot-cs14-filter.png`：同配置的 C# 临时实例，与 Rust 侧栏一致隐藏 COM9；
     图像 SHA-256 与此前 `shot-cs14-sessions.png` 相同，证明 C# 同样过滤且渲染未变。
-- 原 C# 实例 PID 33400 在本轮开始前已随 VM 重启消失；本轮未启动 C# 实例，Rust 实例均按 PID 终止。
+- 原 C# 实例 PID 33400 在本轮开始前已随 VM 重启消失；T32/T33 的 C# 参照使用
+  `--selftest-r70` 临时实例，结束后按 PID 终止；Rust 实例均按 PID 终止，未触碰
+  用户运行中的 C# 实例。
