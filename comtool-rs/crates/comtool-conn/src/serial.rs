@@ -132,6 +132,18 @@ impl Conn for SerialConn {
     }
 }
 
+/// 读超时/暂时不可读：`serialport` 在 Windows 超时返回 `TimedOut`，在部分
+/// 平台可能返回 `WouldBlock` 或 `Interrupted`。这些都表示“稍后再读”，
+/// 不是端口断开。
+fn is_read_idle(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::Interrupted
+    )
+}
+
 fn reader_loop(
     port: Arc<Mutex<Option<Box<dyn SerialPort>>>>,
     tx: mpsc::Sender<Vec<u8>>,
@@ -151,6 +163,17 @@ fn reader_loop(
             match g.as_mut() {
                 Some(p) => match p.read(&mut buf) {
                     Ok(n) => n,
+                    // 读超时只表示这段时间没有数据，不是断线。Windows 上
+                    // `ReadFile` 返回 0 字节时 serialport 报 `TimedOut`
+                    // （serialport-4.10.1/src/windows/com.rs 的 `COMPort::read`）；
+                    // C# 用 `TimeoutRetryStream` 吞掉 `TimeoutException`
+                    // （TimeoutRetryStream.cs:4-16）。不吞掉会在开串约 100ms 后
+                    // 误判断线，状态栏显示 `read error: Operation timed out`。
+                    Err(e) if is_read_idle(&e) => {
+                        drop(g);
+                        eof_streak = 0;
+                        continue;
+                    }
                     Err(e) => {
                         drop(g);
                         close_if_open(status, msg, &format!("read error: {e}"));
@@ -271,5 +294,30 @@ pub fn try_list_serial_ports() -> Result<Vec<(String, String)>, String> {
             .map(|i| (i.port_name.clone(), port_description(&i.port_type)))
             .collect()),
         Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn io_err(kind: std::io::ErrorKind) -> std::io::Error {
+        std::io::Error::new(kind, "test")
+    }
+
+    /// Windows 串口空闲 100ms 后的 `TimedOut` 必须视为“暂时没数据”。
+    #[test]
+    fn read_timeout_is_idle_not_disconnect() {
+        assert!(is_read_idle(&io_err(std::io::ErrorKind::TimedOut)));
+        assert!(is_read_idle(&io_err(std::io::ErrorKind::WouldBlock)));
+        assert!(is_read_idle(&io_err(std::io::ErrorKind::Interrupted)));
+    }
+
+    /// 设备被拔除等错误仍应判为断线。
+    #[test]
+    fn device_errors_still_close() {
+        assert!(!is_read_idle(&io_err(std::io::ErrorKind::BrokenPipe)));
+        assert!(!is_read_idle(&io_err(std::io::ErrorKind::PermissionDenied)));
+        assert!(!is_read_idle(&io_err(std::io::ErrorKind::NotFound)));
     }
 }
