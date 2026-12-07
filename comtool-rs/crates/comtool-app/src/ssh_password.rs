@@ -5,6 +5,11 @@
 //! 密码框（`PasswordChar='●'`、占位「Password」）、默认勾选的「Remember password」
 //! 与右对齐的 Cancel/OK（各 80 宽、间距 8）。Rust 用 `egui::Viewport` 复刻独立
 //! 窗口（系统标题栏由 winit 提供），客户区按截图像素坐标绘制。
+//!
+//! 会话用户名为空时，同一窗口改为「SSH login」：标题下先放 Username 输入框
+//! （占位「Username」），再放密码框，OK 在用户名为空时置灰；密码允许为空，
+//! 连接时由 SSH 传输层尝试 `none` 认证。C# 没有这一形态，布局沿用同一套
+//! 14px 正文与 32px 输入框常量。
 
 use std::ops::Range;
 
@@ -13,13 +18,20 @@ use egui::TextBuffer;
 
 /// 窗口标题（C# `Title = "SSH password"`）。
 pub const TITLE: &str = "SSH password";
+/// 需要补录用户名时的窗口标题（Rust 扩展，C# 无此形态）。
+pub const LOGIN_TITLE: &str = "SSH login";
 /// 窗口客户区尺寸（C# `Width = 390` / `Height = 190`）。
 pub const WIDTH: f32 = 390.0;
 pub const HEIGHT: f32 = 190.0;
+/// 登录形态比密码形态多一行 32px 输入框与 8px 间距，高度相应增加 40px；
+/// 底部留白沿用密码形态的 18px。
+pub const LOGIN_HEIGHT: f32 = HEIGHT + 40.0;
 /// 密码掩码字符（C# `PasswordChar = '\u25cf'`，U+25CF 黑圆）。
 pub const MASK: char = '\u{25cf}';
 /// 占位文案（C# `PlaceholderText = "Password"`）。
 const PLACEHOLDER: &str = "Password";
+/// 用户名占位文案（Rust 扩展）。
+const USERNAME_PLACEHOLDER: &str = "Username";
 /// 内容外边距（`StackPanel Margin="16"`）。
 const MARGIN: f32 = 16.0;
 /// 对话框正文为 14px（C# 未显式设 FontSize，继承 Avalonia 默认 14）。
@@ -30,6 +42,8 @@ const LINE: f32 = 20.0;
 /// 密码框：358×32，圆角 4；聚焦时 2px `#0078d7`，失焦 1px `#666666`。
 const FIELD_TOP: f32 = 45.0;
 const FIELD_H: f32 = 32.0;
+/// 登录形态下用户名框与密码框之间的间距（Rust 扩展）。
+const FIELD_GAP: f32 = 8.0;
 /// 复选框视觉：Fluent 20×20（含 1px 抗锯齿边），方框中心 y=102.5。
 const CHECK_BOX_TOP: f32 = 92.5;
 const CHECK_BOX: f32 = 20.0;
@@ -68,6 +82,16 @@ impl PasswordBuffer {
     /// 明文（不会出现在界面或剪贴板中）。
     pub fn plain(&self) -> &str {
         &self.plain
+    }
+
+    /// 用已有明文初始化（SSH 设置窗把已填密码带入登录框时使用）。
+    pub fn from_plain(plain: &str) -> Self {
+        let masked = std::iter::repeat_n(MASK, plain.chars().count()).collect();
+        Self {
+            plain: plain.to_string(),
+            masked,
+            history: Vec::new(),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -148,13 +172,19 @@ impl TextBuffer for PasswordBuffer {
     }
 }
 
-/// 打开中的 SSH 密码框状态。
+/// 打开中的 SSH 密码/登录框状态。
 pub struct SshPasswordPrompt {
     pub session: SshSession,
+    /// 会话用户名为空：同窗补录用户名，标题改为 `SSH login`。
+    pub needs_username: bool,
+    pub username: String,
     pub password: PasswordBuffer,
     /// C# `IsChecked = true`：默认记住密码并写入配置。
     pub remember: bool,
-    /// 首帧把键盘焦点交给密码框（C# `Opened += _password.Focus()`）。
+    /// 由 SSH 设置窗「连接」带入的表单：补录用户名后按此表单保存会话。
+    pub pending_dialog: Option<crate::app::NewTabDialog>,
+    /// 首帧把键盘焦点交给用户名框（登录形态）或密码框（C# `Opened +=
+    /// _password.Focus()`）。
     focus: bool,
     /// 已渲染过至少一帧；用于避免每帧重复递交窗口位置。
     shown: bool,
@@ -162,18 +192,45 @@ pub struct SshPasswordPrompt {
 
 impl SshPasswordPrompt {
     pub fn new(session: &SshSession) -> Self {
+        let needs_username = session.user.trim().is_empty();
         Self {
             session: session.clone(),
+            needs_username,
+            username: session.user.trim().to_string(),
             password: PasswordBuffer::default(),
             remember: true,
+            pending_dialog: None,
             focus: true,
             shown: false,
         }
     }
 
-    /// 标题文案（C# `$"Password for {target}"`，target 为 `user@host:port`）。
+    /// 窗口标题：登录形态用 `SSH login`，否则沿用 C# 的 `SSH password`。
+    pub fn title(&self) -> &'static str {
+        if self.needs_username {
+            LOGIN_TITLE
+        } else {
+            TITLE
+        }
+    }
+
+    /// 标题文案：登录形态为 `Login for {host}:{port}`（Rust 扩展）；
+    /// 否则为 C# 的 `$"Password for {target}"`（target = `user@host:port`）。
     pub fn label(&self) -> String {
-        format!("Password for {}", comtool_core::ssh_detail(&self.session))
+        if self.needs_username {
+            format!(
+                "Login for {}:{}",
+                self.session.host.trim(),
+                self.session.port
+            )
+        } else {
+            format!("Password for {}", comtool_core::ssh_detail(&self.session))
+        }
+    }
+
+    /// OK 是否可用：登录形态要求用户名非空；密码允许为空。
+    pub fn can_submit(&self) -> bool {
+        !self.needs_username || !self.username.trim().is_empty()
     }
 }
 
@@ -182,31 +239,52 @@ pub fn extra_shift(label_lines: usize) -> f32 {
     (label_lines.saturating_sub(1)) as f32 * LINE
 }
 
-/// 密码框矩形（客户区坐标）。
-pub fn field_rect(shift: f32) -> egui::Rect {
+/// 登录形态下密码框及其后内容的额外下移量（用户名框 32px + 间距 8px）。
+pub fn login_extra(needs_username: bool) -> f32 {
+    if needs_username {
+        FIELD_H + FIELD_GAP
+    } else {
+        0.0
+    }
+}
+
+/// 用户名框矩形（客户区坐标，仅登录形态使用）。
+pub fn username_rect(shift: f32) -> egui::Rect {
     egui::Rect::from_min_size(
         egui::pos2(MARGIN, FIELD_TOP + shift),
         egui::vec2(WIDTH - 2.0 * MARGIN, FIELD_H),
     )
 }
 
-/// 复选框方框矩形（客户区坐标）。
-pub fn checkbox_rect(shift: f32) -> egui::Rect {
+/// 密码框矩形（客户区坐标）。登录形态下位于用户名框下方 8px。
+pub fn field_rect(shift: f32, needs_username: bool) -> egui::Rect {
     egui::Rect::from_min_size(
-        egui::pos2(MARGIN, CHECK_BOX_TOP + shift),
+        egui::pos2(MARGIN, FIELD_TOP + shift + login_extra(needs_username)),
+        egui::vec2(WIDTH - 2.0 * MARGIN, FIELD_H),
+    )
+}
+
+/// 复选框方框矩形（客户区坐标）。
+pub fn checkbox_rect(shift: f32, needs_username: bool) -> egui::Rect {
+    egui::Rect::from_min_size(
+        egui::pos2(
+            MARGIN,
+            CHECK_BOX_TOP + shift + login_extra(needs_username),
+        ),
         egui::vec2(CHECK_BOX, CHECK_BOX),
     )
 }
 
 /// Cancel / OK 按钮矩形（客户区坐标）。
-pub fn button_rects(shift: f32) -> (egui::Rect, egui::Rect) {
+pub fn button_rects(shift: f32, needs_username: bool) -> (egui::Rect, egui::Rect) {
+    let top = BUTTON_TOP + shift + login_extra(needs_username);
     let right = WIDTH - MARGIN;
     let ok = egui::Rect::from_min_size(
-        egui::pos2(right - BUTTON_W, BUTTON_TOP + shift),
+        egui::pos2(right - BUTTON_W, top),
         egui::vec2(BUTTON_W, BUTTON_H),
     );
     let cancel = egui::Rect::from_min_size(
-        egui::pos2(ok.left() - BUTTON_GAP - BUTTON_W, BUTTON_TOP + shift),
+        egui::pos2(ok.left() - BUTTON_GAP - BUTTON_W, top),
         egui::vec2(BUTTON_W, BUTTON_H),
     );
     (cancel, ok)
@@ -242,17 +320,22 @@ pub fn draw(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
     let field_border = crate::field_style::FIELD_BORDER;
 
     let mut action = Action::None;
+    let login = app
+        .ssh_prompt
+        .as_ref()
+        .is_some_and(|p| p.needs_username);
+    let height = if login { LOGIN_HEIGHT } else { HEIGHT };
     let first_frame = app.ssh_prompt.as_ref().is_some_and(|p| !p.shown);
     let mut builder = egui::ViewportBuilder::default()
-        .with_title(TITLE)
-        .with_inner_size([WIDTH, HEIGHT])
-        .with_min_inner_size([320.0, 170.0])
+        .with_title(if login { LOGIN_TITLE } else { TITLE })
+        .with_inner_size([WIDTH, height])
+        .with_min_inner_size([320.0, if login { 210.0 } else { 170.0 }])
         .with_resizable(false);
     // 居中于主窗口（C# `WindowStartupLocation.CenterOwner`）；31 为系统标题栏高度估值。
     if first_frame
         && let Some(parent) = ctx.input(|i| i.viewport().outer_rect)
     {
-        let pos = parent.center() - egui::vec2(WIDTH, HEIGHT + 31.0) * 0.5;
+        let pos = parent.center() - egui::vec2(WIDTH, height + 31.0) * 0.5;
         builder = builder.with_position([pos.x.round(), pos.y.round()]);
     }
 
@@ -298,7 +381,59 @@ pub fn draw(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
                         text,
                     );
 
-                    let field = field_rect(shift).translate(origin.to_vec2());
+                    // 登录形态：先画用户名框，密码框及以下内容整体下移 40px。
+                    if prompt.needs_username {
+                        let user_rect = username_rect(shift).translate(origin.to_vec2());
+                        let user_edit = user_rect.shrink2(egui::vec2(2.0, 2.0));
+                        ui.painter().rect_filled(user_rect, 4.0, bg);
+                        let saved_cursor = ui.visuals().text_cursor.clone();
+                        let saved_weak = ui.visuals().weak_text_color;
+                        {
+                            let v = ui.visuals_mut();
+                            v.text_cursor.stroke = egui::Stroke::new(1.0, text);
+                            v.weak_text_color = Some(PLACEHOLDER_COLOR);
+                        }
+                        let resp = ui.put(
+                            user_edit,
+                            egui::TextEdit::singleline(&mut prompt.username)
+                                .id_salt("ssh_username_field")
+                                .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                                    left: 9,
+                                    right: 9,
+                                    top: 0,
+                                    bottom: 0,
+                                }))
+                                .font(egui::FontId::proportional(TEXT_SIZE))
+                                .text_color(text)
+                                .hint_text(
+                                    egui::RichText::new(USERNAME_PLACEHOLDER).size(TEXT_SIZE),
+                                )
+                                .min_size(egui::vec2(0.0, user_edit.height()))
+                                .align(egui::Align2::LEFT_CENTER),
+                        );
+                        {
+                            let v = ui.visuals_mut();
+                            v.text_cursor = saved_cursor;
+                            v.weak_text_color = saved_weak;
+                        }
+                        if prompt.focus {
+                            resp.request_focus();
+                            prompt.focus = false;
+                        }
+                        let focused = resp.has_focus();
+                        ui.painter().rect_stroke(
+                            user_rect,
+                            4.0,
+                            if focused {
+                                egui::Stroke::new(2.0, accent)
+                            } else {
+                                egui::Stroke::new(1.0, field_border)
+                            },
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+
+                    let field = field_rect(shift, prompt.needs_username).translate(origin.to_vec2());
                     let edit_rect = field.shrink2(egui::vec2(2.0, 2.0));
                     ui.painter().rect_filled(field, 4.0, bg);
                     let saved_cursor = ui.visuals().text_cursor.clone();
@@ -384,7 +519,7 @@ pub fn draw(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
                     );
 
                     // 复选框：Fluent 20×20 蓝底白勾，整行可点击。
-                    let check = checkbox_rect(shift).translate(origin.to_vec2());
+                    let check = checkbox_rect(shift, prompt.needs_username).translate(origin.to_vec2());
                     let label_galley = ui.painter().layout_no_wrap(
                         "Remember password".to_owned(),
                         egui::FontId::proportional(TEXT_SIZE),
@@ -424,27 +559,41 @@ pub fn draw(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
                         );
                     }
                     painter.galley(
-                        egui::pos2(origin.x + REMEMBER_X, origin.y + REMEMBER_TOP + shift),
+                        egui::pos2(
+                            origin.x + REMEMBER_X,
+                            origin.y + REMEMBER_TOP + shift + login_extra(prompt.needs_username),
+                        ),
                         label_galley,
                         text,
                     );
 
-                    // 按钮行。
-                    let (cancel, ok) = button_rects(shift);
+                    // 按钮行。登录形态下用户名为空时 OK 置灰。
+                    let ok_enabled = prompt.can_submit();
+                    let (cancel, ok) = button_rects(shift, prompt.needs_username);
                     for (rect, label, is_confirm) in [
                         (cancel, "Cancel", false),
                         (ok, "OK", true),
                     ] {
                         let rect = rect.translate(origin.to_vec2());
+                        let enabled = !is_confirm || ok_enabled;
                         let resp = ui.interact(
                             rect,
                             ui.scope_id().with(("ssh_password_button", label)),
-                            egui::Sense::click(),
+                            if enabled {
+                                egui::Sense::click()
+                            } else {
+                                egui::Sense::hover()
+                            },
                         );
-                        let fill = if resp.hovered() {
-                            neutral.1
+                        let (fill, text_color) = if !enabled {
+                            (
+                                egui::Color32::from_rgb(0xe6, 0xe6, 0xe6),
+                                egui::Color32::from_rgb(0xa0, 0xa0, 0xa0),
+                            )
+                        } else if resp.hovered() {
+                            (neutral.1, text)
                         } else {
-                            neutral.0
+                            (neutral.0, text)
                         };
                         ui.painter().rect_filled(rect, 3.0, fill);
                         ui.painter().text(
@@ -452,7 +601,7 @@ pub fn draw(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
                             egui::Align2::CENTER_CENTER,
                             label,
                             egui::FontId::proportional(TEXT_SIZE),
-                            text,
+                            text_color,
                         );
                         if resp.clicked() {
                             if is_confirm {
@@ -476,15 +625,11 @@ pub fn draw(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
             let Some(prompt) = app.ssh_prompt.take() else {
                 return;
             };
-            // C# `Submit()`：密码为空时不关闭窗口。
-            if prompt.password.is_empty() {
+            // 登录形态要求用户名非空；密码允许为空（走 SSH `none` 认证）。
+            if !prompt.can_submit() {
                 app.ssh_prompt = Some(prompt);
             } else {
-                app.open_ssh_session_with_password(
-                    &prompt.session,
-                    prompt.password.plain(),
-                    prompt.remember,
-                );
+                app.submit_ssh_login(prompt);
             }
         }
     }
@@ -512,9 +657,42 @@ mod tests {
     #[test]
     fn prompt_label_and_remember_default_match_csharp() {
         let p = SshPasswordPrompt::new(&sess());
+        assert_eq!(p.title(), TITLE);
         assert_eq!(p.label(), "Password for zlgmcu@172.16.66.48:22");
+        assert!(!p.needs_username);
+        assert!(p.can_submit());
         assert!(p.remember);
         assert!(p.password.is_empty());
+    }
+
+    #[test]
+    fn empty_user_switches_to_login_dialog() {
+        let mut s = sess();
+        s.user.clear();
+        s.key = "@172.16.66.48:22".into();
+        let p = SshPasswordPrompt::new(&s);
+        assert_eq!(p.title(), LOGIN_TITLE);
+        assert_eq!(p.label(), "Login for 172.16.66.48:22");
+        assert!(p.needs_username);
+        assert!(!p.can_submit(), "用户名为空时 OK 置灰");
+        assert!(p.password.is_empty());
+    }
+
+    #[test]
+    fn login_allows_empty_password_once_username_filled() {
+        let mut s = sess();
+        s.user.clear();
+        let mut p = SshPasswordPrompt::new(&s);
+        p.username = "  alice  ".into();
+        assert!(p.can_submit());
+        assert!(p.password.is_empty());
+    }
+
+    #[test]
+    fn password_buffer_from_plain_masks_existing_text() {
+        let b = PasswordBuffer::from_plain("secret");
+        assert_eq!(b.plain(), "secret");
+        assert_eq!(b.as_str(), "●●●●●●");
     }
 
     #[test]
@@ -553,17 +731,33 @@ mod tests {
 
     #[test]
     fn geometry_matches_csharp_dialog() {
-        let field = field_rect(0.0);
+        let field = field_rect(0.0, false);
         assert_eq!(field.min, egui::pos2(16.0, 45.0));
         assert_eq!(field.size(), egui::vec2(358.0, 32.0));
-        let check = checkbox_rect(0.0);
+        let check = checkbox_rect(0.0, false);
         assert_eq!(check.min, egui::pos2(16.0, 92.5));
         assert_eq!(check.size(), egui::vec2(20.0, 20.0));
-        let (cancel, ok) = button_rects(0.0);
+        let (cancel, ok) = button_rects(0.0, false);
         assert_eq!(cancel.min, egui::pos2(206.0, 128.0));
         assert_eq!(ok.min, egui::pos2(294.0, 128.0));
         assert_eq!(ok.max, egui::pos2(374.0, 156.0));
         assert_eq!(extra_shift(1), 0.0);
         assert_eq!(extra_shift(2), 20.0);
+    }
+
+    #[test]
+    fn login_geometry_adds_username_row() {
+        let username = username_rect(0.0);
+        assert_eq!(username.min, egui::pos2(16.0, 45.0));
+        assert_eq!(username.size(), egui::vec2(358.0, 32.0));
+        let field = field_rect(0.0, true);
+        assert_eq!(field.min, egui::pos2(16.0, 85.0));
+        assert_eq!(field.size(), egui::vec2(358.0, 32.0));
+        let check = checkbox_rect(0.0, true);
+        assert_eq!(check.min, egui::pos2(16.0, 132.5));
+        let (cancel, ok) = button_rects(0.0, true);
+        assert_eq!(cancel.min, egui::pos2(206.0, 168.0));
+        assert_eq!(ok.max, egui::pos2(374.0, 196.0));
+        assert_eq!(LOGIN_HEIGHT, 230.0);
     }
 }

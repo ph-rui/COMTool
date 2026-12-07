@@ -152,6 +152,7 @@ pub enum DialogMode {
     Tcp,
 }
 
+#[derive(Clone)]
 pub struct NewTabDialog {
     pub mode: DialogMode,
     // ── serial（C# SerialPanel 全字段）──
@@ -2146,13 +2147,14 @@ impl ComtoolApp {
         self.save_config();
     }
 
-    /// 按 SSH 会话连接：无私钥且无可用已存密码（未存/解密失败）→ 弹密码重输框（T8）。
+    /// 按 SSH 会话连接：用户名为空时先弹登录框补录用户名；无私钥且无可用已存
+    /// 密码（未存/解密失败）时弹密码重输框（T8/T35）。
     pub fn open_ssh_session(&mut self, s: &SshSession) {
         let has_key = !s.ssh_key.trim().is_empty();
         let has_passwd = resolve_session_password(s)
             .map(|p| !p.trim().is_empty())
             .unwrap_or(false);
-        if !has_key && !has_passwd {
+        if s.user.trim().is_empty() || (!has_key && !has_passwd) {
             self.ssh_prompt = Some(crate::ssh_password::SshPasswordPrompt::new(s));
             return;
         }
@@ -2163,6 +2165,85 @@ impl ComtoolApp {
     /// 时把密码写入配置（C# `RememberSshPassword`）。
     pub fn open_ssh_session_with_password(&mut self, s: &SshSession, password: &str, remember: bool) {
         self.open_ssh_conn_inner(s, Some((password, remember)));
+    }
+
+    /// SSH 登录框提交：用户名为空时先补录用户名并写回，随后发起连接。
+    /// 密码允许为空；空密码不写盘，由 SSH 传输层尝试 `none` 认证。
+    pub fn submit_ssh_login(&mut self, mut prompt: crate::ssh_password::SshPasswordPrompt) {
+        let password = prompt.password.plain().to_string();
+        let remember = prompt.remember;
+        if prompt.needs_username {
+            let user = prompt.username.trim().to_string();
+            if user.is_empty() {
+                self.ssh_prompt = Some(prompt);
+                return;
+            }
+            if let Some(dialog) = prompt.pending_dialog.take() {
+                // SSH 设置窗「连接」时用户名为空：补录后按原表单保存会话。
+                let port = dialog.ssh_port.trim().parse::<u16>().unwrap_or(22);
+                match self.add_ssh_session(
+                    &dialog.host,
+                    port,
+                    &user,
+                    &dialog.alias,
+                    &dialog.keyfile,
+                    remember,
+                    &password,
+                ) {
+                    Some(session) => {
+                        self.open_ssh_session_with_password(&session, &password, remember);
+                    }
+                    None => {
+                        // 保存失败（理论上 host/user 已校验）：回到设置窗显示错误。
+                        let mut dialog = dialog;
+                        dialog.error = Some("Could not save the SSH session.".into());
+                        self.dialog = dialog;
+                        self.dialog_open = true;
+                    }
+                }
+                return;
+            }
+            // 已存在的空用户名会话：补录后更新 key 与配置。
+            let old_key = prompt.session.key.clone();
+            let host = prompt.session.host.clone();
+            let port = prompt.session.port;
+            let new_key = comtool_core::ssh_key(&user, &host, port);
+            prompt.session.user = user.clone();
+            prompt.session.key = new_key.clone();
+            if old_key != new_key {
+                self.rewrite_ssh_session_key(&old_key, &new_key, &user);
+            }
+        }
+        self.open_ssh_session_with_password(&prompt.session, &password, remember);
+    }
+
+    /// 空用户名会话补录用户名后，把 key/user 写回配置并同步已开 tab 与密码缓存。
+    /// 若新 key 已存在，删除空用户名的占位项，沿用已有会话。
+    fn rewrite_ssh_session_key(&mut self, old_key: &str, new_key: &str, user: &str) {
+        let Some(pos) = self.cfg.ssh_sessions.iter().position(|s| s.key == old_key) else {
+            return;
+        };
+        if self
+            .cfg
+            .ssh_sessions
+            .iter()
+            .any(|s| s.key == new_key && s.key != old_key)
+        {
+            self.cfg.ssh_sessions.remove(pos);
+        } else {
+            let s = &mut self.cfg.ssh_sessions[pos];
+            s.key = new_key.to_string();
+            s.user = user.to_string();
+        }
+        for tab in &mut self.tabs {
+            if tab.session_id.as_deref() == Some(old_key) {
+                tab.session_id = Some(new_key.to_string());
+            }
+        }
+        if self.pw_cache.remove(old_key) {
+            self.pw_cache.insert(new_key.to_string());
+        }
+        self.save_config();
     }
 
     /// 建 tab 并发起 SSH 连接（失败记录在 tab 状态）。标题 = 显示名（alias 或 host，C# 对齐）。
@@ -2192,21 +2273,29 @@ impl ComtoolApp {
         // SFTP 面板随 tab 建立（M2-WP5）；连接在面板首次显示时发起。
         tab.sftp = Some(crate::sftp_pane::SftpPane::new(s.clone()));
         self.tabs.push(tab);
-        let has_passwd = resolve_session_password(s)
+        // 连接用会话副本：把本次输入（可能为空）写入内存中的 `passwd_enc`，
+        // 不改配置。空密码会清空副本中的已存密码，由 SSH 传输层走 `none` 认证。
+        let mut conn_session = s.clone();
+        if let Some((password, _)) = typed {
+            let _ = store_session_password(&mut conn_session, password);
+        }
+        let has_passwd = resolve_session_password(&conn_session)
             .map(|p| !p.trim().is_empty())
             .unwrap_or(false);
-        match open_ssh(s) {
+        match open_ssh(&conn_session) {
             Ok(conn) => {
                 let tab = &mut self.tabs[idx];
                 tab.conn = Some(conn);
                 tab.sync_status();
-                // C# 连接成功后把密码放进进程内 `PasswordCache`，供删除确认框
-                // 提示「密码会一并删除」。
-                if has_passwd || typed.is_some() {
+                // C# 连接成功后把非空密码放进进程内 `PasswordCache`，供删除确认框
+                // 提示「密码会一并删除」；空密码不进缓存（C# `Set("")` 视为移除）。
+                if has_passwd {
                     self.pw_cache.insert(s.key.clone());
                 }
-                // C# 只在连接成功后按「记住密码」写盘，避免把错误密码存进配置。
+                // C# 只在连接成功后按「记住密码」写盘，避免把错误密码存进配置；
+                // 空密码不写盘（C# `RememberSshPassword` 要求密码非空）。
                 if let Some((password, true)) = typed
+                    && !password.trim().is_empty()
                     && let Some(saved) = self
                         .cfg
                         .ssh_sessions
@@ -2670,10 +2759,33 @@ impl ComtoolApp {
                 }
             }
             DialogMode::Ssh => {
-                if let Some(err) = validate_ssh(&d.host, &d.ssh_port, &d.user) {
-                    Err(err)
+                let port = d.ssh_port.trim().parse::<u16>().unwrap_or(22);
+                if d.host.trim().is_empty() {
+                    Err("Host must not be empty.".into())
+                } else if d.user.trim().is_empty() {
+                    // T35：用户名为空时不报错，转登录框补录用户名（密码一并补录）。
+                    let session = SshSession {
+                        key: comtool_core::ssh_key("", &d.host, port),
+                        host: d.host.trim().to_string(),
+                        port,
+                        user: String::new(),
+                        alias: d.alias.clone(),
+                        ssh_key: d.keyfile.clone(),
+                        passwd_enc: String::new(),
+                        monitor: false,
+                        updated: 0,
+                        extra: Default::default(),
+                    };
+                    let mut prompt = crate::ssh_password::SshPasswordPrompt::new(&session);
+                    if !d.password.trim().is_empty() {
+                        prompt.password =
+                            crate::ssh_password::PasswordBuffer::from_plain(&d.password);
+                    }
+                    prompt.remember = d.remember_password;
+                    prompt.pending_dialog = Some(d.clone());
+                    self.ssh_prompt = Some(prompt);
+                    Ok(())
                 } else {
-                    let port = d.ssh_port.trim().parse::<u16>().unwrap_or(22);
                     match self.add_ssh_session(
                         &d.host,
                         port,
@@ -3577,6 +3689,34 @@ impl ComtoolApp {
                 {
                     self.ssh_prompt =
                         Some(crate::ssh_password::SshPasswordPrompt::new(&s));
+                }
+            }
+            // COMTOOL_RS_DEMO_SSH_LOGIN=<host[:port]>：首帧打开「SSH login」形态
+            // （用户名为空，Rust 扩展；截图验收用，不连接、不落盘）。
+            if let Ok(target) = std::env::var("COMTOOL_RS_DEMO_SSH_LOGIN") {
+                let target = target.trim().to_string();
+                if !target.is_empty() {
+                    let (host, port) = match target.rsplit_once(':') {
+                        Some((host, port)) => (
+                            host.to_string(),
+                            port.parse::<u16>().unwrap_or(22),
+                        ),
+                        None => (target, 22),
+                    };
+                    let session = SshSession {
+                        key: comtool_core::ssh_key("", &host, port),
+                        host,
+                        port,
+                        user: String::new(),
+                        alias: String::new(),
+                        ssh_key: String::new(),
+                        passwd_enc: String::new(),
+                        monitor: false,
+                        updated: 0,
+                        extra: Default::default(),
+                    };
+                    self.ssh_prompt =
+                        Some(crate::ssh_password::SshPasswordPrompt::new(&session));
                 }
             }
             if let Ok(id) = std::env::var("COMTOOL_RS_DEMO_REMOVE") {
@@ -5050,6 +5190,100 @@ mod tests {
             None,
             "port 非法不报错，连接时回落 22"
         );
+    }
+
+    fn empty_user_session() -> SshSession {
+        SshSession {
+            key: "@10.0.0.9:22".into(),
+            host: "10.0.0.9".into(),
+            port: 22,
+            user: String::new(),
+            alias: String::new(),
+            ssh_key: String::new(),
+            passwd_enc: String::new(),
+            monitor: false,
+            updated: 0,
+            extra: Default::default(),
+        }
+    }
+
+    #[test]
+    fn empty_user_session_opens_login_prompt() {
+        let (mut app, _p) = test_app();
+        app.open_ssh_session(&empty_user_session());
+        let prompt = app.ssh_prompt.as_ref().expect("应打开登录框");
+        assert!(prompt.needs_username);
+        assert_eq!(prompt.label(), "Login for 10.0.0.9:22");
+        assert!(app.tabs.is_empty(), "补录用户名前不建 tab");
+    }
+
+    #[test]
+    fn connect_dialog_empty_user_opens_login_prompt() {
+        let (mut app, _p) = test_app();
+        app.dialog.mode = DialogMode::Ssh;
+        app.dialog.host = "10.0.0.9".into();
+        app.dialog.ssh_port = "22".into();
+        app.dialog.user.clear();
+        app.dialog.password = "tmp".into();
+        app.do_connect();
+        let prompt = app.ssh_prompt.as_ref().expect("应打开登录框");
+        assert!(prompt.needs_username);
+        assert!(prompt.pending_dialog.is_some());
+        assert_eq!(prompt.password.plain(), "tmp");
+        assert!(!prompt.can_submit());
+        assert!(app.tabs.is_empty());
+    }
+
+    #[test]
+    fn login_username_rewrites_session_key_and_tabs() {
+        let (mut app, _p) = test_app();
+        app.cfg.ssh_sessions.push(empty_user_session());
+        app.new_tab_plain("t");
+        app.tabs[0].session_id = Some("@10.0.0.9:22".into());
+        app.rewrite_ssh_session_key("@10.0.0.9:22", "alice@10.0.0.9:22", "alice");
+        let saved = app
+            .cfg
+            .ssh_sessions
+            .iter()
+            .find(|s| s.key == "alice@10.0.0.9:22")
+            .expect("应写回补录后的 key");
+        assert_eq!(saved.user, "alice");
+        assert!(
+            app.cfg.ssh_sessions.iter().all(|s| s.key != "@10.0.0.9:22"),
+            "旧空用户名 key 应移除"
+        );
+        assert_eq!(app.tabs[0].session_id.as_deref(), Some("alice@10.0.0.9:22"));
+    }
+
+    #[test]
+    fn login_username_merges_into_existing_session() {
+        let (mut app, _p) = test_app();
+        app.cfg.ssh_sessions.push(empty_user_session());
+        app.cfg.ssh_sessions.push(SshSession {
+            key: "alice@10.0.0.9:22".into(),
+            user: "alice".into(),
+            ..empty_user_session()
+        });
+        app.rewrite_ssh_session_key("@10.0.0.9:22", "alice@10.0.0.9:22", "alice");
+        assert_eq!(
+            app.cfg
+                .ssh_sessions
+                .iter()
+                .filter(|s| s.key == "alice@10.0.0.9:22")
+                .count(),
+            1,
+            "目标 key 已存在时删除占位项，不产生重复 key"
+        );
+    }
+
+    #[test]
+    fn submit_login_requires_username() {
+        let (mut app, _p) = test_app();
+        let prompt = crate::ssh_password::SshPasswordPrompt::new(&empty_user_session());
+        app.submit_ssh_login(prompt);
+        let prompt = app.ssh_prompt.as_ref().expect("用户名为空时保留登录框");
+        assert!(prompt.needs_username);
+        assert!(app.tabs.is_empty());
     }
 
     #[test]

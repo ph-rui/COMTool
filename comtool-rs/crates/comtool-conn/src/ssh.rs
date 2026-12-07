@@ -167,12 +167,17 @@ pub(crate) async fn connect_authenticated(
         .await
         .map_err(|e| format!("connect failed: {e}"))?;
 
-    // 认证：密码优先，失败或未提供 → 尝试私钥
+    // 认证：密码优先；空密码先试 `none`（无认证，T35）；仍未成功再试私钥。
     let mut ok = false;
     if !passwd.is_empty() {
         match handle.authenticate_password(user, passwd).await {
             Ok(r) => ok = r.success(),
             Err(e) => eprintln!("ssh password auth error: {e}"),
+        }
+    } else {
+        match handle.authenticate_none(user).await {
+            Ok(r) => ok = r.success(),
+            Err(e) => eprintln!("ssh none auth error: {e}"),
         }
     }
     if !ok && !key_path.is_empty() {
