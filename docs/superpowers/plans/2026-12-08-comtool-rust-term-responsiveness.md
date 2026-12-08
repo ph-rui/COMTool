@@ -528,3 +528,13 @@ git commit -m "docs(rust): record terminal responsiveness fixes"
   `186ABDE8B5293ED4FE66EC44F3E00465B54926959A4857D4DBBC7E77135454B7`），
   部署为 `perf-app.exe` 与 `comtool-app.exe`；采集 `shot-servers-ssh-cn.png`、
   `shot-servers-log-cn.png`。用户旧实例未终止，需重开进程加载新二进制。
+- 追加一轮（2026-12-08，端口扫描 IP 输入框）：用户反馈「网络扫描」窗口 IP 地址框内
+  文字贴近上沿。该框为 32px 高的 `add_sized` 文本框，`TextEdit` 未设置对齐，默认按
+  一行行高靠上排版，墨迹中心比框中心高 8.5px。补 `.align(Align2::LEFT_CENTER)` 后
+  偏差 0.5px，与 C# 参照（墨迹中心比框中心高 1.5px，差值来自字体墨迹上下不对称）
+  一致；布局坐标、字号与边距未改。本机 53 个目标、706 项测试与
+  `cargo clippy --workspace --all-targets -- -D warnings` 全绿；VM release 构建
+  36,498,944 B（2026-12-08 14:37:56，SHA-256
+  `EF156C9761F4BE3371D00DB79B580545A366B9EBE6F23B65FD28777386923F48`），部署为
+  `perf-app.exe` 与 `comtool-app.exe`；采集 `shot-portscan-ip.png`（820×480）。
+  用户旧实例 PID 27836 未终止，需重开进程加载新二进制。

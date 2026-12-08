@@ -508,7 +508,8 @@ fn draw_port_body_at(app: &mut ComtoolApp, ui: &mut egui::Ui) -> bool {
                 field_rect.size(),
                 egui::TextEdit::singleline(&mut app.port_scan.ip)
                     .font(egui::FontId::proportional(12.0))
-                    .margin(egui::Margin::symmetric(11, 0)),
+                    .margin(egui::Margin::symmetric(11, 0))
+                    .align(egui::Align2::LEFT_CENTER),
             );
         });
     }
