@@ -55,15 +55,18 @@ pub fn rasterize_mask(
     }
 
     // 输出像素网格：笔位置在 (0,0)，输出像素 x 覆盖 3× 列 [3x, 3x+3)。
-    let left = min_x.div_euclid(3);
+    // 1-2-1 滤波会把墨迹向左右各扩散一列，这一列可能落在相邻设备像素里
+    // （左缘蓝边、右缘红边正来自这里），因此网格左右各多带一个设备像素。
+    let left = (min_x - 1).div_euclid(3);
+    let right = max_x.div_euclid(3);
     let top = min_y.div_euclid(3);
-    let width = (max_x - 1).div_euclid(3) - left + 1;
+    let width = right - left + 1;
     let height = (max_y - 1).div_euclid(3) - top + 1;
 
-    // 高分辨率缓冲：横向多留 1 列给 1-2-1 滤波，纵向从输出网格原点开始。
-    let hi_left = left * 3 - 1;
+    // 高分辨率缓冲与输出网格一一对应，纵向从输出网格原点开始。
+    let hi_left = left * 3;
     let hi_top = top * 3;
-    let hi_w = width as usize * 3 + 2;
+    let hi_w = width as usize * 3;
     let hi_h = height as usize * 3;
     let mut hi = vec![0.0f32; hi_w * hi_h];
 
@@ -77,7 +80,8 @@ pub fn rasterize_mask(
         *cell = cell.max(cov.clamp(0.0, 1.0));
     });
 
-    // 横向 [1,2,1]/4；纵向保持原采样。
+    // 横向 [1,2,1]/4；纵向保持原采样。缓冲两侧各多留出的列不含墨迹，
+    // 边缘钳制等价于补零。
     let mut row = vec![0.0f32; hi_w];
     for y in 0..hi_h {
         let base = y * hi_w;
@@ -95,7 +99,7 @@ pub fn rasterize_mask(
             for c in 0..3usize {
                 let mut sum = 0.0;
                 for dy in 0..3 {
-                    sum += hi[(y * 3 + dy) * hi_w + 1 + x * 3 + c];
+                    sum += hi[(y * 3 + dy) * hi_w + x * 3 + c];
                 }
                 let c0 = (sum / 3.0).clamp(0.0, 1.0);
                 let t = (2.0 * c0 - c0 * c0).clamp(0.0, 1.0);
@@ -135,6 +139,7 @@ pub fn compose(mask: &LcdMask, fg: u32, bg: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::{LcdMask, compose, rasterize_mask};
+    use ab_glyph::Font;
 
     const FIXTURE: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -198,6 +203,41 @@ mod tests {
         };
         let d = centroid(0.5) - centroid(0.0);
         assert!(d > 0.25 && d < 0.75, "0.5px 相位应右移约半像素，实际 {d}");
+    }
+
+    #[test]
+    fn mask_keeps_the_raw_ink_mass() {
+        // 1-2-1 滤波和 3×3 降采样保持总覆盖率。若输出网格漏掉滤波溢出的
+        // 左右列（左缘蓝边、右缘红边所在的像素），墨量会明显偏小。
+        let Some(data) = fixture_bytes() else {
+            eprintln!("SKIP: fixture font");
+            return;
+        };
+        let font = ab_glyph::FontRef::try_from_slice(&data).unwrap();
+        for (ch, phase) in [('K', (0.944, 0.0)), ('l', (0.0, 0.0)), ('m', (0.5, 0.25))] {
+            let m = rasterize_mask(&font, ch, 14.5, phase).unwrap();
+            // 反解 transfer t = 2c - c²，得到原始覆盖率 c。
+            let mut mask_mass = 0.0f64;
+            for px in m.cov.as_chunks::<3>().0 {
+                for &v in px {
+                    let t = v as f64 / 255.0;
+                    mask_mass += (1.0 - (1.0 - t).max(0.0).sqrt()) / 3.0;
+                }
+            }
+            // 原始 3× 采样总量 / 9 等于上面的掩码总量。
+            let scale = font.height_unscaled() / font.units_per_em().unwrap_or(1000.0) * 14.5 * 3.0;
+            let position = ab_glyph::point(phase.0 * 3.0, phase.1 * 3.0);
+            let outlined = font
+                .outline_glyph(font.glyph_id(ch).with_scale_and_position(scale, position))
+                .unwrap();
+            let mut raw = 0.0f64;
+            outlined.draw(|_, _, cov| raw += cov.clamp(0.0, 1.0) as f64);
+            let expect = raw / 9.0;
+            assert!(
+                (mask_mass - expect).abs() <= expect * 0.02,
+                "{ch} 墨量 {mask_mass:.4} 应接近 {expect:.4}"
+            );
+        }
     }
 
     #[test]
