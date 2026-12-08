@@ -448,7 +448,8 @@ fn draw_pane_body(
                     egui::TextEdit::singleline(&mut input)
                         .font(egui::FontId::proportional(11.0))
                         .frame(egui::Frame::NONE)
-                        .margin(egui::Margin::symmetric(0, 2)),
+                        .margin(egui::Margin::symmetric(0, 2))
+                        .align(egui::Align2::LEFT_CENTER),
                 );
                 if resp.lost_focus()
                     && ui.input(|i| i.key_pressed(egui::Key::Enter))

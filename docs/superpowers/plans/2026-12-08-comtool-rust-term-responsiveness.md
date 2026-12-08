@@ -538,3 +538,13 @@ git commit -m "docs(rust): record terminal responsiveness fixes"
   `EF156C9761F4BE3371D00DB79B580545A366B9EBE6F23B65FD28777386923F48`），部署为
   `perf-app.exe` 与 `comtool-app.exe`；采集 `shot-portscan-ip.png`（820×480）。
   用户旧实例 PID 27836 未终止，需重开进程加载新二进制。
+- 追加一轮（2026-12-08，SFTP 路径行）：用户反馈路径行的橙色地球图标「不正」。实测路径
+  输入框文字按行高靠上排版，墨迹中心比行框中心高 2.5px，而图标在行内居中，二者相差
+  3.5px。给路径 `TextEdit` 补 `.align(Align2::LEFT_CENTER)` 后，文字墨迹中心 80.0、
+  地球 79.5（行框 67–91），与 C# 参照（文字 80.0、地球 79.0，行框 68–90）一致；
+  图标字形、颜色、字号与边距未改。本机 53 个目标、706 项测试与
+  `cargo clippy --workspace --all-targets -- -D warnings` 全绿；VM release 构建
+  36,498,944 B（2026-12-08 14:54:57，SHA-256
+  `1A9CF8EA86A2CA68E79DF0306F424329E3CACF724F0189AB76BD4085DCB8059E`），部署为
+  `perf-app.exe` 与 `comtool-app.exe`；采集 `shot-sftp-path.png`（1024×716）。
+  用户旧实例 PID 27836 未终止，需重开进程加载新二进制。
