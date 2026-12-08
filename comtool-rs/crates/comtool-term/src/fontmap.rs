@@ -44,6 +44,9 @@ pub struct FontMetrics {
     pub size_px: f32,
     pub ascent_px: f32,
     pub descent_px: f32, // 正数
+    /// 行顶到基线的距离：ascent + lineGap/2（C# `FormattedText.Baseline`）。
+    pub baseline_px: f32,
+    /// 行高：ascent + descent + lineGap（C# `FormattedText.Height`）。
     pub line_height_px: f32,
     pub char_width_px: f32,
 }
@@ -60,10 +63,16 @@ struct Entry {
 
 /// 在给定字号下计算度量（px）：ascent/descent/行高/字宽。
 /// 字号缩放是纯算术，无需重新解析字体（set_size 依赖此函数）。
+///
+/// 行高与基线按 Avalonia `FormattedText` 的口径：行高含 lineGap，基线加半个
+/// lineGap。C# 版 `TerminalView.UpdateTextMetrics` 直接取 `Height` 与 `Baseline`，
+/// 漏掉 lineGap 会让行距比 C# 短 14.6 %（Consolas 14.5 px：14.5 对 16.978）。
 fn compute_metrics(face: &ttf_parser::Face<'static>, size: f32) -> FontMetrics {
     let upm = face.units_per_em() as f32;
     let ascent_px = (face.ascender() as f32 / upm) * size;
     let descent_px = (face.descender() as f32 / upm).abs() * size;
+    let line_gap_px = (face.line_gap() as f32 / upm) * size;
+    let (line_height_px, baseline_px) = line_metrics(ascent_px, descent_px, line_gap_px);
     let zero_gid = face.glyph_index('0');
     let char_width_px = zero_gid
         .and_then(|g| face.glyph_hor_advance(g))
@@ -73,9 +82,18 @@ fn compute_metrics(face: &ttf_parser::Face<'static>, size: f32) -> FontMetrics {
         size_px: size,
         ascent_px,
         descent_px,
-        line_height_px: ascent_px + descent_px,
+        baseline_px,
+        line_height_px,
         char_width_px,
     }
+}
+
+/// 行高与基线（px）。`line_gap_px` 可为负；行高保底 1 px，基线钳在行内，
+/// 避免异常字体的 lineGap 让行高非正或基线越界。
+fn line_metrics(ascent_px: f32, descent_px: f32, line_gap_px: f32) -> (f32, f32) {
+    let line_height = (ascent_px + descent_px + line_gap_px).max(1.0);
+    let baseline = (ascent_px + line_gap_px * 0.5).clamp(0.0, line_height);
+    (line_height, baseline)
 }
 
 pub struct FontSet {
@@ -495,5 +513,20 @@ mod tests {
         let set = FontSet::load_system_family_size("DejaVu Sans Mono", 14.5)
             .expect("已安装字体必须可加载");
         assert!(set.primary().name.eq_ignore_ascii_case(&name));
+    }
+
+    #[test]
+    fn consolas_metrics_match_csharp_formatted_text() {
+        // consola.ttf：upm 2048，hhea ascent 1521、descent −527、lineGap 350，字号 14.5。
+        // C# `FormattedText.Height` 实测 16.978（cs-r72.log），基线落在行内第 11 行。
+        let (line_h, baseline) = line_metrics(10.7688, 3.7312, 2.4780);
+        assert!((line_h - 16.978).abs() < 0.01, "line_h={line_h}");
+        assert!((baseline - 12.008).abs() < 0.01, "baseline={baseline}");
+        // CJK 居中偏移取 (cell_h/2 − baseline)；半行距同时进入两项，结果不变。
+        let old_center_offset = 14.5 / 2.0 - 10.7688;
+        assert!(
+            (line_h / 2.0 - baseline - old_center_offset).abs() < 1e-3,
+            "CJK 居中基准不得随行高变化"
+        );
     }
 }

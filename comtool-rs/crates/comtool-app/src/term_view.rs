@@ -2,9 +2,11 @@
 //! + 键输入 / 滚轮回滚 / 拖拽选区 / Ctrl+C 复制 / Ctrl+V 粘贴。
 //!
 //! 几何约定与 CPU 光栅（comtool_term::rasterize）完全一致：
-//! - 行高 = FontId 字号（egui 的字号即行高），基线 = 行顶 + 主字体 ascent
-//!   == RasterMetrics.baseline_px；每个字形按各自 face 的 galley 基线回退到
-//!   这条共享基线，因此中英混排同一行时拉丁与 CJK 不再各按自身 ascent 落字；
+//! - 行高 = ascent + descent + lineGap（C# `FormattedText.Height`），字形按
+//!   `size_px` 落字（egui 的 FontId 字号是 em 大小，不是行高）；
+//! - 基线 = 行顶 + ascent + lineGap/2（C# `FormattedText.Baseline`），每个字形按
+//!   各自 face 的 galley 基线回退到这条共享基线，因此中英混排同一行时拉丁与 CJK
+//!   不再各按自身 ascent 落字；
 //! - CJK 宽字符的 dy 由 CjkOffset（ab_glyph/ttf-parser 探针）给出，与 C# 同式；
 //! - 字体族名取自 FontSet 加载时的系统族名（egui system_fonts 按需加载，
 //!   与探针同一字体文件）；GPU 路径与 CPU 光栅的一致性由 T10/T11 截图对照。
@@ -15,15 +17,15 @@ use comtool_term::{FontSet, Key, Modifiers, RasterMetrics, build_frame};
 use crate::macro_ui::{now_ms, record_key_name, text_is_recordable};
 use crate::tabs::{Selection, Tab};
 
-/// 由主字体度量推出单元几何（cell 宽 = '0' 前进宽度，行高 = ascent+descent，
-/// 基线 = ascent），与 C# 版同一约定。
+/// 由主字体度量推出单元几何（cell 宽 = '0' 前进宽度，行高含 lineGap，
+/// 基线 = ascent + lineGap/2），与 C# 版的 `FormattedText` 同一约定。
 pub fn raster_metrics(fonts: &FontSet) -> RasterMetrics {
     let m = fonts.metrics(fonts.primary());
     RasterMetrics {
         char_w: m.char_width_px,
         char_h: m.line_height_px,
         size_px: m.size_px,
-        baseline_px: m.ascent_px,
+        baseline_px: m.baseline_px,
     }
 }
 
@@ -415,7 +417,7 @@ pub fn draw_term(
         .map(|k| {
             (
                 k.id,
-                egui::FontId::new(m.char_h, egui::FontFamily::Name(k.name.into())),
+                egui::FontId::new(m.size_px, egui::FontFamily::Name(k.name.into())),
             )
         })
         .collect();

@@ -39,7 +39,7 @@ pub fn run() -> i32 {
             char_w: fm.char_width_px,
             char_h: fm.line_height_px,
             size_px: fm.size_px,
-            baseline_px: fm.ascent_px,
+            baseline_px: fm.baseline_px,
         }
     };
 

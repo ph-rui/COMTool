@@ -39,7 +39,7 @@ fn raster_metrics(fonts: &FontSet) -> RasterMetrics {
         char_w: m.char_width_px,
         char_h: m.line_height_px,
         size_px: m.size_px,
-        baseline_px: m.ascent_px,
+        baseline_px: m.baseline_px,
     }
 }
 
