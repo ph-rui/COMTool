@@ -348,7 +348,7 @@ git commit -m "test(rust): gate subpixel masks against the C# reference"
 - `entry` 用相位桶中心 `(q as f32 + 0.5) / 4.0` 光栅，保证同键结果确定。
 - 新增测试辅助（`#[cfg(test)]`）：`bitmap_count()`、`mask_count()`、`set_frame_budget(n)`、`force_used(n)`。
 
-- [ ] **Step 1: 写失败的测试**
+- [x] **Step 1: 写失败的测试**
 
 ```rust
 fn test_context() -> egui::Context { egui::Context::default() }
@@ -356,6 +356,15 @@ fn test_context() -> egui::Context { egui::Context::default() }
 fn fixture_font() -> Option<Vec<u8>> {
     std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"),
         "/../../../avalonia/src/COMTool.App/Assets/Fonts/NotoSansMonoCJKsc-Regular.otf")).ok()
+}
+
+#[test]
+fn key_quantizes_phase_and_size() {
+    let key = GlyphKey::new(7, 'A', 14.5, (0.0, 0.24));
+    assert_eq!(key.px_q, (14.5 * 64.0) as u16);
+    assert_eq!(key.phase, [0, 0]);
+    assert_eq!(GlyphKey::new(7, 'A', 14.5, (0.26, 0.99)).phase, [1, 3]);
+    assert_eq!(GlyphKey::new(7, 'A', 14.5, (1.5, 0.0)).phase, [3, 0]);
 }
 
 #[test]
@@ -392,12 +401,15 @@ fn begin_frame_clears_a_full_atlas() {
     let font = ab_glyph::FontRef::try_from_slice(&data).unwrap();
     let ctx = test_context();
     let mut atlas = GlyphAtlas::new(&ctx);
+    atlas.begin_frame(1.0); // 固定 ppp，避免下面因 ppp 变化走 reset()
     let key = GlyphKey::new(1, 'A', 14.5, (0.0, 0.0));
     assert!(atlas.entry(key, &font, 0xececec, 0x1c1c1c).is_some());
     atlas.force_used(ATLAS_SIZE * ATLAS_SIZE * 81 / 100);
     atlas.begin_frame(1.0);
     assert_eq!(atlas.bitmap_count(), 0, "超过 80% 应清空位图");
+    assert_eq!(atlas.mask_count(), 1, "掩码应保留");
     assert!(atlas.entry(key, &font, 0xececec, 0x1c1c1c).is_some(), "清空后应能重新分配");
+    assert_eq!(atlas.mask_count(), 1);
 }
 
 #[test]
@@ -425,27 +437,28 @@ fn missing_outline_is_negatively_cached() {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p comtool-app glyph_atlas --offline`
 Expected: 编译失败，模块或类型未定义。
 
-- [ ] **Step 3: 实现图集**
+- [x] **Step 3: 实现图集**
 
-- 图集纹理：`GlyphAtlas` 持有 `egui::Context` 克隆，`new` 时 `ctx.load_texture("comtool-term-lcd-atlas", ColorImage::new([ATLAS_SIZE, ATLAS_SIZE], Color32::TRANSPARENT), TextureOptions::NEAREST)`。
+- 图集纹理：`GlyphAtlas` 持有 `egui::Context` 克隆，`new` 时 `ctx.load_texture("comtool-term-lcd-atlas", ColorImage::new([ATLAS_SIZE, ATLAS_SIZE], vec![Color32::TRANSPARENT; ATLAS_SIZE*ATLAS_SIZE]), TextureOptions::NEAREST)`。
 - 分配器：`next_x`、`next_y`、`row_h`；条目间 1 px；放不下时 `next_y += row_h + 1`，`next_x = 0`；整页放不下时置 `need_clear` 并返回 `None`（本帧不再新建）。
-- `begin_frame(ppp)`：`budget = 0`；`ppp` 变化时 `reset()`；`need_clear` 或 `used >= 0.8 * ATLAS_SIZE²` 时清空像素（位图表、纹理、游标），保留掩码表与 `ppp`，并清 `need_clear`。
-- `entry` 顺序：查位图表 → 命中返回；查掩码表（含 `None` 负缓存，存 `Option<Arc<LcdMask>>`，超过 4096 项清空）→ 预算/`need_clear` 检查 → `compose` → 分配 → `TextureHandle::set_partial` → 记录并返回。
+- `begin_frame(ppp)`：`budget_left = frame_budget`、`needs_repaint = false`；`ppp` 变化时 `reset()`；`need_clear` 或 `used >= 0.8 * ATLAS_SIZE²` 时清空像素（位图表、纹理、游标），保留掩码表与 `ppp`，并清 `need_clear`。
+- `entry` 顺序：查位图表 → 命中返回；查掩码表（含 `None` 负缓存，存 `Option<Arc<LcdMask>>`，超过 4096 项清空）→ 预算/`need_clear` 检查 → `compose` → 分配 → `TextureHandle::set_partial(pos, image, TextureOptions::NEAREST)` → 记录并返回。
 - `reset()`：清掩码表、位图表，重建纹理，清 `used`/游标/`ppp`。
 - `pub fn needs_repaint(&self) -> bool`：本帧因预算或分配失败而返回过 `None` 时置真；`begin_frame` 清零。Task 4 用它请求重绘。
+- `Cargo.toml` 给 `comtool-app` 加 `ab_glyph = { workspace = true }`（工作区已有依赖，不新增 crate）。
 - `lib.rs` 增加 `pub mod glyph_atlas;`。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p comtool-app glyph_atlas --offline`
-Expected: 5 个测试通过（fixture 缺失时 SKIP）。
+Expected: 6 个测试通过（fixture 缺失时 SKIP）。
 
-- [ ] **Step 5: 全量门禁与提交**
+- [x] **Step 5: 全量门禁与提交**
 
 ```bash
 cargo test --workspace --offline

@@ -898,6 +898,7 @@ dependencies = [
 name = "comtool-app"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "comtool-conn",
  "comtool-core",
  "comtool-net",

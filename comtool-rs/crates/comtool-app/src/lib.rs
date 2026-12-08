@@ -9,6 +9,7 @@ pub mod event_log;
 pub mod find_ui;
 pub mod field_style;
 pub mod fonts;
+pub mod glyph_atlas;
 pub mod iperf_binary;
 pub mod macro_hotkey;
 pub mod macro_ui;
