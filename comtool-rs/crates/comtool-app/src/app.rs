@@ -4271,7 +4271,7 @@ impl ComtoolApp {
                             );
                         }
                         // M2-WP1：新建入口移至侧栏头部「＋」（C# 对齐），tab 条只留 tab。
-                        // ZMODEM 进度改为终端右下角浮层（见 draw_zmodem_overlay）。
+                        // ZMODEM 进度在底部状态条显示（见 draw_status_bar）。
                     });
                 });
         }
@@ -4286,10 +4286,16 @@ impl ComtoolApp {
         }
         self.reorder_dragged_tab(&ctx, &tab_rects);
 
-        // ── 底部远程监控条（仅活动 SSH 会话有监控快照时出现；串口会话与
-        //    无数据时不占高度，终端直接贴底）──
-        let show_monitor_bar = has_tab && self.monitor.snapshot.is_some();
-        if show_monitor_bar {
+        // ── 底部状态条：ZMODEM 传输期间显示进度，否则显示远程监控快照。
+        //    两者都没有时不占高度，终端直接贴底。──
+        let zmodem_active = self
+            .tabs
+            .get(self.active)
+            .filter(|tab| !tab.detached)
+            .is_some_and(|tab| tab.zmodem.is_active());
+        let show_monitor_bar = has_tab && self.monitor.snapshot.is_some() && !zmodem_active;
+        let show_status_bar = zmodem_active || show_monitor_bar;
+        if show_status_bar {
             // 0.37 无 side_bottom_panel 构造器；用无样式 Frame + 自设填充与内边距。
             let status_frame = egui::Frame::default()
                 .fill(self.theme.status_bg)
@@ -4302,12 +4308,12 @@ impl ComtoolApp {
             // C# 状态栏顶边没有分隔线（`MainWindow.axaml` 只有背景色）；
             // egui 默认会给 bottom 面板画 1px #b4b4b4，去掉后分段盒子按
             // 34px 区高垂直居中。
-            egui::Panel::bottom("comtool_monitor_bar")
+            egui::Panel::bottom("comtool_status_bar")
                 .frame(status_frame)
                 .show_separator_line(false)
                 .exact_size(STATUS_H)
                 .show(ui, |ui| {
-                    crate::monitor_ui::draw_monitor_bar(self, ui);
+                    crate::monitor_ui::draw_status_bar(self, ui);
                 });
         }
 
@@ -4316,7 +4322,7 @@ impl ComtoolApp {
             left: content_left as i8,
             right: 0,
             top: 0,
-            bottom: if show_monitor_bar {
+            bottom: if show_status_bar {
                 CONTENT_GAP_BOTTOM as i8
             } else {
                 0
@@ -4363,9 +4369,6 @@ impl ComtoolApp {
                     );
                 });
         }
-
-        // ZMODEM 进度浮层：终端右下角，不参与布局，传输结束即消失。
-        crate::monitor_ui::draw_zmodem_overlay(self, &ctx);
 
         // ── 服务器管理窗口（独立顶层 viewport；关闭不停止服务）──
         crate::servers_view::draw_servers_window(self, &ctx);

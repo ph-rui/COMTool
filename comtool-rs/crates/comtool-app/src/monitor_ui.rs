@@ -262,86 +262,154 @@ pub fn draw_monitor_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     });
 }
 
-/// ZMODEM 传输进度浮层：终端右下角，不参与布局，传输结束即消失。
-pub fn draw_zmodem_overlay(app: &mut ComtoolApp, ctx: &egui::Context) {
-    let Some(tab) = app.tabs.get(app.active) else {
-        return;
-    };
-    let Some((label, fraction, cancelling)) = tab.zmodem.progress().map(|p| {
-        (
-            p.label.clone(),
-            p.fraction,
-            tab.zmodem.is_cancelling(),
-        )
-    }) else {
-        return;
-    };
-    let status = tab.zmodem.status_text().map(str::to_owned);
-    let percent_text = zmodem_percent_text(fraction);
-    // 文件名最宽 220（与旧状态栏一致），进度条 150、Cancel 90、间距 6。
-    let label_w = ctx
-        .fonts_mut(|f| {
-            f.layout_no_wrap(
-                label.clone(),
-                egui::FontId::proportional(12.0),
-                egui::Color32::WHITE,
-            )
-            .size()
-            .x
-        })
-        .min(220.0);
-    let row_w = label_w + 6.0 + 150.0 + 6.0 + 90.0;
-
-    let mut cancel = false;
-    egui::Area::new(egui::Id::unique("comtool_zmodem_overlay"))
-        .order(egui::Order::Foreground)
-        .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0))
-        .show(ctx, |ui| {
-            egui::Frame::new()
-                .fill(app.theme.status_bg)
-                .stroke(egui::Stroke::new(1.0, app.theme.border))
-                .corner_radius(4.0)
-                .inner_margin(egui::Margin::same(8))
-                .show(ui, |ui| {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(row_w, 24.0),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(&label).size(12.0))
-                                    .truncate()
-                                    .selectable(false),
-                            );
-                            draw_zmodem_bar(
-                                ui,
-                                fraction,
-                                percent_text.as_deref().unwrap_or_default(),
-                            );
-                            if ui
-                                .add_enabled(
-                                    !cancelling,
-                                    egui::Button::new("Cancel")
-                                        .min_size(egui::vec2(90.0, 24.0)),
-                                )
-                                .clicked()
-                            {
-                                cancel = true;
-                            }
-                        },
-                    );
-                    if let Some(status) = &status {
-                        // C# `StatusProgressBrush`（#1565c0）。
-                        ui.label(
-                            egui::RichText::new(status)
-                                .size(12.0)
-                                .color(egui::Color32::from_rgb(0x15, 0x65, 0xc0)),
-                        );
-                    }
-                });
+/// 底部状态条：ZMODEM 传输期间显示进度，否则显示远程监控分段。
+///
+/// 传输进度占满整条 34px 区（终端正文不被遮挡），结束后自动收起；
+/// 监控快照在传输期间暂时让位，避免 1024 宽度下两段内容互相挤压。
+pub fn draw_status_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+    let progress = app
+        .tabs
+        .get(app.active)
+        .filter(|tab| !tab.detached)
+        .and_then(|tab| {
+            let p = tab.zmodem.progress()?;
+            Some(ZmodemBar {
+                label: p.label.clone(),
+                fraction: p.fraction,
+                detail: p.detail.trim().to_string(),
+                is_send: p.is_send,
+                cancelling: tab.zmodem.is_cancelling(),
+            })
         });
+    let Some(bar) = progress else {
+        draw_monitor_bar(app, ui);
+        return;
+    };
+    let cancel = draw_zmodem_progress(ui, &bar, &app.theme);
     if cancel && let Some(tab) = app.tabs.get_mut(app.active) {
         tab.cancel_zmodem();
+    }
+}
+
+/// 状态条里的一帧传输进度；渲染前先拷贝，避免借用 `app.tabs` 影响取消。
+struct ZmodemBar {
+    label: String,
+    fraction: Option<f32>,
+    detail: String,
+    is_send: bool,
+    cancelling: bool,
+}
+
+/// 传输进度行：`发送 文件名  [进度条] 75%  6.1 KB/s ETA 0:13    取消`。
+///
+/// 取消按钮先按右端定位，左侧内容再在剩余宽度内截断：窄窗口下按钮不会
+/// 被文件名或速率顶出可视区，进度条也会先收窄。返回是否点击了取消。
+fn draw_zmodem_progress(ui: &mut egui::Ui, bar: &ZmodemBar, theme: &crate::theme::Theme) -> bool {
+    let rect = ui.max_rect();
+    // 监控条自带白底分段盒，不画分隔线；进度行没有盒子，用 1px 上边线
+    // 把 #f0f0f0 状态条和上方终端分开。
+    ui.painter().hline(
+        rect.x_range(),
+        rect.top() + 0.5,
+        egui::Stroke::new(1.0, theme.border),
+    );
+
+    let text = zmodem_label(bar.is_send, &bar.label);
+    let text_w = ui.fonts_mut(|f| {
+        f.layout_no_wrap(
+            text.clone(),
+            egui::FontId::proportional(12.0),
+            theme.window_text,
+        )
+        .size()
+        .x
+    });
+    let btn_w = if bar.cancelling { 88.0 } else { 72.0 };
+    let left_w = (rect.width() - 24.0 - btn_w).max(120.0);
+    let label_w = text_w.min(280.0).min((left_w - 120.0).max(60.0));
+    let bar_w = 160.0_f32.min((left_w - label_w - 68.0 - 48.0).max(64.0));
+    let percent_w = 36.0;
+
+    let btn_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.right() - 12.0 - btn_w, rect.center().y - 12.0),
+        egui::vec2(btn_w, 24.0),
+    );
+    let left_rect = egui::Rect::from_min_max(
+        rect.min,
+        egui::pos2(rect.right() - 24.0 - btn_w, rect.max.y),
+    );
+
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(left_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.add_sized(
+                egui::vec2(label_w, 18.0),
+                egui::Label::new(
+                    egui::RichText::new(text)
+                        .size(12.0)
+                        .color(theme.window_text),
+                )
+                .truncate()
+                .selectable(false),
+            );
+            draw_zmodem_bar(ui, bar.fraction, theme, bar_w);
+            ui.allocate_ui_with_layout(
+                egui::vec2(percent_w, 18.0),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    let percent = zmodem_percent_text(bar.fraction).unwrap_or_default();
+                    ui.label(
+                        egui::RichText::new(percent)
+                            .size(12.0)
+                            .strong()
+                            .color(theme.window_text),
+                    );
+                },
+            );
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(&bar.detail)
+                        .size(12.0)
+                        .color(theme.session_detail),
+                )
+                .truncate()
+                .selectable(false),
+            );
+        },
+    );
+
+    let mut cancel = false;
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(btn_rect)
+            .layout(egui::Layout::centered_and_justified(
+                egui::Direction::TopDown,
+            )),
+        |ui| {
+            let label = if bar.cancelling {
+                "正在取消…"
+            } else {
+                "取消"
+            };
+            let button =
+                egui::Button::new(egui::RichText::new(label).size(12.0)).min_size(btn_rect.size());
+            if ui.add_enabled(!bar.cancelling, button).clicked() {
+                cancel = true;
+            }
+        },
+    );
+    cancel
+}
+
+/// 传输行前缀：实际传输带方向，选文件等待期间替换为中文提示。
+fn zmodem_label(is_send: bool, label: &str) -> String {
+    match (is_send, label) {
+        (true, "Select files to send...") => "正在选择要发送的文件…".to_string(),
+        (true, _) => format!("发送 {label}"),
+        (false, _) => format!("接收 {label}"),
     }
 }
 
@@ -460,13 +528,10 @@ fn seg_box(
             ui.set_height(SEG_LINE_HEIGHT);
             // `with_layout` 只占内容实际宽高；`ui.horizontal` 会把行高撑到
             // 可用的 20px（水平布局的居中分支填满可用高度）。
-            ui.with_layout(
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    add(ui);
-                },
-            );
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                add(ui);
+            });
         })
         .response
         .rect
@@ -474,12 +539,7 @@ fn seg_box(
 
 /// 13px 单行文本，行盒固定 18px（`TextFormat.line_height` 只改行盒，
 /// 不改变字形宽度与步进）。
-fn seg_line(
-    ui: &mut egui::Ui,
-    text: String,
-    font: egui::FontId,
-    color: egui::Color32,
-) {
+fn seg_line(ui: &mut egui::Ui, text: String, font: egui::FontId, color: egui::Color32) {
     let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
     job.sections[0].format.line_height = Some(SEG_LINE_HEIGHT);
     ui.add(egui::Label::new(egui::WidgetText::LayoutJob(job.into())).selectable(false));
@@ -489,21 +549,13 @@ fn seg_icon(ui: &mut egui::Ui, glyph: char, color: egui::Color32) {
     seg_line(
         ui,
         glyph.to_string(),
-        egui::FontId::new(
-            13.0,
-            egui::FontFamily::Name(crate::fonts::FA_FAMILY.into()),
-        ),
+        egui::FontId::new(13.0, egui::FontFamily::Name(crate::fonts::FA_FAMILY.into())),
         color,
     );
 }
 
 fn seg_text(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
-    seg_line(
-        ui,
-        text.to_owned(),
-        egui::FontId::proportional(13.0),
-        color,
-    );
+    seg_line(ui, text.to_owned(), egui::FontId::proportional(13.0), color);
 }
 
 /// C# `SegCpuText`：`{整数百分比}%`（无 `CPU` 前缀，图标承担语义）。
@@ -644,45 +696,67 @@ fn cpu_bar_color(pct: f64) -> egui::Color32 {
     }
 }
 
-/// C# `ZmodemProgress` 为整数百分比；进度条内文字与 `ProgressBar` 的
+/// C# `ZmodemProgress` 为整数百分比；与 `ProgressBar` 的
 /// `ShowProgressText` 一致，不定进度（`None`）不显示。
 fn zmodem_percent_text(fraction: Option<f32>) -> Option<String> {
     fraction.map(|f| format!("{}%", (f * 100.0).round().clamp(0.0, 100.0) as u32))
 }
 
-/// ZMODEM 进度条：150×14、直角、灰色底 `#c0c0c0`、蓝色进度 `#0078d7`、
-/// 百分比黑色 12px 居中。与 C# 默认 `ProgressBar` 模板一致；egui 自带的
-/// `ProgressBar` 用浅蓝填充、圆角且最小填充 14px，1% 时会画成 10%。
-fn draw_zmodem_bar(ui: &mut egui::Ui, fraction: Option<f32>, text: &str) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(150.0, 14.0), egui::Sense::hover());
+/// 传输进度条：常规 160×8 圆角胶囊，轨道用主题边框色、填充用主题强调色。
+/// 不定进度（`None`，选文件或未知大小）时画一段往返扫动的色块。
+fn draw_zmodem_bar(
+    ui: &mut egui::Ui,
+    fraction: Option<f32>,
+    theme: &crate::theme::Theme,
+    width: f32,
+) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 8.0), egui::Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, 0.0, egui::Color32::from_gray(0xc0));
-    if let Some(fraction) = fraction {
-        let width = rect.width() * fraction.clamp(0.0, 1.0);
-        if width > 0.0 {
-            painter.rect_filled(
-                egui::Rect::from_min_size(rect.min, egui::vec2(width, rect.height())),
-                0.0,
-                egui::Color32::from_rgb(0x00, 0x78, 0xd7),
-            );
+    painter.rect_filled(rect, 4.0, theme.border);
+    match fraction {
+        Some(fraction) => {
+            let width = rect.width() * fraction.clamp(0.0, 1.0);
+            if width > 0.0 {
+                painter.rect_filled(
+                    egui::Rect::from_min_size(rect.min, egui::vec2(width, rect.height())),
+                    4.0,
+                    theme.accent,
+                );
+            }
         }
-    }
-    if !text.is_empty() {
-        painter.text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            text,
-            egui::FontId::proportional(12.0),
-            egui::Color32::BLACK,
-        );
+        None => {
+            let phase = (ui.input(|i| i.time) as f32 * 0.6).fract();
+            let block_width = 48.0;
+            let x = rect.left() - block_width + phase * (rect.width() + block_width);
+            let block = egui::Rect::from_min_size(
+                egui::pos2(x, rect.top()),
+                egui::vec2(block_width, rect.height()),
+            );
+            ui.painter()
+                .with_clip_rect(rect)
+                .rect_filled(block, 4.0, theme.accent);
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(50));
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        seg_cpu_text, seg_net_text, seg_partition_text, seg_ram_text, zmodem_percent_text,
+        seg_cpu_text, seg_net_text, seg_partition_text, seg_ram_text, zmodem_label,
+        zmodem_percent_text,
     };
+
+    #[test]
+    fn zmodem_label_prefixes_direction_and_localizes_picker() {
+        assert_eq!(zmodem_label(true, "ser16k.bin"), "发送 ser16k.bin");
+        assert_eq!(zmodem_label(false, "ser16k.bin"), "接收 ser16k.bin");
+        assert_eq!(
+            zmodem_label(true, "Select files to send..."),
+            "正在选择要发送的文件…"
+        );
+    }
 
     #[test]
     fn zmodem_percent_text_matches_integer_percent() {
