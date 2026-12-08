@@ -3255,30 +3255,50 @@ impl ComtoolApp {
         if !self.zmodem_dialog.open {
             return;
         }
-        let mut open = true;
+        let style = crate::dialog::Style::from_theme(&self.theme);
         let mut confirm = false;
         let mut cancel = false;
-        egui::Window::new("Select files to send")
-            .collapsible(false)
-            .resizable(true)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .open(&mut open)
-            .show(ctx, |ui| {
+        let closed = crate::dialog::show(
+            ctx,
+            style,
+            "zmodem_send_dialog",
+            "Select files to send",
+            egui::vec2(520.0, 300.0),
+            egui::Margin::same(16),
+            |ui, content| {
                 ui.label("One file path per line:");
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.zmodem_dialog.text)
-                        .desired_rows(6)
-                        .desired_width(420.0),
+                let buttons_y = content.bottom() - 30.0;
+                let edit_rect = egui::Rect::from_min_max(
+                    egui::pos2(content.left(), content.top() + 26.0),
+                    egui::pos2(content.right(), buttons_y - 8.0),
                 );
-                ui.horizontal(|ui| {
-                    if ui.button("OK").clicked() {
+                ui.add_sized(
+                    [edit_rect.width(), edit_rect.height()],
+                    egui::TextEdit::multiline(&mut self.zmodem_dialog.text)
+                        .desired_width(f32::INFINITY),
+                );
+                let buttons = [
+                    crate::dialog::Btn::text("zmodem_ok", "OK"),
+                    crate::dialog::Btn::text("zmodem_cancel", "Cancel"),
+                ];
+                if let Some(i) = crate::dialog::row(
+                    ui,
+                    content,
+                    buttons_y,
+                    &buttons,
+                    8.0,
+                    crate::dialog::RowAlign::Right,
+                    &style,
+                ) {
+                    if i == 0 {
                         confirm = true;
-                    }
-                    if ui.button("Cancel").clicked() {
+                    } else {
                         cancel = true;
                     }
-                });
-            });
+                }
+                false
+            },
+        );
 
         let target = self.zmodem_dialog.target;
         if confirm {
@@ -3291,7 +3311,7 @@ impl ComtoolApp {
                     tab.zmodem.start_send(paths);
                 }
             }
-        } else if cancel || !open {
+        } else if cancel || closed {
             self.zmodem_dialog.close();
             if let Some(tab) = target.and_then(|id| self.tabs.iter_mut().find(|t| t.id == id)) {
                 tab.zmodem.cancel_send();
@@ -4062,6 +4082,53 @@ impl ComtoolApp {
                 {
                     ed.step_editor = Some(crate::macro_ui::StepEditor::new(Some(&step), 0));
                 }
+            }
+            // 宏命名/删除/提示、事件日志、错误框、终端标题：截图验收钩子。
+            if std::env::var("COMTOOL_RS_DEMO_MACRO_NAME").is_ok_and(|v| v.trim() == "1")
+                && !self.macros.is_empty()
+            {
+                self.request_rename(0);
+            }
+            if std::env::var("COMTOOL_RS_DEMO_MACRO_DELETE").is_ok_and(|v| v.trim() == "1")
+                && !self.macros.is_empty()
+            {
+                self.request_delete(0);
+            }
+            if let Ok(kind) = std::env::var("COMTOOL_RS_DEMO_MACRO_INFO") {
+                let (title, message, kind) = if kind.trim() == "export" {
+                    (
+                        "导出宏",
+                        "警告：宏将在不加密的情况下导出。如果宏包含机密信息，这可能是危险的。您确定要继续吗？",
+                        crate::macro_ui::InfoKind::ExportWarning,
+                    )
+                } else {
+                    (
+                        "导入宏",
+                        "导入 3 个宏，警告 1 条：第 2 行缺少名称，已跳过。",
+                        crate::macro_ui::InfoKind::Info,
+                    )
+                };
+                self.macro_info = Some(crate::macro_ui::MacroInfoDialog {
+                    title: title.into(),
+                    message: message.into(),
+                    kind,
+                });
+            }
+            if std::env::var("COMTOOL_RS_DEMO_EVENT_LOG").is_ok_and(|v| v.trim() == "1") {
+                self.event_log_dialog = Some(crate::term_dialogs::EventLogDialog::new());
+            }
+            if std::env::var("COMTOOL_RS_DEMO_ERROR").is_ok_and(|v| v.trim() == "1") {
+                self.error_dialog = Some(crate::term_dialogs::ErrorDialog::new(
+                    "无法打开串口 COM3：Access is denied. (os error 5)",
+                ));
+            }
+            if std::env::var("COMTOOL_RS_DEMO_TITLE").is_ok_and(|v| v.trim() == "1")
+                && let Some(tab) = self.tabs.get(self.active)
+            {
+                self.title_dialog = Some(crate::term_dialogs::TitleDialog::new(
+                    tab.id,
+                    tab.title.clone(),
+                ));
             }
         }
 

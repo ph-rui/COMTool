@@ -374,42 +374,65 @@ pub fn draw_save_prompt(app: &mut ComtoolApp, ctx: &egui::Context) {
     let Some(mut path) = app.monitor.save_prompt.clone() else {
         return;
     };
-    let mut open = true;
-    egui::Window::new("Save remote monitor status")
-        .order(egui::Order::Foreground)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .collapsible(false)
-        .resizable(false)
-        .open(&mut open)
-        .show(ctx, |ui| {
+    let style = crate::dialog::Style::from_theme(&app.theme);
+    let mut save = false;
+    let mut cancel = false;
+    let closed = crate::dialog::show(
+        ctx,
+        style,
+        "monitor_save_dialog",
+        "Save remote monitor status",
+        egui::vec2(480.0, 200.0),
+        egui::Margin::same(16),
+        |ui, content| {
             ui.label("保存路径:");
-            ui.add(egui::TextEdit::singleline(&mut path).desired_width(360.0));
-            ui.horizontal(|ui| {
-                if ui.button("保存").clicked() {
-                    let text = app.monitor.formatted(&app.cfg.remote_monitor);
-                    match save_monitor_text(Path::new(path.trim()), &text) {
-                        Ok(()) => {
-                            app.monitor.save_prompt = None;
-                            app.monitor.last_error = None;
-                        }
-                        Err(e) => app.monitor.last_error = Some(e),
-                    }
-                }
-                if ui.button("取消").clicked() {
-                    app.monitor.save_prompt = None;
-                }
-            });
+            ui.add_space(8.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut path)
+                    .font(egui::FontId::proportional(13.0))
+                    .desired_width(f32::INFINITY),
+            );
             if let Some(err) = &app.monitor.last_error {
+                ui.add_space(6.0);
                 ui.colored_label(app.theme.danger, err);
             }
-        });
-    if !open {
+            let buttons = [
+                crate::dialog::Btn::text("monitor_save_ok", "保存"),
+                crate::dialog::Btn::text("monitor_save_cancel", "取消"),
+            ];
+            if let Some(i) = crate::dialog::row(
+                ui,
+                content,
+                content.bottom() - 30.0,
+                &buttons,
+                8.0,
+                crate::dialog::RowAlign::Right,
+                &style,
+            ) {
+                if i == 0 {
+                    save = true;
+                } else {
+                    cancel = true;
+                }
+            }
+            false
+        },
+    );
+    if save {
+        let text = app.monitor.formatted(&app.cfg.remote_monitor);
+        match save_monitor_text(Path::new(path.trim()), &text) {
+            Ok(()) => {
+                app.monitor.save_prompt = None;
+                app.monitor.last_error = None;
+            }
+            Err(e) => app.monitor.last_error = Some(e),
+        }
+    } else if cancel || closed {
         app.monitor.save_prompt = None;
     } else if app.monitor.save_prompt.is_some() {
         app.monitor.save_prompt = Some(path);
     }
 }
-
 fn seg_frame(theme: &crate::theme::Theme) -> egui::Frame {
     // C# `Border.MonSeg`：1px #b4b4b4 边框、圆角 2、内边距 7,3、外边距 0,1。
     egui::Frame::default()

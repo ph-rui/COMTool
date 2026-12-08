@@ -426,7 +426,13 @@ pub fn draw_macro_popup(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
                             })
                             .response
                             .interact(egui::Sense::click());
-                        if resp.clicked() {
+                        // 与侧栏宏列表一致：单击只选中，双击才执行（Enter 仍可执行）。
+                        if resp.clicked()
+                            && let Some(popup) = app.macro_popup.as_mut()
+                        {
+                            popup.selected = i;
+                        }
+                        if resp.double_clicked() {
                             clicked = Some(i);
                         }
                     }
@@ -447,23 +453,20 @@ pub fn draw_macro_popup(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
 /// 宏编辑窗口（C# `MacroEditorWindow`，560×400 不可缩放）：
 /// 左步骤列表（`summary()`），右四按钮，底部快捷键下拉 + 确定/取消。
 pub fn draw_macro_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
-    let title = match app.macro_editor.as_ref() {
-        Some(ed) => format!("宏编辑: {}", ed.name),
-        None => return,
-    };
-    let mut open = true;
+    if app.macro_editor.is_none() {
+        return;
+    }
+    let style = crate::dialog::Style::from_theme(&app.theme);
     let mut discard = false;
     let mut apply = false;
-    egui::Window::new(title)
-        .order(egui::Order::Foreground)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .open(&mut open)
-        .resizable(false)
-        // C# `MacroEditorWindow` 客户区固定 560×400；egui 的 `fixed_size` 计外框，
-        // 补上标题栏（约 32）后内容高度与 C# 一致，列表随之为 308。
-        .fixed_size(egui::vec2(560.0, 432.0))
-        .show(ctx, |ui| {
-            ui.set_min_size(egui::vec2(530.0, 360.0));
+    let closed = crate::dialog::show(
+        ctx,
+        style,
+        "macro_editor",
+        "宏编辑",
+        egui::vec2(560.0, 432.0),
+        egui::Margin::same(6),
+        |ui, _content| {
             let card_bg = app.theme.card_bg;
             let border = app.theme.border;
             if let Some(ed) = app.macro_editor.as_mut() {
@@ -634,10 +637,12 @@ pub fn draw_macro_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) 
                         });
                     });
             }
-        });
+            false
+        },
+    );
     if apply {
         app.apply_editor();
-    } else if !open || discard {
+    } else if closed || discard {
         app.macro_editor = None;
     }
 }
@@ -652,18 +657,18 @@ pub fn draw_step_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
     {
         return;
     }
-    let mut open = true;
+    let style = crate::dialog::Style::from_theme(&app.theme);
     let mut confirm = false;
     let mut cancel = false;
-    egui::Window::new("宏编辑")
-        .order(egui::Order::Foreground)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .open(&mut open)
-        .resizable(false)
-        // C# `MacroStepEditorDialog` 固定 440×300。
-        .fixed_size(egui::vec2(440.0, 300.0))
-        .show(ctx, |ui| {
-            ui.set_min_size(egui::vec2(410.0, 260.0));
+    let closed = crate::dialog::show(
+        ctx,
+        style,
+        "macro_step_editor",
+        "宏编辑",
+        // C# `MacroStepEditorDialog` 客户区 440×300。
+        egui::vec2(440.0, 332.0),
+        egui::Margin::same(6),
+        |ui, _content| {
             if let Some(se) = app
                 .macro_editor
                 .as_mut()
@@ -772,14 +777,16 @@ pub fn draw_step_editor(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
                         });
                     });
             }
-        });
+            false
+        },
+    );
     if confirm {
         if let Some(ed) = app.macro_editor.as_mut()
             && let Some(se) = ed.step_editor.take()
         {
             ed.apply_step_editor(se);
         }
-    } else if (cancel || !open)
+    } else if (cancel || closed)
         && let Some(ed) = app.macro_editor.as_mut()
     {
         ed.step_editor = None;
@@ -793,66 +800,118 @@ pub fn draw_macro_dialogs(app: &mut crate::app::ComtoolApp, ctx: &egui::Context)
     draw_info_dialog(app, ctx);
 }
 
+/// 宏对话框左侧图标（C# `TextBlock` + Font Awesome，左上对齐）。
+fn dialog_icon(
+    ui: &mut egui::Ui,
+    at: egui::Pos2,
+    glyph: char,
+    size: f32,
+    color: egui::Color32,
+) {
+    ui.painter().text(
+        at,
+        egui::Align2::LEFT_TOP,
+        glyph,
+        egui::FontId::new(
+            size,
+            egui::FontFamily::Name(crate::fonts::FA_FAMILY.into()),
+        ),
+        color,
+    );
+}
+
+/// 蓝色信息/删除图标（C# `#0078d7`）。
+const INFO_BLUE: egui::Color32 = egui::Color32::from_rgb(0x00, 0x78, 0xd7);
+/// 铅笔图标色（C# `#2f7ed8`）。
+const PENCIL_BLUE: egui::Color32 = egui::Color32::from_rgb(0x2f, 0x7e, 0xd8);
+
 fn draw_name_dialog(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
     if app.macro_name_dialog.is_none() {
         return;
     }
-    let mut open = true;
+    let style = crate::dialog::Style::from_theme(&app.theme);
+    let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     let mut cancel = false;
     let mut apply = false;
-    egui::Window::new("COMTool")
-        .id(egui::Id::unique("macro_name_dialog"))
-        .order(egui::Order::Foreground)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .open(&mut open)
-        .resizable(false)
-        .default_width(460.0)
-        .default_height(200.0)
-        .show(ctx, |ui| {
-            ui.set_min_size(egui::vec2(430.0, 120.0));
+    let mut valid = false;
+    let closed = crate::dialog::show(
+        ctx,
+        style,
+        "macro_name_dialog",
+        crate::dialog::DEFAULT_TITLE,
+        egui::vec2(460.0, 200.0),
+        egui::Margin::same(16),
+        |ui, content| {
+            // C#：40px 铅笔图标，右距 18；输入区在图标右侧。
+            dialog_icon(
+                ui,
+                egui::pos2(content.left(), content.top() + 4.0),
+                '\u{f303}',
+                40.0,
+                PENCIL_BLUE,
+            );
+            let button_y = content.bottom() - 30.0;
+            let input_rect = egui::Rect::from_min_max(
+                egui::pos2(content.left() + 58.0, content.top()),
+                egui::pos2(content.right(), button_y - 16.0),
+            );
             if let Some(d) = app.macro_name_dialog.as_mut() {
-                ui.label("请为此宏输入一个名称");
-                ui.add_space(4.0);
-                let resp =
-                    ui.add(egui::TextEdit::singleline(&mut d.value).desired_width(f32::INFINITY));
-                let no_focus = ctx.memory(|m| m.focused().is_none());
-                if no_focus {
-                    resp.request_focus();
-                    // C# 命名框默认全选（`box.SelectAll()`），输入即替换默认名。
-                    if let Some(mut state) = egui::TextEdit::load_state(ctx, resp.id) {
-                        state
-                            .cursor
-                            .set_char_range(Some(egui::text::CCursorRange::two(
-                                egui::text::CCursor::new(0),
-                                egui::text::CCursor::new(d.value.chars().count()),
-                            )));
-                        state.store(ctx, resp.id);
-                    }
-                }
-                ui.add_space(8.0);
-                let valid = d.take_trimmed().is_some();
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add_sized([80.0, 26.0], egui::Button::new("取消"))
-                        .clicked()
-                    {
-                        cancel = true;
-                    }
-                    if ui
-                        .add_enabled(
-                            valid,
-                            egui::Button::new("确定").min_size(egui::vec2(80.0, 26.0)),
-                        )
-                        .clicked()
-                    {
-                        apply = true;
-                    }
-                });
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(input_rect)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                    |ui| {
+                        ui.set_width(input_rect.width());
+                        ui.label(egui::RichText::new("请为此宏输入一个名称").size(12.0));
+                        ui.add_space(8.0);
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut d.value)
+                                .font(egui::FontId::proportional(13.0))
+                                .desired_width(f32::INFINITY),
+                        );
+                        let no_focus = ctx.memory(|m| m.focused().is_none());
+                        if no_focus {
+                            resp.request_focus();
+                            // C# 命名框默认全选（`box.SelectAll()`），输入即替换默认名。
+                            if let Some(mut state) = egui::TextEdit::load_state(ctx, resp.id) {
+                                state.cursor.set_char_range(Some(
+                                    egui::text::CCursorRange::two(
+                                        egui::text::CCursor::new(0),
+                                        egui::text::CCursor::new(d.value.chars().count()),
+                                    ),
+                                ));
+                                state.store(ctx, resp.id);
+                            }
+                        }
+                    },
+                );
+                valid = d.take_trimmed().is_some();
             }
-        });
-    if apply {
+            let buttons = [
+                crate::dialog::Btn::ok("macro_name_ok").enabled(valid),
+                crate::dialog::Btn::cancel("macro_name_cancel"),
+            ];
+            if let Some(i) = crate::dialog::row(
+                ui,
+                content,
+                button_y,
+                &buttons,
+                12.0,
+                crate::dialog::RowAlign::Center,
+                &style,
+            ) {
+                if i == 0 {
+                    apply = true;
+                } else {
+                    cancel = true;
+                }
+            }
+            false
+        },
+    );
+    if (apply || enter) && valid {
         app.apply_name();
-    } else if !open || cancel {
+    } else if closed || cancel {
         app.macro_name_dialog = None;
     }
 }
@@ -871,39 +930,65 @@ fn draw_delete_dialog(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
         .find(|m| &m.id == macro_id)
         .map(|m| m.name.clone())
         .unwrap_or_default();
-    let mut open = true;
+    let style = crate::dialog::Style::from_theme(&app.theme);
+    let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     let mut cancel = false;
     let mut yes = false;
-    egui::Window::new("COMTool")
-        .id(egui::Id::unique("macro_delete_dialog"))
-        .order(egui::Order::Foreground)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .open(&mut open)
-        .resizable(false)
-        .default_width(460.0)
-        .default_height(170.0)
-        .show(ctx, |ui| {
-            ui.set_min_size(egui::vec2(430.0, 90.0));
-            ui.label(format!("确定删除宏 \"{name}\" 吗？"));
-            ui.add_space(8.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add_sized([80.0, 26.0], egui::Button::new("否(N)"))
-                    .clicked()
-                {
+    let closed = crate::dialog::show(
+        ctx,
+        style,
+        "macro_delete_dialog",
+        crate::dialog::DEFAULT_TITLE,
+        egui::vec2(460.0, 170.0),
+        egui::Margin::same(16),
+        |ui, content| {
+            dialog_icon(
+                ui,
+                egui::pos2(content.left(), content.top() + 2.0),
+                '\u{f05a}',
+                28.0,
+                INFO_BLUE,
+            );
+            let message = format!("确定删除宏 \"{name}\" 吗？");
+            let galley = ui.fonts_mut(|f| {
+                f.layout(
+                    message.clone(),
+                    egui::FontId::proportional(12.0),
+                    style.text,
+                    content.width() - 42.0,
+                )
+            });
+            ui.painter().galley(
+                egui::pos2(content.left() + 42.0, content.top() + 2.0),
+                galley,
+                style.text,
+            );
+            let button_y = content.bottom() - 30.0;
+            let buttons = [
+                crate::dialog::Btn::yes("macro_delete_yes"),
+                crate::dialog::Btn::no("macro_delete_no"),
+            ];
+            if let Some(i) = crate::dialog::row(
+                ui,
+                content,
+                button_y,
+                &buttons,
+                12.0,
+                crate::dialog::RowAlign::Center,
+                &style,
+            ) {
+                if i == 0 {
+                    yes = true;
+                } else {
                     cancel = true;
                 }
-                if ui
-                    .add_sized([80.0, 26.0], egui::Button::new("是(Y)"))
-                    .clicked()
-                {
-                    yes = true;
-                }
-            });
-        });
-    if yes {
+            }
+            false
+        },
+    );
+    if yes || enter {
         app.confirm_delete();
-    } else if !open || cancel {
+    } else if closed || cancel {
         app.macro_confirm = None;
     }
 }
@@ -915,46 +1000,68 @@ fn draw_info_dialog(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
     let title = dialog.title.clone();
     let message = dialog.message.clone();
     let warning = dialog.kind == crate::macro_ui::InfoKind::ExportWarning;
-    let mut open = true;
+    let style = crate::dialog::Style::from_theme(&app.theme);
+    let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    let mut close = false;
     let mut yes = false;
-    let mut no = false;
-    egui::Window::new(title)
-        .id(egui::Id::unique("macro_info_dialog"))
-        .order(egui::Order::Foreground)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .open(&mut open)
-        .resizable(false)
-        .default_width(460.0)
-        .default_height(if warning { 200.0 } else { 190.0 })
-        .show(ctx, |ui| {
-            ui.set_min_size(egui::vec2(430.0, 100.0));
-            ui.label(message);
-            ui.add_space(10.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if warning {
-                    if ui
-                        .add_sized([80.0, 26.0], egui::Button::new("否(N)"))
-                        .clicked()
-                    {
-                        no = true;
-                    }
-                    if ui
-                        .add_sized([80.0, 26.0], egui::Button::new("是(Y)"))
-                        .clicked()
-                    {
-                        yes = true;
-                    }
-                } else if ui
-                    .add_sized([80.0, 26.0], egui::Button::new("确定"))
-                    .clicked()
-                {
-                    no = true;
-                }
+    let closed = crate::dialog::show(
+        ctx,
+        style,
+        "macro_info_dialog",
+        &title,
+        egui::vec2(460.0, if warning { 200.0 } else { 190.0 }),
+        egui::Margin::same(16),
+        |ui, content| {
+            dialog_icon(
+                ui,
+                egui::pos2(content.left(), content.top() + 2.0),
+                '\u{f05a}',
+                28.0,
+                INFO_BLUE,
+            );
+            let galley = ui.fonts_mut(|f| {
+                f.layout(
+                    message.clone(),
+                    egui::FontId::proportional(12.0),
+                    style.text,
+                    content.width() - 42.0,
+                )
             });
-        });
-    if yes {
+            ui.painter().galley(
+                egui::pos2(content.left() + 42.0, content.top() + 2.0),
+                galley,
+                style.text,
+            );
+            let button_y = content.bottom() - 30.0;
+            let buttons: Vec<crate::dialog::Btn> = if warning {
+                vec![
+                    crate::dialog::Btn::yes("macro_info_yes"),
+                    crate::dialog::Btn::no("macro_info_no"),
+                ]
+            } else {
+                vec![crate::dialog::Btn::ok("macro_info_ok")]
+            };
+            if let Some(i) = crate::dialog::row(
+                ui,
+                content,
+                button_y,
+                &buttons,
+                12.0,
+                crate::dialog::RowAlign::Center,
+                &style,
+            ) {
+                if warning && i == 0 {
+                    yes = true;
+                } else {
+                    close = true;
+                }
+            }
+            false
+        },
+    );
+    if warning && (yes || enter) {
         app.confirm_export_warning();
-    } else if no || !open {
+    } else if close || closed {
         app.macro_info = None;
     }
 }
@@ -968,19 +1075,18 @@ pub fn draw_macro_path_dialog(app: &mut crate::app::ComtoolApp, ctx: &egui::Cont
         PathPurpose::Import => "导入宏",
         PathPurpose::Export => "导出宏",
     };
-    let mut open = true;
+    let style = crate::dialog::Style::from_theme(&app.theme);
+    let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     let mut cancel = false;
     let mut action: Option<(PathPurpose, String)> = None;
-    egui::Window::new(title)
-        .id(egui::Id::unique("macro_path_dialog"))
-        .order(egui::Order::Foreground)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .open(&mut open)
-        .resizable(false)
-        .default_width(460.0)
-        .default_height(170.0)
-        .show(ctx, |ui| {
-            ui.set_min_size(egui::vec2(430.0, 90.0));
+    let closed = crate::dialog::show(
+        ctx,
+        style,
+        "macro_path_dialog",
+        title,
+        egui::vec2(460.0, 170.0),
+        egui::Margin::same(16),
+        |ui, content| {
             ui.label(match purpose {
                 PathPurpose::Import => "宏文件路径：",
                 PathPurpose::Export => "导出到：",
@@ -988,37 +1094,45 @@ pub fn draw_macro_path_dialog(app: &mut crate::app::ComtoolApp, ctx: &egui::Cont
             if let Some(d) = app.macro_path_dialog.as_mut() {
                 ui.add(
                     egui::TextEdit::singleline(&mut d.value)
+                        .font(egui::FontId::proportional(13.0))
                         .desired_width(f32::INFINITY)
                         .hint_text("文件路径"),
                 );
-                ui.add_space(8.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add_sized([80.0, 26.0], egui::Button::new("取消"))
-                        .clicked()
-                    {
+                let button_y = content.bottom() - 30.0;
+                let valid = !d.value.trim().is_empty();
+                let buttons = [
+                    crate::dialog::Btn::text("macro_path_ok", "确定").enabled(valid),
+                    crate::dialog::Btn::text("macro_path_cancel", "取消"),
+                ];
+                if let Some(i) = crate::dialog::row(
+                    ui,
+                    content,
+                    button_y,
+                    &buttons,
+                    8.0,
+                    crate::dialog::RowAlign::Right,
+                    &style,
+                ) {
+                    if i == 0 {
+                        action = Some((purpose, d.value.trim().to_string()));
+                    } else {
                         cancel = true;
                     }
-                    let valid = !d.value.trim().is_empty();
-                    if ui
-                        .add_enabled(
-                            valid,
-                            egui::Button::new("确定").min_size(egui::vec2(80.0, 26.0)),
-                        )
-                        .clicked()
-                    {
-                        action = Some((purpose, d.value.trim().to_string()));
-                    }
-                });
+                }
+                if enter && valid {
+                    action = Some((purpose, d.value.trim().to_string()));
+                }
             }
-        });
+            false
+        },
+    );
     if let Some((purpose, path)) = action {
         let path = std::path::PathBuf::from(path);
         match purpose {
             PathPurpose::Import => app.import_macros_file(&path),
             PathPurpose::Export => app.export_macros_file(&path),
         }
-    } else if !open || cancel {
+    } else if closed || cancel {
         app.macro_path_dialog = None;
     }
 }

@@ -163,11 +163,7 @@ pub fn draw(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) -> bool {
     let text_color = theme.window_text;
     let name_color = theme.session_name;
     let detail_color = theme.session_detail;
-    let border = theme.border;
-    let titlebar_fg = theme.titlebar_fg;
-    let titlebar_hover = theme.titlebar_hover;
-    let neutral = (theme.dialog_btn_bg, theme.dialog_btn_hover);
-    let danger = (theme.danger_btn, theme.danger_btn_hover);
+    let style = crate::dialog::Style::from_theme(theme);
 
     let question_galley = ctx.fonts_mut(|f| {
         f.layout(
@@ -213,54 +209,10 @@ pub fn draw(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) -> bool {
         .fixed_pos(rect.min)
         .show(ctx, |ui| {
             ui.allocate_rect(rect, egui::Sense::hover());
-            let painter = ui.painter();
-            painter.rect_filled(rect, 0.0, theme.window_bg);
-            painter.rect_stroke(
-                rect,
-                0.0,
-                egui::Stroke::new(1.0, border),
-                egui::StrokeKind::Inside,
-            );
-            // 标题栏下沿分隔线（C# `DialogTitleBar` BorderThickness 0,0,0,1）。
-            painter.rect_filled(
-                egui::Rect::from_min_size(
-                    egui::pos2(rect.left() + 1.0, rect.top() + TITLE_BAR),
-                    egui::vec2(rect.width() - 2.0, 1.0),
-                ),
-                0.0,
-                theme.titlebar_border,
-            );
-            let title_cy = rect.top() + 18.0;
-            painter.text(
-                egui::pos2(rect.left() + 13.0, title_cy),
-                egui::Align2::LEFT_CENTER,
-                &title,
-                egui::FontId::proportional(12.0),
-                titlebar_fg,
-            );
-            // 关闭按钮：35×34，MDI `f05ad`，悬停 `#e5e5e5`。
-            let close_rect = egui::Rect::from_min_size(
-                egui::pos2(rect.right() - 36.0, rect.top() + 1.0),
-                egui::vec2(35.0, TITLE_BAR - 1.0),
-            );
-            let close = ui.interact(
-                close_rect,
-                ui.scope_id().with("confirm_close"),
-                egui::Sense::click(),
-            );
-            if close.hovered() {
-                painter.rect_filled(close_rect, 0.0, titlebar_hover);
-            }
-            painter.text(
-                close_rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "\u{f05ad}",
-                egui::FontId::new(13.0, egui::FontFamily::Name(crate::fonts::MDI_FAMILY.into())),
-                titlebar_fg,
-            );
-            if close.clicked() {
+            if crate::dialog::chrome(ui, rect, &style, &title, "remove_confirm_close") {
                 cancel = true;
             }
+            let painter = ui.painter();
 
             let mut y = rect.top() + TITLE_BAR + 1.0 + MARGIN_TOP;
             // 问句：13px 自动换行，单行在 18px 行盒内垂直居中。
@@ -323,43 +275,36 @@ pub fn draw(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) -> bool {
                 y += LINE * note_lines as f32;
             }
 
-            // 按钮行：右对齐，Remove 为危险色。
+            // 按钮行：右对齐，Remove 为危险色（C# 顺序 Cancel、Remove）。
             let button_y = y + BUTTON_TOP_GAP;
-            let remove_rect = egui::Rect::from_min_size(
-                egui::pos2(
-                    rect.right() - 1.0 - MARGIN_X - BUTTON_W,
-                    button_y,
+            let buttons = [
+                crate::dialog::Btn::text("confirm_cancel", "Cancel")
+                    .width(BUTTON_W)
+                    .height(BUTTON_H),
+                crate::dialog::Btn::danger_text(
+                    "confirm_remove",
+                    "Remove",
+                    BUTTON_W,
+                    BUTTON_H,
                 ),
-                egui::vec2(BUTTON_W, BUTTON_H),
+            ];
+            let bounds = egui::Rect::from_min_max(
+                egui::pos2(rect.left(), button_y),
+                egui::pos2(rect.right() - 1.0 - MARGIN_X, button_y + BUTTON_H),
             );
-            let cancel_rect = egui::Rect::from_min_size(
-                egui::pos2(remove_rect.left() - BUTTON_GAP - BUTTON_W, button_y),
-                egui::vec2(BUTTON_W, BUTTON_H),
-            );
-            for (r, label, fill, fg, is_confirm) in [
-                (cancel_rect, "Cancel", neutral, text_color, false),
-                (remove_rect, "Remove", danger, egui::Color32::WHITE, true),
-            ] {
-                let resp = ui.interact(
-                    r,
-                    ui.scope_id().with(("confirm_button", label)),
-                    egui::Sense::click(),
-                );
-                let bg = if resp.hovered() { fill.1 } else { fill.0 };
-                painter.rect_filled(r, 3.0, bg);
-                painter.text(
-                    r.center(),
-                    egui::Align2::CENTER_CENTER,
-                    label,
-                    egui::FontId::proportional(12.0),
-                    fg,
-                );
-                if resp.clicked() {
-                    if is_confirm {
-                        confirm = true;
-                    } else {
-                        cancel = true;
-                    }
+            if let Some(i) = crate::dialog::row(
+                ui,
+                bounds,
+                button_y,
+                &buttons,
+                BUTTON_GAP,
+                crate::dialog::RowAlign::Right,
+                &style,
+            ) {
+                if i == 1 {
+                    confirm = true;
+                } else {
+                    cancel = true;
                 }
             }
         });

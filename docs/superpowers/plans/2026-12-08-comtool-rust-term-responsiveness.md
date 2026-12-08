@@ -548,3 +548,15 @@ git commit -m "docs(rust): record terminal responsiveness fixes"
   `1A9CF8EA86A2CA68E79DF0306F424329E3CACF724F0189AB76BD4085DCB8059E`），部署为
   `perf-app.exe` 与 `comtool-app.exe`；采集 `shot-sftp-path.png`（1024×716）。
   用户旧实例 PID 27836 未终止，需重开进程加载新二进制。
+- 追加一轮（2026-12-08，对话框统一）：用户反馈宏命名框等对话框观感差、确定/取消位置不正、
+  各类对话框风格不统一。新增 `dialog.rs`，统一 1px 边框、35px 自绘标题栏、关闭叉与
+  「12px 图标 + 6px + 12px 文字」按钮，15 个对话框全部迁移，`egui::Window` 调用清零；
+  宏消息框按钮底部居中 96×30，编辑器与终端类对话框右下 80×30，事件日志右下 88×30。
+  顶部 `Ctrl+Space` 宏弹出列表改为单击选中、双击执行（Enter 仍执行）。本机 53 个目标、
+  706 项测试与 `cargo clippy --workspace --all-targets -- -D warnings` 全绿；VM release
+  构建 36,529,664 B（2026-12-08 15:24:14，SHA-256
+  `F7CB0CF8BFDC68E63C9DEF2E555FEF3A198489AAF763527AD4A6AE51E74E955A`），部署为
+  `perf-app.exe` 与 `comtool-app.exe`；采集 13 张 1024×716 对话框截图。截图钩子新增
+  `COMTOOL_RS_DEMO_MACRO_NAME`、`COMTOOL_RS_DEMO_MACRO_DELETE`、
+  `COMTOOL_RS_DEMO_MACRO_INFO`、`COMTOOL_RS_DEMO_EVENT_LOG`、`COMTOOL_RS_DEMO_ERROR`、
+  `COMTOOL_RS_DEMO_TITLE`。
