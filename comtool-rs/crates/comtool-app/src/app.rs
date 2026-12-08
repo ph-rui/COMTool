@@ -113,12 +113,8 @@ const EMPTY_FIXED_H: f32 = 84.0;
 
 /// 把配置里的窗口尺寸夹到监视器内（C# `FitWindowToPrimaryScreen`）。
 /// 尺寸未超出监视器时返回 `None`，不对窗口做多余的重设。
-pub fn fit_window_to_monitor(
-    size: egui::Vec2,
-    monitor: egui::Vec2,
-) -> Option<egui::Vec2> {
-    if monitor.x <= 0.0 || monitor.y <= 0.0 || !monitor.x.is_finite() || !monitor.y.is_finite()
-    {
+pub fn fit_window_to_monitor(size: egui::Vec2, monitor: egui::Vec2) -> Option<egui::Vec2> {
+    if monitor.x <= 0.0 || monitor.y <= 0.0 || !monitor.x.is_finite() || !monitor.y.is_finite() {
         return None;
     }
     if size.x <= monitor.x && size.y <= monitor.y {
@@ -393,6 +389,16 @@ fn default_save_dir() -> std::path::PathBuf {
     }
 }
 
+/// Windows 原生「选择要发送的文件」对话框的后台任务。
+///
+/// C# 用 `StorageProvider.OpenFilePickerAsync`，对话框打开期间 UI 继续绘制
+/// “Select files to send...”。此前 Rust 在 `ui` 帧内同步调用 `rfd::pick_files`，
+/// 整个 egui 帧被阻塞，进度浮层无法呈现；改为独立线程 + 每帧轮询结果。
+struct ZmodemPicker {
+    tab_id: u64,
+    rx: std::sync::mpsc::Receiver<Option<Vec<std::path::PathBuf>>>,
+}
+
 pub struct ComtoolApp {
     pub cfg: AppConfig,
     pub fonts: FontSet,
@@ -505,6 +511,9 @@ pub struct ComtoolApp {
     pub tcp_client_error: Option<String>,
     /// 非 Windows 的 Zmodem 发送文件选择弹窗。
     pub zmodem_dialog: ZmodemSendDialog,
+    /// Windows 原生发送文件选择框的后台结果；空表 = 当前没有对话框。
+    /// 每个对话框在独立线程运行，UI 帧循环不阻塞（对齐 C# `PromptZmodemSendAsync`）。
+    zmodem_pickers: Vec<ZmodemPicker>,
     /// SFTP 附属窗口：图像/文本查看器、属性、权限（M2-WP5）。
     pub sftp_windows: SftpWindows,
     /// 「打开方式...」选定程序前的目标条目（非 Windows 行内输入）。
@@ -649,6 +658,7 @@ impl ComtoolApp {
             sidebar_tab: SidebarTab::default(),
             tcp_client_error: None,
             zmodem_dialog: ZmodemSendDialog::new(),
+            zmodem_pickers: Vec::new(),
             sftp_windows: SftpWindows::new(),
             sftp_open_with: None,
             sftp_demo: None,
@@ -733,10 +743,7 @@ impl ComtoolApp {
     pub fn save_config(&self) {
         if let Err(e) = self.cfg.save(&self.cfg_path) {
             eprintln!("config save failed: {e}");
-            crate::event_log::log(&format!(
-                "配置保存失败：{}（{e}）",
-                self.cfg_path.display()
-            ));
+            crate::event_log::log(&format!("配置保存失败：{}（{e}）", self.cfg_path.display()));
         }
     }
 
@@ -955,8 +962,7 @@ impl ComtoolApp {
             }
             let tab_id = self.tabs[idx].id;
             let title = self.tabs[idx].title.clone();
-            let viewport_id =
-                egui::ViewportId::from_hash_of(format!("comtool_detached_{tab_id}"));
+            let viewport_id = egui::ViewportId::from_hash_of(format!("comtool_detached_{tab_id}"));
             let builder = egui::ViewportBuilder::default()
                 .with_title(title)
                 .with_inner_size([850.0, 500.0])
@@ -969,8 +975,7 @@ impl ComtoolApp {
                     return;
                 }
                 let style = ctx.style_of(ctx.theme());
-                let frame =
-                    egui::Frame::central_panel(&style).inner_margin(egui::Margin::ZERO);
+                let frame = egui::Frame::central_panel(&style).inner_margin(egui::Margin::ZERO);
                 let draw_ctx = ctx.clone();
                 egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
                     self.draw_tab_terminal(&draw_ctx, ui, idx, false);
@@ -1186,8 +1191,7 @@ impl ComtoolApp {
             Action::SetTitle => {
                 let current = self.tabs.get(idx).map(|t| (t.id, t.title.clone()));
                 if let Some((tab_id, value)) = current {
-                    self.title_dialog =
-                        Some(crate::term_dialogs::TitleDialog::new(tab_id, value));
+                    self.title_dialog = Some(crate::term_dialogs::TitleDialog::new(tab_id, value));
                 }
             }
             Action::ToggleScrollbar => {
@@ -1253,14 +1257,10 @@ impl ComtoolApp {
             return;
         };
         match self.tabs[idx].start_output_record(&path) {
-            Ok(()) => crate::event_log::log(&format!(
-                "开始录制终端输出：{}",
-                path.display()
-            )),
-            Err(e) => crate::event_log::log(&format!(
-                "录制终端输出失败：{}（{e}）",
-                path.display()
-            )),
+            Ok(()) => crate::event_log::log(&format!("开始录制终端输出：{}", path.display())),
+            Err(e) => {
+                crate::event_log::log(&format!("录制终端输出失败：{}（{e}）", path.display()))
+            }
         }
     }
 
@@ -1303,10 +1303,9 @@ impl ComtoolApp {
                 path.display(),
                 text.len()
             )),
-            Err(e) => crate::event_log::log(&format!(
-                "保存终端输出失败：{}（{e}）",
-                path.display()
-            )),
+            Err(e) => {
+                crate::event_log::log(&format!("保存终端输出失败：{}（{e}）", path.display()))
+            }
         }
     }
 
@@ -1325,10 +1324,7 @@ impl ComtoolApp {
         #[cfg(windows)]
         {
             if crate::term_clipboard::set_rtf_and_text(&rtf, &plain) {
-                crate::event_log::log(&format!(
-                    "已复制带格式文本（RTF）：{} 字节",
-                    rtf.len()
-                ));
+                crate::event_log::log(&format!("已复制带格式文本（RTF）：{} 字节", rtf.len()));
             } else {
                 ctx.copy_text(plain);
                 crate::event_log::log("复制 RTF 失败：系统剪贴板不可写，已复制纯文本");
@@ -1425,8 +1421,7 @@ impl ComtoolApp {
             }
             self.fullscreen = false;
         } else {
-            self.pre_fullscreen_maximized = ctx
-                .input(|i| i.viewport().maximized.unwrap_or(false));
+            self.pre_fullscreen_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
             self.fullscreen = true;
         }
@@ -2254,7 +2249,11 @@ impl ComtoolApp {
         let Some(params) = self.tabs.get(idx).and_then(|t| t.serial.clone()) else {
             return;
         };
-        if self.tabs.get(idx).is_some_and(|t| matches!(t.status, ConnStatus::Open)) {
+        if self
+            .tabs
+            .get(idx)
+            .is_some_and(|t| matches!(t.status, ConnStatus::Open))
+        {
             return;
         }
         let Some(tab) = self.tabs.get_mut(idx) else {
@@ -2368,8 +2367,7 @@ impl ComtoolApp {
         let target = if current_ok {
             Some(self.active)
         } else {
-            (0..self.tabs.len())
-                .find(|&i| crate::sftp_ui::sftp_rail_visible(self.tabs.get(i)))
+            (0..self.tabs.len()).find(|&i| crate::sftp_ui::sftp_rail_visible(self.tabs.get(i)))
         };
         let Some(idx) = target else {
             return;
@@ -2407,7 +2405,12 @@ impl ComtoolApp {
 
     /// 用密码框输入的密码连接：连接成功后写入进程内密码缓存；勾选「记住密码」
     /// 时把密码写入配置（C# `RememberSshPassword`）。
-    pub fn open_ssh_session_with_password(&mut self, s: &SshSession, password: &str, remember: bool) {
+    pub fn open_ssh_session_with_password(
+        &mut self,
+        s: &SshSession,
+        password: &str,
+        remember: bool,
+    ) {
         self.open_ssh_conn_inner(s, Some((password, remember)));
     }
 
@@ -2977,10 +2980,7 @@ impl ComtoolApp {
                 continue;
             }
             if !out.iter().any(|(_, p)| p == &s.serial.port) {
-                out.push((
-                    port_display_text(&s.serial.port, ""),
-                    s.serial.port.clone(),
-                ));
+                out.push((port_display_text(&s.serial.port, ""), s.serial.port.clone()));
             }
         }
         out
@@ -3174,6 +3174,9 @@ impl ComtoolApp {
         for (idx, req) in requests {
             self.handle_zmodem_send_request(idx, req);
         }
+        if self.poll_zmodem_picker() {
+            any = true;
+        }
         let finished: Vec<usize> = (0..self.tabs.len())
             .filter(|&idx| !self.tabs[idx].zmodem_results.is_empty())
             .collect();
@@ -3203,13 +3206,25 @@ impl ComtoolApp {
 
         #[cfg(windows)]
         {
-            let files = rfd::FileDialog::new()
-                .set_title("Select files to send")
-                .pick_files();
-            if let Some(tab) = self.tabs.get_mut(idx) {
-                match files {
-                    Some(files) if !files.is_empty() => tab.zmodem.start_send(files),
-                    _ => tab.zmodem.cancel_send(),
+            let Some(tab_id) = self.tabs.get(idx).map(|tab| tab.id) else {
+                return;
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            let spawned = std::thread::Builder::new()
+                .name("zmodem-picker".into())
+                .spawn(move || {
+                    let files = rfd::FileDialog::new()
+                        .set_title("Select files to send")
+                        .pick_files();
+                    let _ = tx.send(files);
+                });
+            match spawned {
+                Ok(_) => self.zmodem_pickers.push(ZmodemPicker { tab_id, rx }),
+                Err(e) => {
+                    eprintln!("zmodem picker thread failed: {e}");
+                    if let Some(tab) = self.tabs.get_mut(idx) {
+                        tab.zmodem.cancel_send();
+                    }
                 }
             }
             return;
@@ -3222,6 +3237,40 @@ impl ComtoolApp {
                 self.zmodem_dialog.open_for(id);
             }
         }
+    }
+
+    /// 每帧轮询 Windows 文件对话框结果；返回是否有状态变化（需要重绘）。
+    ///
+    /// 多标签同时收到 ZRINIT 时各自有独立对话框；结果按标签 id 归还，标签
+    /// 已关闭则丢弃。取消、关闭对话框或线程异常结束都按 C#
+    /// `PromptZmodemSendAsync` 的取消路径处理。
+    fn poll_zmodem_picker(&mut self) -> bool {
+        if self.zmodem_pickers.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        let mut index = 0;
+        while index < self.zmodem_pickers.len() {
+            let (tab_id, result) = match self.zmodem_pickers[index].rx.try_recv() {
+                Ok(files) => (self.zmodem_pickers[index].tab_id, Some(files)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    index += 1;
+                    continue;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    (self.zmodem_pickers[index].tab_id, None)
+                }
+            };
+            self.zmodem_pickers.remove(index);
+            if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == tab_id) {
+                match result {
+                    Some(Some(files)) if !files.is_empty() => tab.zmodem.start_send(files),
+                    _ => tab.zmodem.cancel_send(),
+                }
+            }
+            changed = true;
+        }
+        changed
     }
 
     /// 传输完成后落盘：保存目录钩子 → Windows 保存对话框 → `$HOME/Downloads`。
@@ -3902,12 +3951,28 @@ impl ComtoolApp {
                 };
                 self.dialog_open = true;
             }
-            // COMTOOL_RS_DEMO_OPEN=telnet:<key>,tcp:<key>,local：首帧按顺序打开。
+            // COMTOOL_RS_DEMO_OPEN=serial:<port>,telnet:<key>,tcp:<key>,local：
+            // 首帧按顺序打开。`serial:` 接受已保存会话的端口名（不区分大小写）。
             if let Ok(value) = std::env::var("COMTOOL_RS_DEMO_OPEN") {
                 for item in value.split(',') {
                     let item = item.trim();
                     if item == "local" {
                         self.open_local_terminal();
+                    } else if let Some(port) = item.strip_prefix("serial:") {
+                        if let Some(s) = self
+                            .cfg
+                            .serial_sessions
+                            .iter()
+                            .find(|s| {
+                                comtool_core::normalize_port_name(&s.port)
+                                    == comtool_core::normalize_port_name(port)
+                                    || comtool_core::normalize_port_name(&s.serial.port)
+                                        == comtool_core::normalize_port_name(port)
+                            })
+                            .cloned()
+                        {
+                            self.open_serial_session(&s);
+                        }
                     } else if let Some(key) = item.strip_prefix("telnet:") {
                         if let Some(s) = self
                             .cfg
@@ -3983,8 +4048,7 @@ impl ComtoolApp {
                     .find(|s| s.key == target || s.host == target)
                     .cloned()
                 {
-                    self.ssh_prompt =
-                        Some(crate::ssh_password::SshPasswordPrompt::new(&s));
+                    self.ssh_prompt = Some(crate::ssh_password::SshPasswordPrompt::new(&s));
                 }
             }
             // COMTOOL_RS_DEMO_SSH_LOGIN=<host[:port]>：首帧打开「SSH login」形态
@@ -3993,10 +4057,7 @@ impl ComtoolApp {
                 let target = target.trim().to_string();
                 if !target.is_empty() {
                     let (host, port) = match target.rsplit_once(':') {
-                        Some((host, port)) => (
-                            host.to_string(),
-                            port.parse::<u16>().unwrap_or(22),
-                        ),
+                        Some((host, port)) => (host.to_string(), port.parse::<u16>().unwrap_or(22)),
                         None => (target, 22),
                     };
                     let session = SshSession {
@@ -4011,18 +4072,16 @@ impl ComtoolApp {
                         updated: 0,
                         extra: Default::default(),
                     };
-                    self.ssh_prompt =
-                        Some(crate::ssh_password::SshPasswordPrompt::new(&session));
+                    self.ssh_prompt = Some(crate::ssh_password::SshPasswordPrompt::new(&session));
                 }
             }
             if let Ok(id) = std::env::var("COMTOOL_RS_DEMO_REMOVE") {
-                let sections =
-                    crate::sidebar::build_sections(
-                        &self.cfg,
-                        &self.ports,
-                        self.ports_scan_succeeded,
-                        &self.tab_states(),
-                    );
+                let sections = crate::sidebar::build_sections(
+                    &self.cfg,
+                    &self.ports,
+                    self.ports_scan_succeeded,
+                    &self.tab_states(),
+                );
                 for sec in &sections {
                     for row in &sec.rows {
                         if row.id == id {
@@ -4267,12 +4326,12 @@ impl ComtoolApp {
             egui::CentralPanel::default()
                 .frame(central_frame)
                 .show(ui, |ui| {
-                draw_tcp_client_bar(self, ui);
-                crate::macro_ui::draw_recording_banner(self, ui);
-                let active = self.active;
-                self.draw_tab_terminal(&ctx, ui, active, true);
-                crate::find_ui::draw_find_bar(self, ui);
-            });
+                    draw_tcp_client_bar(self, ui);
+                    crate::macro_ui::draw_recording_banner(self, ui);
+                    let active = self.active;
+                    self.draw_tab_terminal(&ctx, ui, active, true);
+                    crate::find_ui::draw_find_bar(self, ui);
+                });
         } else {
             egui::CentralPanel::default()
                 .frame(central_frame)
@@ -4288,10 +4347,8 @@ impl ComtoolApp {
                     ] {
                         ui.put(
                             row,
-                            egui::Label::new(
-                                egui::RichText::new(text).size(12.0).color(color),
-                            )
-                            .selectable(false),
+                            egui::Label::new(egui::RichText::new(text).size(12.0).color(color))
+                                .selectable(false),
                         );
                     }
                     let btn = egui::Rect::from_center_size(
@@ -4432,9 +4489,7 @@ impl ComtoolApp {
                 .with_min_inner_size([360.0, 440.0])
                 .with_resizable(true)
                 .with_taskbar(false);
-            if first_frame
-                && let Some(parent) = ctx.input(|i| i.viewport().outer_rect)
-            {
+            if first_frame && let Some(parent) = ctx.input(|i| i.viewport().outer_rect) {
                 // 居中于主窗口；31 为系统标题栏高度估值（同 ssh_password）。
                 let pos = parent.center() - egui::vec2(380.0, 500.0 + 31.0) * 0.5;
                 builder = builder.with_position([pos.x.round(), pos.y.round()]);
@@ -5039,17 +5094,10 @@ fn group_box(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
 /// 连接对话框的单行文本框（C# `TextBox Height="28"`）：egui 的 TextEdit
 /// 最小高度取 `spacing.interact_size.y`，会被下拉框的 32 撑高 4px；
 /// 放置期间固定为 28，并让文字在框内垂直居中（C# Fluent 默认）。
-fn add_conn_text(
-    ui: &mut egui::Ui,
-    width: f32,
-    edit: egui::TextEdit<'_>,
-) -> egui::Response {
+fn add_conn_text(ui: &mut egui::Ui, width: f32, edit: egui::TextEdit<'_>) -> egui::Response {
     let prev = ui.spacing().interact_size.y;
     ui.spacing_mut().interact_size.y = CONN_TEXT_H;
-    let response = ui.add_sized(
-        [width, CONN_TEXT_H],
-        edit.align(egui::Align2::LEFT_CENTER),
-    );
+    let response = ui.add_sized([width, CONN_TEXT_H], edit.align(egui::Align2::LEFT_CENTER));
     ui.spacing_mut().interact_size.y = prev;
     response
 }
@@ -5059,16 +5107,12 @@ fn grid_row(ui: &mut egui::Ui, row_h: f32, label: &str, add: impl FnOnce(&mut eg
     ui.horizontal(|ui| {
         // 标签列必须占满宽度：`allocate_ui_with_layout` 会按内容收缩，
         // 导致字段列跟着标签文字宽度浮动。这里直接占位后自绘左对齐文字。
-        let (rect, _) = ui.allocate_exact_size(
-            egui::vec2(CONN_LABEL_W, row_h),
-            egui::Sense::hover(),
-        );
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(CONN_LABEL_W, row_h), egui::Sense::hover());
         if !label.is_empty() {
             let font = egui::TextStyle::Body.resolve(ui.style());
             let color = ui.visuals().text_color();
-            let galley = ui
-                .painter()
-                .layout_no_wrap(label.to_owned(), font, color);
+            let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
             ui.painter().galley(
                 egui::pos2(rect.left(), rect.center().y - galley.size().y * 0.5 - 1.0),
                 galley,
@@ -5145,13 +5189,8 @@ fn draw_tcp_client_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
 /// 无对话框，直接开本地终端。
 /// 标题超宽截断加省略号（C# TabTitle 的 TextTrimming="CharacterEllipsis"）。
 fn truncate_title(ctx: &egui::Context, text: &str, font_id: &egui::FontId, max_w: f32) -> String {
-    let full = ctx.fonts_mut(|f| {
-        f.layout_no_wrap(
-            text.to_string(),
-            font_id.clone(),
-            egui::Color32::WHITE,
-        )
-    });
+    let full = ctx
+        .fonts_mut(|f| f.layout_no_wrap(text.to_string(), font_id.clone(), egui::Color32::WHITE));
     if full.rect.width() <= max_w {
         return text.to_string();
     }
@@ -5159,11 +5198,7 @@ fn truncate_title(ctx: &egui::Context, text: &str, font_id: &egui::FontId, max_w
     for c in text.chars() {
         let candidate = format!("{out}{c}\u{2026}");
         let g = ctx.fonts_mut(|f| {
-            f.layout_no_wrap(
-                candidate.clone(),
-                font_id.clone(),
-                egui::Color32::WHITE,
-            )
+            f.layout_no_wrap(candidate.clone(), font_id.clone(), egui::Color32::WHITE)
         });
         if g.rect.width() > max_w {
             break;
@@ -5201,29 +5236,33 @@ fn draw_tab_item(
     };
     let (icon_ch, icon_color) = tab_kind_icon(tab.kind);
 
-    let fa_id = egui::FontId::new(
-        13.0,
-        egui::FontFamily::Name(crate::fonts::FA_FAMILY.into()),
-    );
+    let fa_id = egui::FontId::new(13.0, egui::FontFamily::Name(crate::fonts::FA_FAMILY.into()));
     let title_id = egui::FontId::new(12.0, egui::FontFamily::Proportional);
-    let icon_w = ui
-        .ctx()
-        .fonts_mut(|f| f.layout_no_wrap(icon_ch.to_string(), fa_id.clone(), icon_color).rect.width());
+    let icon_w = ui.ctx().fonts_mut(|f| {
+        f.layout_no_wrap(icon_ch.to_string(), fa_id.clone(), icon_color)
+            .rect
+            .width()
+    });
     let max_title_w = 110.0;
     let title = truncate_title(ui.ctx(), &tab.title, &title_id, max_title_w);
-    let title_w = ui
-        .ctx()
-        .fonts_mut(|f| f.layout_no_wrap(title.clone(), title_id.clone(), title_color).rect.width());
+    let title_w = ui.ctx().fonts_mut(|f| {
+        f.layout_no_wrap(title.clone(), title_id.clone(), title_color)
+            .rect
+            .width()
+    });
 
     // C# TabItemBorder：Height 36、MinWidth 112、Padding 14,0,8,0、Margin 0,0,2,0。
     let content_w = TAB_PAD_L + icon_w + 4.0 + title_w + 6.0 + 16.0 + TAB_PAD_R;
     let w = TAB_MIN_W.max(content_w).min(240.0);
-    let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(w, TAB_BAR_H),
-        egui::Sense::click_and_drag(),
-    );
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(w, TAB_BAR_H), egui::Sense::click_and_drag());
     rects.push((tab.id, rect));
-    let rounding = egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 };
+    let rounding = egui::CornerRadius {
+        nw: 4,
+        ne: 4,
+        sw: 0,
+        se: 0,
+    };
     ui.painter().rect(
         rect,
         rounding,
@@ -5315,7 +5354,13 @@ pub fn show_empty_add_button(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     new_session_button(ui, app, EMPTY_BTN_SIZE, EMPTY_BTN_RADIUS as u8, 14.0);
 }
 
-fn new_session_button(ui: &mut egui::Ui, app: &mut ComtoolApp, size: f32, radius: u8, glyph_size: f32) {
+fn new_session_button(
+    ui: &mut egui::Ui,
+    app: &mut ComtoolApp,
+    size: f32,
+    radius: u8,
+    glyph_size: f32,
+) {
     // 加号用 FontAwesome f067 字形（C# 同款，白色）。
     // C# EmptyAddButton/SidebarAddButton：常态 AccentBrush、hover AccentHoverBrush。
     // 0.37 的 Button.fill() 不区分状态，用 scope 覆盖各状态 weak_bg_fill 实现 hover 变色。
@@ -5381,12 +5426,7 @@ pub fn new_session_menu_items(app: &mut ComtoolApp, ui: &mut egui::Ui) {
 }
 
 /// 菜单行：14px FontAwesome 类型图标（C# `MenuItem.Icon` 颜色）+ 正文。
-fn new_session_item(
-    ui: &mut egui::Ui,
-    glyph: char,
-    color: [u8; 3],
-    label: &str,
-) -> egui::Response {
+fn new_session_item(ui: &mut egui::Ui, glyph: char, color: [u8; 3], label: &str) -> egui::Response {
     use egui::text::{LayoutJob, TextFormat};
     let mut job = LayoutJob::default();
     job.append(
@@ -5459,11 +5499,9 @@ pub fn create_app(
     let cfg = AppConfig::load(&path).map_err(|e| format!("config load: {e}"))?;
     // 按 config 中的 terminal.fontFamily / fontSize 加载字体（字体族设置与
     // Ctrl+滚轮缩放都会落盘，重启后保持）。
-    let fonts = FontSet::load_system_family_size(
-        &cfg.terminal.font_family,
-        cfg.terminal.font_size as f32,
-    )
-    .map_err(|e| format!("fonts: {e}"))?;
+    let fonts =
+        FontSet::load_system_family_size(&cfg.terminal.font_family, cfg.terminal.font_size as f32)
+            .map_err(|e| format!("fonts: {e}"))?;
     crate::fonts::install_ui_fonts(ctx, &fonts);
     Ok(ComtoolApp::new(cfg, fonts, path))
 }
@@ -5525,10 +5563,7 @@ mod tests {
     #[test]
     fn empty_state_rows_match_csharp_grid() {
         // 1038×730 窗口：内容列 x=295、宽 733；标题栏 35、下边距 10 → 高 685。
-        let area = egui::Rect::from_min_size(
-            egui::pos2(295.0, 35.0),
-            egui::vec2(733.0, 685.0),
-        );
+        let area = egui::Rect::from_min_size(egui::pos2(295.0, 35.0), egui::vec2(733.0, 685.0));
         let rows = empty_state_rows(area);
         let star = (685.0 - 3.0 - 84.0) / 3.0;
         assert!((rows[0].top() - (38.0 + star)).abs() < 0.01);
@@ -5563,10 +5598,10 @@ mod tests {
             egui::pos2(area.right() - 100.0, area.bottom() - 30.0),
             egui::vec2(100.0, 30.0),
         );
-        assert_eq!(close, egui::Rect::from_min_size(
-            egui::pos2(268.0, 458.0),
-            egui::vec2(100.0, 30.0)
-        ));
+        assert_eq!(
+            close,
+            egui::Rect::from_min_size(egui::pos2(268.0, 458.0), egui::vec2(100.0, 30.0))
+        );
     }
 
     #[test]
@@ -5702,7 +5737,11 @@ mod tests {
                 let drawn_w = app.browser_sidebar_width;
                 let after_sidebar = ui.available_rect_before_wrap().left();
                 app.draw_splitter(ui);
-                out = (drawn_w, after_sidebar, ui.available_rect_before_wrap().left());
+                out = (
+                    drawn_w,
+                    after_sidebar,
+                    ui.available_rect_before_wrap().left(),
+                );
                 egui::CentralPanel::default().show(ui, |_| {});
             });
             output.textures_delta.clear();
@@ -5824,11 +5863,8 @@ mod tests {
             },
             |ui| {
                 ui.spacing_mut().interact_size.y = CONN_ROW_H;
-                let response = super::add_conn_text(
-                    ui,
-                    CONN_FIELD_W,
-                    egui::TextEdit::singleline(&mut value),
-                );
+                let response =
+                    super::add_conn_text(ui, CONN_FIELD_W, egui::TextEdit::singleline(&mut value));
                 rect = response.rect;
             },
         );
@@ -6032,7 +6068,11 @@ mod tests {
         assert_eq!(v["terminal"]["fontSize"].as_f64(), Some(8.0));
         // tab 数量与连接状态不受缩放影响（本地 tab 未建立连接）
         assert_eq!(app.tabs.len(), n_tabs);
-        assert!(app.tabs.iter().all(|t| !matches!(t.status, ConnStatus::Open)));
+        assert!(
+            app.tabs
+                .iter()
+                .all(|t| !matches!(t.status, ConnStatus::Open))
+        );
     }
 
     #[test]
@@ -6584,9 +6624,9 @@ mod tests {
         });
         app.apply_term_menu_action_at(&ctx, idx, crate::term_menu::Action::CopyRtf);
         let copied = ctx.output(|o| {
-            o.commands.iter().any(
-                |c| matches!(c, egui::OutputCommand::CopyText(t) if t.contains("hello")),
-            )
+            o.commands
+                .iter()
+                .any(|c| matches!(c, egui::OutputCommand::CopyText(t) if t.contains("hello")))
         });
         assert!(copied, "非 Windows 应退回纯文本剪贴板");
     }
@@ -6663,4 +6703,3 @@ mod tests {
         assert_eq!(status_text(&ConnStatus::Closed("x".into())), "断开/失败: x");
     }
 }
-

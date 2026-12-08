@@ -1,4 +1,4 @@
-//! 串口连接（serialport 4.x）：独立读线程（100ms 读超时）→ mpsc；
+//! 串口连接（serialport 4.x）：独立读线程（20ms 读超时）→ mpsc；
 //! 独立写线程（`serial-tx`）从队列取包后写端口，UI 线程只入队。
 //!
 //! - 参数映射与 C# `SerialConnection` 对齐（Parity/Stopbits/Flowcontrol 字符串表
@@ -6,17 +6,28 @@
 //!   DSR/DTR 流控按 C# 惯例映射为 None 中性档）；
 //! - DTR/RTS 开串后按 config 设置（pty 无调制解调线，错误忽略）；
 //! - 读写各持一个 `try_clone()` 句柄，稳态不共用端口锁。此前读线程在
-//!   100ms 读超时窗口内一直持锁，写线程（按键）只能排队；输出越密，按键
+//!   读超时窗口内一直持锁，写线程（按键）只能排队；输出越密，按键
 //!   越容易被压后。克隆句柄在 Windows 走 `DuplicateHandle`，在 Unix 走
 //!   `F_DUPFD_CLOEXEC`，两端都支持。
-//! - 断连检测：读超时返回 Ok(0) 会阻塞满 100ms，而 EOF（pty 主端断开）立即
-//!   返回 —— 连续 2 次 <20ms 的 Ok(0) 判为 EOF → Closed；读 Err → Closed；
+//! - 读超时取 20ms，而不是 C# 的 `ReadTimeout=500`。同一端口上挂起的阻塞读
+//!   会让写排队等待读窗口结束：实测（CH344，115200，i.MX95 控制台）后台挂
+//!   一个 500ms 阻塞读时，1 KiB 写要 505ms、12 B 写要 419ms；只写时 1 KiB
+//!   写 3.5ms。ZMODEM 每收一个 1 KiB 子包要等一次 ZACK，读窗口若为 500ms，
+//!   速率就掉到 0.9KB/s。20ms 下写等待不超过一个读窗口。
+//! - 读、写句柄无法设不同超时：`serialport` 的 `set_timeout` 在 Windows 把
+//!   `ReadTotalTimeoutConstant` 与 `WriteTotalTimeoutConstant` 设为同一值
+//!   （`windows/com.rs:272-289`），而 `DuplicateHandle` 克隆出的句柄共享同一
+//!   份 `COMMTIMEOUTS` —— 实测写句柄设 5000ms 后，读阻塞时长也变成 5001ms。
+//!   因此读写都用 20ms。写超时到期时 `WriteFile` 返回已写字节数而不是失败，
+//!   `write_all` 会续写剩余部分，低波特率下 1 KiB 数据块只是分成几次写入。
+//! - 断连检测：读超时返回 Err(TimedOut)，EOF（pty 主端断开）立即返回 Ok(0)
+//!   —— 连续 2 次 <20ms 的 Ok(0) 判为 EOF → Closed；读 Err → Closed；
 //!   Windows 真实口拔出表现为读 Err。
 //! - 写不出现在 UI 线程：USB 串口驱动在设备不取数据（流控、拔出、固件卡死）
 //!   时 `WriteFile` 可超过 `COMMTIMEOUTS` 设置长时间不返回，同步写会让
 //!   egui 帧循环停摆、Windows 判为「未响应」。写线程阻塞只影响自己，
 //!   按键/paste 立即入队返回。写失败按 C# `SendToPtyAsync` 的 `catch` 语义
-//!   处理：超时丢弃本包并记一次日志，其余错误置 Closed。
+//!   处理：超时丢弃当前包剩余分片并记一次日志，其余错误置 Closed。
 //! - Break 也交给写线程执行（拉高、250ms、拉低），UI 线程不再为此挂起。
 
 use std::io::Write;
@@ -35,7 +46,13 @@ const ST_OPEN: u8 = 1;
 const ST_CLOSED: u8 = 2;
 
 const READ_CHUNK: usize = 4096;
-const READ_TIMEOUT_MS: u64 = 100;
+/// 端口读、写共用的超时。取 20ms 的原因见模块注释：同一端口上挂起的阻塞读
+/// 会让写等待读窗口结束，500ms 会把 ZMODEM 拖到 0.9KB/s。
+const PORT_TIMEOUT_MS: u64 = 20;
+/// 写包时允许「完全没有进展」的总时长。与 C# `WriteTimeout=5000` 同量级；
+/// 一次写与一个读窗口同为 20ms，可能正好一个字节都没写出去（`WriteZero`），
+/// 这不是断线，等读窗口过去重试即可。
+const WRITE_STALL_MS: u64 = 5000;
 const EOF_FAST_MS: u64 = 20;
 /// 硬件 Break 的保持时长（C# `SendBreakAsync` 同参数）。
 const BREAK_HOLD_MS: u64 = 250;
@@ -178,6 +195,52 @@ fn is_read_idle(e: &std::io::Error) -> bool {
     )
 }
 
+/// 写窗口内一个字节都没写出去：`write_all` 会报 `WriteZero`。与读超时同样
+/// 属于「端口暂时忙」，不是断线。
+fn is_write_idle(e: &std::io::Error) -> bool {
+    is_read_idle(e) || e.kind() == std::io::ErrorKind::WriteZero
+}
+
+/// 反复调用 `write` 直到整包写完；某个窗口零进展时累计等待，超过
+/// `stall_limit` 才判失败。
+///
+/// Windows 上读、写超时是同一个值（20ms），而读线程几乎一直在等窗口：
+/// 写可能整段落在读窗口里，`WriteFile` 到期时一个字节都没写出去。
+/// C# 的 `WriteTimeout=5000` 没有这个问题；这里用「无进展累计 5s 才判
+/// 失败」达到同样的效果，期间每个窗口都重试剩余字节。
+fn write_packet_with<F>(mut write: F, buf: &[u8], stall_limit: Duration) -> std::io::Result<()>
+where
+    F: FnMut(&[u8]) -> std::io::Result<usize>,
+{
+    let mut off = 0usize;
+    let mut stalled = Duration::ZERO;
+    while off < buf.len() {
+        let t0 = Instant::now();
+        let progress = match write(&buf[off..]) {
+            Ok(n) => n,
+            Err(e) if is_write_idle(&e) => 0,
+            Err(e) => return Err(e),
+        };
+        off += progress.min(buf.len() - off);
+        if progress > 0 {
+            stalled = Duration::ZERO;
+            continue;
+        }
+        let waited = t0.elapsed();
+        stalled += waited;
+        if stalled >= stall_limit {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "write made no progress",
+            ));
+        }
+        if waited < Duration::from_millis(1) {
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+    Ok(())
+}
+
 /// 端口句柄：克隆成功时读、写线程各持一个独占句柄，稳态不共用锁；
 /// 不支持克隆的平台退回共享句柄（互斥锁保护，读写串行），仅作兜底。
 enum PortHandle {
@@ -196,14 +259,23 @@ impl PortHandle {
         }
     }
 
-    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         match self {
-            PortHandle::Owned(p) => p.write_all(buf),
+            PortHandle::Owned(p) => p.write(buf),
             PortHandle::Shared(s) => match s.lock().unwrap().as_mut() {
-                Some(p) => p.write_all(buf),
+                Some(p) => p.write(buf),
                 None => Err(std::io::Error::from(std::io::ErrorKind::NotConnected)),
             },
         }
+    }
+
+    /// 写完整个包，容忍写窗口到期时的部分写入/零写入。
+    fn write_packet(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        write_packet_with(
+            |chunk| self.write(chunk),
+            buf,
+            Duration::from_millis(WRITE_STALL_MS),
+        )
     }
 
     fn set_break(&mut self) -> Result<(), String> {
@@ -259,7 +331,7 @@ fn reader_loop(
             }
         };
         if n == 0 {
-            // 读超时会阻塞满 ~READ_TIMEOUT_MS；EOF（对端断开）立即返回
+            // 读超时会阻塞满 ~PORT_TIMEOUT_MS；EOF（对端断开）立即返回
             if t0.elapsed().as_millis() < u128::from(EOF_FAST_MS) {
                 eof_streak += 1;
                 if eof_streak >= 2 {
@@ -280,9 +352,12 @@ fn reader_loop(
 
 /// 写线程：串行消费队列 → 端口。任何一包写失败都不会回到 UI 线程。
 ///
-/// 超时（`TimedOut`/`WouldBlock`）按 C# `SendToPtyAsync` 的 `catch` 语义
-/// 丢弃该包并继续，连接保持；其它错误（拔出、句柄失效）置 Closed 并让读
-/// 线程退出。设备持续不取数据时最多每 `WRITE_WARN_MS` 记一条日志。
+/// 整个包一次写入，不做分片：分片会让每个 `WriteFile` 都等一个读窗口，
+/// 115200 下反而把 1 KiB 的 ZMODEM 数据块拖慢。
+///
+/// 超时（`TimedOut`/`WouldBlock`）按 C# `SendToPtyAsync` 的 `catch` 语义丢弃
+/// 当前包并继续，连接保持；其它错误（拔出、句柄失效）置 Closed 并让读线程
+/// 退出。设备持续不取数据时最多每 `WRITE_WARN_MS` 记一条日志。
 ///
 /// `Break` 与普通包共用队列：写线程负责拉高、保持 `BREAK_HOLD_MS`、拉低，
 /// 期间 UI 线程与读线程都不受影响。
@@ -311,23 +386,25 @@ fn writer_loop(
             }
             Outbound::Bytes(bytes) => bytes,
         };
-        let Err(e) = port.write_all(&bytes) else {
-            continue;
-        };
-        if is_read_idle(&e) {
-            let now = Instant::now();
-            let due = last_warn
-                .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(WRITE_WARN_MS));
-            if due {
-                last_warn = Some(now);
-                eprintln!("serial write timeout, {} byte(s) dropped: {e}", bytes.len());
+        if let Err(e) = port.write_packet(&bytes) {
+            if is_write_idle(&e) {
+                let now = Instant::now();
+                let due = last_warn
+                    .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(WRITE_WARN_MS));
+                if due {
+                    last_warn = Some(now);
+                    eprintln!(
+                        "serial write timeout, dropping packet of {} byte(s): {e}",
+                        bytes.len()
+                    );
+                }
+                continue;
             }
-            continue;
+            eprintln!("serial write failed, closing: {e}");
+            stop.store(true, Ordering::Relaxed);
+            close_if_open(status, msg, &format!("write error: {e}"));
+            break;
         }
-        eprintln!("serial write failed, closing: {e}");
-        stop.store(true, Ordering::Relaxed);
-        close_if_open(status, msg, &format!("write error: {e}"));
-        break;
     }
 }
 
@@ -337,7 +414,7 @@ pub fn open_serial(p: &SerialParams) -> Result<Box<dyn Conn>, AppError> {
         return Err(AppError::Other("serial: empty port name".into()));
     }
     let mut port = serialport::new(&p.port, p.baudrate)
-        .timeout(Duration::from_millis(READ_TIMEOUT_MS))
+        .timeout(Duration::from_millis(PORT_TIMEOUT_MS))
         .data_bits(
             DataBits::try_from(p.bytesize)
                 .map_err(|_| AppError::Other(format!("bytesize {} invalid", p.bytesize)))?,
@@ -363,7 +440,10 @@ pub fn open_serial(p: &SerialParams) -> Result<Box<dyn Conn>, AppError> {
         Err(e) => {
             eprintln!("serial: try_clone failed, falling back to shared handle: {e}");
             let shared = Arc::new(Mutex::new(Some(port)));
-            (PortHandle::Shared(Arc::clone(&shared)), PortHandle::Shared(shared))
+            (
+                PortHandle::Shared(Arc::clone(&shared)),
+                PortHandle::Shared(shared),
+            )
         }
     };
     thread::Builder::new()
@@ -487,14 +567,8 @@ mod tests {
         let started = Instant::now();
         conn.tx(&[0x0d]);
         let elapsed = started.elapsed();
-        assert!(
-            elapsed < Duration::from_millis(50),
-            "tx 阻塞了 {elapsed:?}"
-        );
-        assert_eq!(
-            write_rx.try_recv().unwrap(),
-            Outbound::Bytes(vec![0x0d])
-        );
+        assert!(elapsed < Duration::from_millis(50), "tx 阻塞了 {elapsed:?}");
+        assert_eq!(write_rx.try_recv().unwrap(), Outbound::Bytes(vec![0x0d]));
     }
 
     /// Break 也走写队列，且与普通字节保持先后顺序。
@@ -505,6 +579,82 @@ mod tests {
         conn.send_break().unwrap();
         assert_eq!(write_rx.try_recv().unwrap(), Outbound::Bytes(b"a".to_vec()));
         assert_eq!(write_rx.try_recv().unwrap(), Outbound::Break);
+    }
+
+    /// 部分写入要续写剩余字节，顺序与内容不变。
+    #[test]
+    fn write_packet_continues_partial_writes() {
+        let mut out = Vec::new();
+        write_packet_with(
+            |chunk| {
+                let n = chunk.len().min(3);
+                out.extend_from_slice(&chunk[..n]);
+                Ok(n)
+            },
+            b"0123456789",
+            Duration::from_millis(200),
+        )
+        .unwrap();
+        assert_eq!(out, b"0123456789");
+    }
+
+    /// 一个写窗口零进展（读窗口占住端口）不应失败，下一窗口继续。
+    #[test]
+    fn write_packet_retries_after_zero_progress() {
+        let mut calls = 0;
+        let mut out = Vec::new();
+        write_packet_with(
+            |chunk| {
+                calls += 1;
+                if calls == 1 {
+                    return Ok(0);
+                }
+                out.extend_from_slice(chunk);
+                Ok(chunk.len())
+            },
+            b"abc",
+            Duration::from_millis(200),
+        )
+        .unwrap();
+        assert_eq!(out, b"abc");
+        assert_eq!(calls, 2);
+    }
+
+    /// 超时错误与 `WriteZero` 都按「暂时写不出去」重试，其它错误立即上报。
+    #[test]
+    fn write_packet_classifies_idle_and_fatal_errors() {
+        let mut calls = 0;
+        write_packet_with(
+            |_| {
+                calls += 1;
+                if calls == 1 {
+                    Err(std::io::Error::from(std::io::ErrorKind::TimedOut))
+                } else if calls == 2 {
+                    Err(std::io::Error::from(std::io::ErrorKind::WriteZero))
+                } else {
+                    Ok(3)
+                }
+            },
+            b"abc",
+            Duration::from_millis(200),
+        )
+        .unwrap();
+        assert_eq!(calls, 3);
+
+        let err = write_packet_with(
+            |_| Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
+            b"abc",
+            Duration::from_millis(200),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+
+    /// 持续零进展超过上限时报超时，而不是死循环。
+    #[test]
+    fn write_packet_gives_up_after_stall_limit() {
+        let err = write_packet_with(|_| Ok(0), b"abc", Duration::from_millis(5)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
     }
 
     /// 非 Open 或空包不入队（与旧行为一致：静默丢弃）。
