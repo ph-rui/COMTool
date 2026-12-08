@@ -3,3 +3,5 @@
 # 例外：随版本管理的 UI 资产（窗口图标、标题栏 logo）
 !crates/comtool-app/assets/logo-256.png
 !crates/comtool-app/assets/logo.png
+# 例外：--selftest-lcd 的 C# 参照图
+!crates/comtool-app/tests/fixtures/lcd-cjk-ref.png

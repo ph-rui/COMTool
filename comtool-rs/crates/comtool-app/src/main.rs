@@ -59,6 +59,9 @@ fn main() {
     if std::env::args().any(|a| a == "--selftest-replay-raw4") {
         std::process::exit(comtool_app::selftest_raw4::run());
     }
+    if std::env::args().any(|a| a == "--selftest-lcd") {
+        std::process::exit(comtool_app::selftest_lcd::run());
+    }
     if std::env::args().any(|a| a == "--selftest-rtf") {
         std::process::exit(comtool_app::selftest_rtf::run());
     }

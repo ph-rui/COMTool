@@ -55,7 +55,7 @@
 - 掩码坐标：`left`/`top` 是位图左上角相对**笔位置**（phase 所在的设备像素原点）的整数像素偏移。
 - `px_size` 是设备像素字号；`phase.0/1` 是笔位置相对整数设备像素的小数部分，取值 `[0,1)`。
 
-- [ ] **Step 1: 写失败的测试**
+- [x] **Step 1: 写失败的测试**
 
 在 `lcd.rs` 末尾写 `#[cfg(test)] mod tests`：
 
@@ -138,35 +138,63 @@ fn space_and_unknown_glyph_return_none() {
     assert!(rasterize_mask(&font, ' ', 14.5, (0.0, 0.0)).is_none());
     assert!(rasterize_mask(&font, '\u{10ffff}', 14.5, (0.0, 0.0)).is_none());
 }
+
+#[test]
+fn mask_keeps_the_raw_ink_mass() {
+    // 1-2-1 滤波和 3×3 降采样保持总覆盖率。输出网格若漏掉滤波溢出的
+    // 左右列（左缘蓝边、右缘红边所在的像素），墨量会明显偏小。
+    let Some(data) = fixture_bytes() else { eprintln!("SKIP: fixture font"); return; };
+    let font = ab_glyph::FontRef::try_from_slice(&data).unwrap();
+    for (ch, phase) in [('K', (0.944, 0.0)), ('l', (0.0, 0.0)), ('m', (0.5, 0.25))] {
+        let m = rasterize_mask(&font, ch, 14.5, phase).unwrap();
+        // 反解 transfer t = 2c - c²，得到原始覆盖率 c。
+        let mut mask_mass = 0.0f64;
+        for px in m.cov.chunks_exact(3) {
+            for &v in px {
+                let t = v as f64 / 255.0;
+                mask_mass += (1.0 - (1.0 - t).max(0.0).sqrt()) / 3.0;
+            }
+        }
+        // 原始 3× 采样总量 / 9 等于上面的掩码总量。
+        let scale = font.height_unscaled() / font.units_per_em().unwrap_or(1000.0) * 14.5 * 3.0;
+        let position = ab_glyph::point(phase.0 * 3.0, phase.1 * 3.0);
+        let outlined = font.outline_glyph(font.glyph_id(ch).with_scale_and_position(scale, position)).unwrap();
+        let mut raw = 0.0f64;
+        outlined.draw(|_, _, cov| raw += cov.clamp(0.0, 1.0) as f64);
+        let expect = raw / 9.0;
+        assert!((mask_mass - expect).abs() <= expect * 0.02,
+            "{ch} 墨量 {mask_mass:.4} 应接近 {expect:.4}");
+    }
+}
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p comtool-term lcd --offline`
 Expected: 编译失败，`rasterize_mask` / `compose` / `LcdMask` 未定义。
 
-- [ ] **Step 3: 实现 `lcd.rs`**
+- [x] **Step 3: 实现 `lcd.rs`**
 
 算法（签名与测试不决定这些细节）：
 
 1. `fn px_scale(font: &FontRef<'_>, size_px: f32) -> f32`：`size_px * font.height_unscaled() / font.units_per_em()`，与 `draw.rs::rasterize` 同一口径。
 2. 取 `font.glyph_id(ch)`，`0` 返回 `None`；`with_scale_and_position(px_scale*3.0, point(phase.0*3.0, phase.1*3.0))`，`font.outline_glyph(...)` 为 `None` 返回 `None`。
 3. `b = outlined.px_bounds()`（3× 网格，整数、已含笔位置）。空 bounds 返回 `None`。
-4. 输出网格：`left = b.min.x.div_euclid(3)`，`top = b.min.y.div_euclid(3)`，`width = (b.max.x - 1).div_euclid(3) - left + 1`，`height` 同理。
-5. 高分辨率缓冲：`hi_left = left*3 - 1`，`hi_top = top*3`，`hi_w = width*3 + 2`，`hi_h = height*3`；`outlined.draw` 的每个 `(ox, oy, cov)` 写到 `(b.min.x - hi_left + ox, b.min.y - hi_top + oy)`，同格取 `max`。
-6. 横向 `[1,2,1]/4` 滤波，逐行、边缘钳制（左端用自身重复）。纵向不滤波。
-7. 每输出像素 `(x,y)`、通道 `c`：对 `hi_h` 中 3 行取均值，列为 `1 + x*3 + c`（相对 `hi_left`），结果 clamp 到 `[0,1]`。
+4. 输出网格：1-2-1 滤波会把墨迹左右各扩散一列，这一列可能落在相邻设备像素里（左缘蓝边、右缘红边正来自它），因此网格左右各多带一个设备像素：`left = (b.min.x - 1).div_euclid(3)`，`right = b.max.x.div_euclid(3)`，`width = right - left + 1`；`top = b.min.y.div_euclid(3)`，`height` 同理（纵向不滤波，不需要外扩）。
+5. 高分辨率缓冲与网格一一对应：`hi_left = left*3`，`hi_top = top*3`，`hi_w = width*3`，`hi_h = height*3`；`outlined.draw` 的每个 `(ox, oy, cov)` 写到 `(b.min.x - hi_left + ox, b.min.y - hi_top + oy)`，同格取 `max`。
+6. 横向 `[1,2,1]/4` 滤波，逐行、边缘钳制（左右两端用自身重复）。外扩列本身不含墨迹，钳制等价于补零。纵向不滤波。
+7. 每输出像素 `(x,y)`、通道 `c`：对 3 行取均值，列为 `x*3 + c`（相对 `hi_left`），结果 clamp 到 `[0,1]`。
 8. transfer：`c' = 2c - c*c`，写 `(c'*255.0).round() as u8`。
 9. `compose`：`out = bg_c + (fg_c - bg_c) * cov/255`，四舍五入；alpha 固定 255。输入 `u32` 按 `0xRRGGBB` 解包。
 
 `lib.rs` 增加 `pub mod lcd;` 与 `pub use lcd::{LcdMask, compose, rasterize_mask};`。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p comtool-term lcd --offline`
-Expected: 5 个测试通过（或 fixture 缺失时打印 SKIP 并返回）。
+Expected: 6 个测试通过（或 fixture 缺失时打印 SKIP 并返回）。
 
-- [ ] **Step 5: 全量门禁与提交**
+- [x] **Step 5: 全量门禁与提交**
 
 ```bash
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -199,7 +227,7 @@ git commit -m "feat(rust): add 3x1 subpixel glyph masks"
 - 图像尺寸：宽 `ceil(21 * char_w)`，高 `ceil(char_h) + 4`（给下伸部和滤波留边），`ppp = 1.0`。
 - 参照图以 `include_bytes!("../tests/fixtures/lcd-cjk-ref.png")` 编入，运行时解码。
 
-- [ ] **Step 1: 放入参照图**
+- [x] **Step 1: 放入参照图**
 
 ```bash
 cd /tmp/opencode/COMTool
@@ -209,7 +237,7 @@ sha256sum comtool-rs/crates/comtool-app/tests/fixtures/lcd-cjk-ref.png
 ```
 Expected: `b07684cebe867e5dcce2fc0ce0b9ad907d5439901538750005a498b2f753c617`。
 
-- [ ] **Step 2: 写失败的测试**
+- [x] **Step 2: 写失败的测试**
 
 ```rust
 const REF: &[u8] = include_bytes!("../tests/fixtures/lcd-cjk-ref.png");
@@ -241,12 +269,12 @@ fn identical_images_have_zero_error() {
 
 `compare` 的判据与原型一致：只取 ASCII 单元格 0..7 与 12..20；每格在 ±2 px 内搜索最小全通道 MAE；同时统计 `|R-B|` 差值在色度上的平均误差，以及强彩边像素（参考图 `|R-B| > 40`）上 `(R-B)` 符号一致率。
 
-- [ ] **Step 3: 运行测试确认失败**
+- [x] **Step 3: 运行测试确认失败**
 
 Run: `cargo test -p comtool-app selftest_lcd --offline`
 Expected: 编译失败，`render_probe` / `compare` 未定义。
 
-- [ ] **Step 4: 实现 `selftest_lcd.rs` 与入口**
+- [x] **Step 4: 实现 `selftest_lcd.rs` 与入口**
 
 - `render_probe`：字体逐字取 `fonts.font_for(ch)`，CJK/空格跳过；笔位置 `x = col * char_w`，`y = baseline_px`（取自 `fonts.metrics(fonts.primary())`）；`phase = (x.fract(), y.fract())`；调用 Task 1 的掩码与合成，按 `floor(x) + mask.left`、`floor(y) + mask.top` 贴到 RGBA 画布（背景 `BG`）。
 - `compare`：按上面判据实现；参考图与输出图都按 RGB 读取，越界视为背景。
@@ -259,7 +287,7 @@ Expected: 编译失败，`render_probe` / `compare` 未定义。
   ```
 - `lib.rs` 增加 `pub mod selftest_lcd;`。
 
-- [ ] **Step 5: 运行测试与自检命令**
+- [x] **Step 5: 运行测试与自检命令**
 
 Run: `cargo test -p comtool-app selftest_lcd --offline`
 Expected: 2 个测试通过；Linux 上打印 SKIP，Windows 上 MAE ≤ 18。
@@ -267,7 +295,7 @@ Expected: 2 个测试通过；Linux 上打印 SKIP，Windows 上 MAE ≤ 18。
 Run: `cargo run -p comtool-app --offline -- --selftest-lcd`
 Expected: 生成 `lcd-cjk.png`，打印字体几何与（Consolas 环境下）对比报告。
 
-- [ ] **Step 6: 全量门禁与提交**
+- [x] **Step 6: 全量门禁与提交**
 
 ```bash
 cargo test --workspace --offline
