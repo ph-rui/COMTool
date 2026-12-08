@@ -341,7 +341,7 @@ fn run_command(
                 .ok()
                 .and_then(|status| status.code())
                 .unwrap_or(-1);
-            logs.push(format!("[cron] 结束 (exit {code})"));
+            logs.push(format!("[cron] 结束（退出码 {code}）"));
         }
         Err(err) => logs.push(format!("[cron] 执行失败: {err}")),
     }
@@ -446,7 +446,7 @@ impl ServerHost for CronServer {
 
         self.running = true;
         self.logs
-            .push(format!("Cron server started ({})", self.expression));
+            .push(format!("Cron 服务器已启动（{}）", self.expression));
         Ok(())
     }
 
@@ -465,7 +465,7 @@ impl ServerHost for CronServer {
             let _ = thread.join();
         }
         self.running = false;
-        self.logs.push("Cron server stopped");
+        self.logs.push("Cron 服务器已停止");
     }
 }
 
@@ -618,7 +618,7 @@ mod tests {
 
         server.stop();
         assert!(!server.is_running());
-        assert!(logs.drain().iter().any(|line| line == "Cron server stopped"));
+        assert!(logs.drain().iter().any(|line| line == "Cron 服务器已停止"));
     }
 
     #[test]
@@ -633,7 +633,7 @@ mod tests {
         ticker.tick(&now);
         ticker.tick(&now);
 
-        let lines = wait_log(&logs, "[cron] 结束 (exit 0)");
+        let lines = wait_log(&logs, "[cron] 结束（退出码 0）");
         let runs = lines
             .iter()
             .filter(|line| line.starts_with("[cron] 执行:"))
@@ -684,6 +684,6 @@ mod tests {
         server.stop();
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(!server.is_running());
-        assert!(logs.drain().iter().any(|line| line == "Cron server stopped"));
+        assert!(logs.drain().iter().any(|line| line == "Cron 服务器已停止"));
     }
 }

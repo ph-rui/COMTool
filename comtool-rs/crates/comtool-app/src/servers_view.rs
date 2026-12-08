@@ -1,4 +1,4 @@
-//! `Servers management` 窗口（独立顶层 viewport）与五个服务器设置面板。
+//! 服务器管理窗口（独立顶层 viewport）与服务器设置面板。
 //!
 //! 窗口只在 `app.servers_open` 时显示；标题栏关闭仅隐藏窗口并保存配置，
 //! 不停止已启动的服务器（C# `ServersSession` 同语义）。
@@ -99,7 +99,7 @@ pub fn draw_servers_window(app: &mut ComtoolApp, ctx: &egui::Context) {
 
     let id = egui::ViewportId::from_hash_of("comtool_servers");
     let builder = egui::ViewportBuilder::default()
-        .with_title("Servers management")
+        .with_title("服务器管理")
         .with_inner_size([740.0, 472.0])
         .with_min_inner_size([740.0, 472.0])
         .with_resizable(true);
@@ -853,7 +853,7 @@ fn draw_http_settings(app: &mut ComtoolApp, ui: &mut egui::Ui, border: egui::Rec
 fn draw_ssh_settings(app: &mut ComtoolApp, ui: &mut egui::Ui, border: egui::Rect) {
     let user = crate::servers_ui::current_username();
     let desc = format!(
-        "This is a simple SSH/SFTP server: you can only log on using your current Windows login (\"{user}\") and the associated password.\n如需完整的 Windows SSH 服务器，请下载 MobaSSH。"
+        "这是一个简单的 SSH/SFTP 服务器：只能使用当前 Windows 登录账户（“{user}”）及其密码登录。\n如需完整的 Windows SSH 服务器，请下载 MobaSSH。"
     );
     desc_at(ui, border, 21.0, 43.0, &desc);
     link_at(
@@ -1049,7 +1049,7 @@ fn draw_iperf_settings(app: &mut ComtoolApp, ui: &mut egui::Ui, border: egui::Re
         border,
         20.0,
         42.0,
-        "这是一个用于 COMTool 的简单 Iperf 服务器。\n您可通过运行以下命令来测试另一台电脑和此电脑之间的带宽:\niperf -c <MyComputerIpAddress>",
+        "这是一个用于 COMTool 的简单 Iperf 服务器。\n您可通过运行以下命令来测试另一台电脑和此电脑之间的带宽:\niperf -c <本机IP>",
     );
     let settings = &mut app.cfg.servers.iperf;
     runtime_at(

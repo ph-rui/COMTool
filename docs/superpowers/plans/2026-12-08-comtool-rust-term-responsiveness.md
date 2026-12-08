@@ -515,3 +515,16 @@ git commit -m "docs(rust): record terminal responsiveness fixes"
   `shot-servers-sel.png`（日志行选中）、`shot-servers-ssh.png`、
   `shot-servers-ftp.png`、`shot-servers-vnc.png`、`shot-servers-cron.png`，
   均为 740×472。灰度抗锯齿下的 12px 中文墨迹与日志行高差异见未跟踪报告 §7 第 31 条。
+- 追加一轮（2026-12-08，服务器窗口文案）：用户反馈 SSH 设置页说明仍为英文。
+  SSH 说明改为中文并保留当前 Windows 登录账户名与 MobaSSH 链接；窗口标题由
+  `Servers management` 改为「服务器管理」；`comtool-servers` 的启动/停止、
+  客户端连接/断开、传输、认证与错误日志改为中文（FTP 的 `RETR/STOR/DELE`
+  日志改为「下载/上传/删除」），`ServerError` 的绑定失败与根目录错误改为中文。
+  HTTP 访问日志、URL、iperf 命令行、FTP 协议应答、Telnet 回显与 iperf 外部
+  输出保持原样。`deploy/capture-servers.ps1` 的窗口标题同步改中文并转为
+  UTF-8 BOM + CRLF。本机 53 个目标、706 项测试与 `cargo clippy --workspace
+  --all-targets -- -D warnings` 全绿；VM release 构建 36,498,944 B
+  （2026-12-08 14:30:37，SHA-256
+  `186ABDE8B5293ED4FE66EC44F3E00465B54926959A4857D4DBBC7E77135454B7`），
+  部署为 `perf-app.exe` 与 `comtool-app.exe`；采集 `shot-servers-ssh-cn.png`、
+  `shot-servers-log-cn.png`。用户旧实例未终止，需重开进程加载新二进制。

@@ -187,7 +187,7 @@ function StopApp($p) {
 }
 
 # Any visible non-console window whose title differs from the main window is a
-# top-level egui viewport such as "Servers management".
+# top-level egui viewport such as the server management window.
 function ViewportCount($proc) {
     $n = 0
     foreach ($w in [WinCap]::VisibleWins($proc.Id)) {

@@ -80,7 +80,7 @@ impl ServerHost for FtpServer {
         }));
         self.running = running;
         self.logs
-            .push(format!("FTP server started on port {}", self.port));
+            .push(format!("FTP 服务器已启动，端口 {}", self.port));
         Ok(())
     }
 
@@ -92,7 +92,7 @@ impl ServerHost for FtpServer {
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
-        self.logs.push("FTP server stopped");
+        self.logs.push("FTP 服务器已停止");
     }
 }
 
@@ -130,7 +130,7 @@ fn handle_client(mut stream: TcpStream, cfg: &FtpConfig, logs: &LogQueue, stop: 
         .peer_addr()
         .map(|a| a.ip().to_string())
         .unwrap_or_else(|_| "?".into());
-    logs.push(format!("Client {remote} connected"));
+    logs.push(format!("客户端 {remote} 已连接"));
     let _ = stream.set_read_timeout(Some(CONTROL_READ_TIMEOUT));
     let _ = stream.set_nodelay(true);
 
@@ -280,7 +280,7 @@ fn handle_client(mut stream: TcpStream, cfg: &FtpConfig, logs: &LogQueue, stop: 
                                         &mut stream,
                                         &format!("226 Transfer complete ({size} bytes)."),
                                     );
-                                    logs.push(format!("RETR {arg}"));
+                                    logs.push(format!("下载 {arg}"));
                                 }
                                 Err(_) => {
                                     drop(data);
@@ -316,7 +316,7 @@ fn handle_client(mut stream: TcpStream, cfg: &FtpConfig, logs: &LogQueue, stop: 
                                             &mut stream,
                                             &format!("226 Transfer complete ({total} bytes)."),
                                         );
-                                        logs.push(format!("STOR {arg} ({total} bytes)"));
+                                        logs.push(format!("上传 {arg}（{total} 字节）"));
                                     }
                                     Err(_) => {
                                         drop(data);
@@ -368,7 +368,7 @@ fn handle_client(mut stream: TcpStream, cfg: &FtpConfig, logs: &LogQueue, stop: 
                     Some(path) => match fs::remove_file(&path) {
                         Ok(()) => {
                             reply(&mut stream, "250 Delete operation successful.");
-                            logs.push(format!("DELE {arg}"));
+                            logs.push(format!("删除 {arg}"));
                         }
                         Err(_) => reply(&mut stream, "550 File not found."),
                     },
@@ -390,7 +390,7 @@ fn handle_client(mut stream: TcpStream, cfg: &FtpConfig, logs: &LogQueue, stop: 
         }
     }
 
-    logs.push(format!("Client {remote} disconnected"));
+    logs.push(format!("客户端 {remote} 已断开"));
 }
 
 fn expected_username(cfg: &FtpConfig) -> String {
@@ -754,7 +754,7 @@ mod tests {
             if logs
                 .drain()
                 .iter()
-                .any(|l| l == "STOR uploaded.txt (9 bytes)")
+                .any(|l| l == "上传 uploaded.txt（9 字节）")
             {
                 break;
             }

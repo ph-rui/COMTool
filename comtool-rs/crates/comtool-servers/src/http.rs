@@ -64,7 +64,7 @@ impl ServerHost for HttpFileServer {
         if self.is_running() {
             return Ok(());
         }
-        self.logs.push("Starting HTTP server, please wait...");
+        self.logs.push("正在启动 HTTP 服务器，请稍候…");
         let listener = TcpListener::bind(("0.0.0.0", self.cfg.port))?;
         listener.set_nonblocking(true)?;
         self.port = listener.local_addr()?.port();
@@ -77,7 +77,7 @@ impl ServerHost for HttpFileServer {
             accept_loop(listener, cfg, logs, stop)
         }));
         self.running = running;
-        self.logs.push("HTTP server started");
+        self.logs.push("HTTP 服务器已启动");
         Ok(())
     }
 
@@ -85,12 +85,12 @@ impl ServerHost for HttpFileServer {
         if self.thread.is_none() {
             return;
         }
-        self.logs.push("Stopping HTTP server, please wait...");
+        self.logs.push("正在停止 HTTP 服务器，请稍候…");
         self.running.store(false, Ordering::SeqCst);
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
-        self.logs.push("HTTP server stopped");
+        self.logs.push("HTTP 服务器已停止");
     }
 }
 
@@ -655,7 +655,7 @@ mod tests {
         assert!(matches!(second.start(), Err(ServerError::Bind(_))));
         assert!(!second.is_running());
         let lines = logs.drain();
-        assert!(lines.iter().any(|l| l.starts_with("Starting HTTP server")));
-        assert!(!lines.iter().any(|l| l == "HTTP server started"));
+        assert!(lines.iter().any(|l| l.starts_with("正在启动 HTTP 服务器")));
+        assert!(!lines.iter().any(|l| l == "HTTP 服务器已启动"));
     }
 }

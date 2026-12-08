@@ -43,14 +43,14 @@ fn echoes_bytes_and_logs_lines() {
     let lines = wait_for_log(&logs, "hello");
     assert!(lines.iter().any(|l| l == "hello"), "{lines:?}");
     assert!(
-        lines.iter().any(|l| l.contains("connected")),
+        lines.iter().any(|l| l.contains("已连接")),
         "{lines:?}"
     );
 
     drop(stream);
-    let lines = wait_for_log(&logs, "disconnected");
+    let lines = wait_for_log(&logs, "已断开");
     assert!(
-        lines.iter().any(|l| l.contains("disconnected")),
+        lines.iter().any(|l| l.contains("已断开")),
         "{lines:?}"
     );
 
@@ -64,7 +64,7 @@ fn echoes_bytes_and_logs_lines() {
 
     let lines = logs.drain();
     assert!(
-        lines.iter().any(|l| l == "Telnet server stopped"),
+        lines.iter().any(|l| l == "Telnet 服务器已停止"),
         "{lines:?}"
     );
 }

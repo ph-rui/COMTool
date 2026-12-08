@@ -51,7 +51,7 @@ fn start_http_port_zero_reports_running() {
             .row(ServerKind::Http)
             .lines
             .iter()
-            .any(|line| line.ends_with("HTTP server started")),
+            .any(|line| line.ends_with("HTTP 服务器已启动")),
         "{:?}",
         manager.row(ServerKind::Http).lines
     );
@@ -88,7 +88,7 @@ fn stop_writes_stopped_line() {
             .row(ServerKind::Http)
             .lines
             .iter()
-            .any(|line| line.ends_with("HTTP server stopped")),
+            .any(|line| line.ends_with("HTTP 服务器已停止")),
         "{:?}",
         manager.row(ServerKind::Http).lines
     );

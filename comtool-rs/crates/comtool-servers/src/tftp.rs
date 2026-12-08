@@ -68,7 +68,7 @@ impl ServerHost for TftpServer {
             return Ok(());
         }
 
-        self.logs.push("Starting TFTP server, please wait...");
+        self.logs.push("正在启动 TFTP 服务器，请稍候…");
         let socket = UdpSocket::bind(("0.0.0.0", self.cfg.port))?;
         socket.set_read_timeout(Some(MAIN_READ_TIMEOUT))?;
         self.port = socket.local_addr()?.port();
@@ -79,7 +79,7 @@ impl ServerHost for TftpServer {
         let cfg = self.cfg.clone();
         self.thread = Some(thread::spawn(move || receive_loop(socket, cfg, logs, stop)));
         self.running = running;
-        self.logs.push("TFTP server started");
+        self.logs.push("TFTP 服务器已启动");
         Ok(())
     }
 
@@ -91,7 +91,7 @@ impl ServerHost for TftpServer {
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
-        self.logs.push("TFTP server stopped");
+        self.logs.push("TFTP 服务器已停止");
     }
 }
 
@@ -220,7 +220,7 @@ fn handle_read(
     }
 
     if cfg.show_download {
-        logs.push(format!("Download: {file_name} ({} bytes)", content.len()));
+        logs.push(format!("下载：{file_name}（{} 字节）", content.len()));
     }
 }
 
@@ -332,7 +332,7 @@ fn handle_write(
 
     let _ = file.flush();
     if cfg.show_upload {
-        logs.push(format!("Upload: {file_name} ({total} bytes)"));
+        logs.push(format!("上传：{file_name}（{total} 字节）"));
     }
 }
 
@@ -562,14 +562,14 @@ mod tests {
 
         let mut lines = logs.drain();
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while !lines.iter().any(|l| l == "Upload: up.bin (688 bytes)")
+        while !lines.iter().any(|l| l == "上传：up.bin（688 字节）")
             && std::time::Instant::now() < deadline
         {
             std::thread::sleep(Duration::from_millis(10));
             lines.extend(logs.drain());
         }
         assert!(
-            lines.iter().any(|l| l == "Upload: up.bin (688 bytes)"),
+            lines.iter().any(|l| l == "上传：up.bin（688 字节）"),
             "{lines:?}"
         );
         server.stop();
@@ -605,7 +605,7 @@ mod tests {
         thread::sleep(Duration::from_millis(100));
         let lines = logs.drain();
         assert!(
-            !lines.iter().any(|l| l.starts_with("Download:")),
+            !lines.iter().any(|l| l.starts_with("下载：")),
             "{lines:?}"
         );
         server.stop();
@@ -652,7 +652,7 @@ mod tests {
         assert!(matches!(err, ServerError::Bind(_)));
         assert!(!server.is_running());
         let lines = logs.drain();
-        assert!(lines.iter().any(|l| l.starts_with("Starting TFTP server")));
-        assert!(!lines.iter().any(|l| l == "TFTP server started"));
+        assert!(lines.iter().any(|l| l.starts_with("正在启动 TFTP 服务器")));
+        assert!(!lines.iter().any(|l| l == "TFTP 服务器已启动"));
     }
 }

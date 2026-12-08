@@ -55,9 +55,9 @@ impl LogQueue {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServerError {
-    #[error("bind failed: {0}")]
+    #[error("端口绑定失败：{0}")]
     Bind(#[from] std::io::Error),
-    #[error("invalid root: {0}")]
+    #[error("根目录无效：{0}")]
     Root(String),
     #[error("{0}")]
     Other(String),

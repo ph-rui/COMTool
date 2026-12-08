@@ -625,7 +625,7 @@ mod tests {
                 .row(ServerKind::Cron)
                 .lines
                 .iter()
-                .any(|line| line.contains("Cron server started"))
+                .any(|line| line.contains("Cron 服务器已启动"))
         );
 
         manager.stop(ServerKind::Cron);
@@ -636,7 +636,7 @@ mod tests {
                 .row(ServerKind::Cron)
                 .lines
                 .iter()
-                .any(|line| line.contains("Cron server stopped"))
+                .any(|line| line.contains("Cron 服务器已停止"))
         );
     }
 
@@ -692,7 +692,7 @@ mod tests {
                 .row(ServerKind::Telnet)
                 .lines
                 .iter()
-                .any(|l| l.contains("Telnet server started"))
+                .any(|l| l.contains("Telnet 服务器已启动"))
         );
         manager.stop(ServerKind::Telnet);
     }

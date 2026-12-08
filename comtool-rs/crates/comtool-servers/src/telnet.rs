@@ -111,7 +111,7 @@ impl ServerHost for TelnetServer {
         self.thread = Some(thread::spawn(move || accept_loop(listener, logs, stop)));
         self.running = running;
         self.logs
-            .push(format!("Telnet server started on port {}", self.port));
+            .push(format!("Telnet 服务器已启动，端口 {}", self.port));
         Ok(())
     }
 
@@ -123,7 +123,7 @@ impl ServerHost for TelnetServer {
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
-        self.logs.push("Telnet server stopped");
+        self.logs.push("Telnet 服务器已停止");
     }
 }
 
@@ -138,7 +138,7 @@ fn accept_loop(listener: TcpListener, logs: LogQueue, stop: Arc<AtomicBool>) {
         match listener.accept() {
             Ok((stream, remote)) => {
                 let remote = remote.ip().to_string();
-                logs.push(format!("Client {remote} connected"));
+                logs.push(format!("客户端 {remote} 已连接"));
                 let logs = logs.clone();
                 let stop = stop.clone();
                 thread::spawn(move || handle_client(stream, remote, logs, stop));
@@ -184,7 +184,7 @@ fn handle_client(
         }
     }
 
-    logs.push(format!("Client {remote} disconnected"));
+    logs.push(format!("客户端 {remote} 已断开"));
 }
 
 #[cfg(test)]

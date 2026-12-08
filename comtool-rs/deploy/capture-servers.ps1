@@ -1,7 +1,7 @@
-# M2-WP2: launch comtool-app.exe with a temporary server config, wait for the
-# independent "Servers management" viewport, run external protocol checks
+﻿# M2-WP2: launch comtool-app.exe with a temporary server config, wait for the
+# independent "服务器管理" viewport, run external protocol checks
 # (triggered by a flag file), then capture full-screen shots with HTTP and
-# TFTP rows selected. ASCII-only + CRLF (PS 5.1 reads BOM-less .ps1 as CP936).
+# TFTP rows selected. UTF-8 with BOM + CRLF (PS 5.1 needs the BOM for the Chinese window title).
 param([string]$Renderer = "")
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
@@ -89,7 +89,7 @@ for ($i = 0; $i -lt 30; $i++) {
     Start-Sleep -Seconds 2
     if ($proc.HasExited) { W ("app exited code=" + $proc.ExitCode + " at t=" + (($i+1)*2) + "s"); break }
     if ($main -eq [IntPtr]::Zero) { $main = [SW]::FindByPid($proc.Id, "COMTool (Rust)") }
-    if ($child -eq [IntPtr]::Zero) { $child = [SW]::FindByPid($proc.Id, "Servers management") }
+    if ($child -eq [IntPtr]::Zero) { $child = [SW]::FindByPid($proc.Id, "服务器管理") }
     if ($main -ne [IntPtr]::Zero -and $child -ne [IntPtr]::Zero) {
         W ("windows found at t=" + (($i+1)*2) + "s")
         break

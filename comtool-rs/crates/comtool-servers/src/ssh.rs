@@ -56,7 +56,7 @@ pub fn fingerprint_base64(key: &PrivateKey) -> Result<String, ServerError> {
     let blob = key
         .public_key()
         .to_bytes()
-        .map_err(|e| ServerError::Other(format!("ssh public key: {e}")))?;
+        .map_err(|e| ServerError::Other(format!("SSH 公钥：{e}")))?;
     Ok(STANDARD.encode(Sha256::digest(&blob)))
 }
 
@@ -107,15 +107,15 @@ impl ServerHost for SshServer {
         self.port = listener.local_addr()?.port();
 
         let host_key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)
-            .map_err(|e| ServerError::Other(format!("ssh host key: {e}")))?;
+            .map_err(|e| ServerError::Other(format!("SSH 主机密钥：{e}")))?;
         let fingerprint = fingerprint_base64(&host_key)?;
 
         let user = current_username();
         self.logs
-            .push(format!("SSH/SFTP server started on port {}", self.port));
-        self.logs.push(format!("host key SHA256:{fingerprint}"));
+            .push(format!("SSH/SFTP 服务器已启动，端口 {}", self.port));
+        self.logs.push(format!("主机密钥 SHA256:{fingerprint}"));
         self.logs.push(format!(
-            "connect e.g.: sftp -o StrictHostKeyChecking=no {user}@<ip> (any password)"
+            "连接示例：sftp -o StrictHostKeyChecking=no {user}@<IP>（任意密码）"
         ));
 
         let config = Arc::new(server::Config {
@@ -136,7 +136,7 @@ impl ServerHost for SshServer {
                 let rt = match rt {
                     Ok(rt) => rt,
                     Err(e) => {
-                        let _ = ready_tx.send(Err(format!("ssh runtime init failed: {e}")));
+                        let _ = ready_tx.send(Err(format!("SSH 运行时初始化失败：{e}")));
                         return;
                     }
                 };
@@ -155,7 +155,7 @@ impl ServerHost for SshServer {
                 });
 
                 if let Err(e) = result {
-                    logs.push(format!("SSH/SFTP server error: {e}"));
+                    logs.push(format!("SSH/SFTP 服务器错误：{e}"));
                 }
             })?;
 
@@ -170,7 +170,7 @@ impl ServerHost for SshServer {
                 let _ = thread.join();
                 Err(ServerError::Other(message))
             }
-            Err(_) => Err(ServerError::Other("ssh runtime init timeout".into())),
+            Err(_) => Err(ServerError::Other("SSH 运行时初始化超时".into())),
         }
     }
 
@@ -185,7 +185,7 @@ impl ServerHost for SshServer {
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
-        self.logs.push("SSH/SFTP server stopped");
+        self.logs.push("SSH/SFTP 服务器已停止");
     }
 }
 
@@ -228,7 +228,7 @@ impl server::Handler for SshHandler {
 
     async fn auth_password(&mut self, user: &str, _password: &str) -> Result<Auth, Self::Error> {
         if user_matches(&self.user, user) {
-            self.logs.push(format!("client authenticated as '{user}'"));
+            self.logs.push(format!("客户端已认证：'{user}'"));
             Ok(Auth::Accept)
         } else {
             Ok(Auth::Reject {
@@ -256,7 +256,7 @@ impl server::Handler for SshHandler {
     ) -> Result<(), Self::Error> {
         self.channels.remove(&channel);
         if self.sftp_channels.remove(&channel) {
-            self.logs.push("sftp session ended");
+            self.logs.push("SFTP 会话已结束");
         }
         Ok(())
     }
@@ -271,7 +271,7 @@ impl server::Handler for SshHandler {
             if let Some(channel) = self.channels.remove(&channel) {
                 session.channel_success(channel.id())?;
                 self.sftp_channels.insert(channel.id());
-                self.logs.push("sftp session started");
+                self.logs.push("SFTP 会话已开始");
                 russh_sftp::server::run(
                     channel.into_stream(),
                     crate::sftp_fs::SftpFsServer::new(self.root.clone()),
@@ -298,7 +298,7 @@ impl server::Handler for SshHandler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         refuse_channel(session, channel)?;
-        self.logs.push("session ended: unsupported request");
+        self.logs.push("会话结束：不支持的请求");
         Ok(())
     }
 
@@ -308,7 +308,7 @@ impl server::Handler for SshHandler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         refuse_channel(session, channel)?;
-        self.logs.push("session ended: unsupported request");
+        self.logs.push("会话结束：不支持的请求");
         Ok(())
     }
 
@@ -319,7 +319,7 @@ impl server::Handler for SshHandler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         refuse_channel(session, channel)?;
-        self.logs.push("session ended: unsupported request");
+        self.logs.push("会话结束：不支持的请求");
         Ok(())
     }
 }
@@ -384,11 +384,11 @@ mod tests {
         assert!(
             lines
                 .iter()
-                .any(|l| l.contains("SSH/SFTP server started on port")),
+                .any(|l| l.contains("SSH/SFTP 服务器已启动，端口")),
             "{lines:?}"
         );
-        assert!(lines.iter().any(|l| l.contains("host key SHA256:")), "{lines:?}");
-        assert!(lines.iter().any(|l| l == "SSH/SFTP server stopped"), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("主机密钥 SHA256:")), "{lines:?}");
+        assert!(lines.iter().any(|l| l == "SSH/SFTP 服务器已停止"), "{lines:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

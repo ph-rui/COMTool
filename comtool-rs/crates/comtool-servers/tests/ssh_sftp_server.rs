@@ -103,19 +103,19 @@ async fn ssh_sftp_roundtrip_and_auth_rules() {
     assert!(
         lines
             .iter()
-            .any(|l| l.contains("SSH/SFTP server started on port")),
+            .any(|l| l.contains("SSH/SFTP 服务器已启动，端口")),
         "{lines:?}"
     );
     assert!(
-        lines.iter().any(|l| l.contains("host key SHA256:")),
+        lines.iter().any(|l| l.contains("主机密钥 SHA256:")),
         "{lines:?}"
     );
     assert!(
-        lines.iter().any(|l| l == "sftp session started"),
+        lines.iter().any(|l| l == "SFTP 会话已开始"),
         "{lines:?}"
     );
     assert!(
-        lines.iter().any(|l| l == "SSH/SFTP server stopped"),
+        lines.iter().any(|l| l == "SSH/SFTP 服务器已停止"),
         "{lines:?}"
     );
 
