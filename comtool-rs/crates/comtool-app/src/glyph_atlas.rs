@@ -116,11 +116,18 @@ impl GlyphAtlas {
     pub fn begin_frame(&mut self, ppp: f32) {
         self.budget_left = self.frame_budget;
         self.needs_repaint = false;
-        if self.ppp != Some(ppp) {
-            self.reset();
-            self.ppp = Some(ppp);
-        } else if self.need_clear || self.used * 5 >= ATLAS_SIZE * ATLAS_SIZE * 4 {
-            self.clear_pixels();
+        match self.ppp {
+            Some(old) if old != ppp => {
+                self.reset();
+                self.ppp = Some(ppp);
+            }
+            Some(_) => {
+                if self.need_clear || self.used * 5 >= ATLAS_SIZE * ATLAS_SIZE * 4 {
+                    self.clear_pixels();
+                }
+            }
+            // 首帧只记录 ppp，不重建纹理。
+            None => self.ppp = Some(ppp),
         }
     }
 

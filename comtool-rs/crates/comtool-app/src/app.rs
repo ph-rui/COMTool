@@ -483,6 +483,10 @@ pub struct ComtoolApp {
     pub find: crate::find_ui::FindState,
     /// 语法高亮方案（全局单值，落盘 `terminal.syntaxHighlight`）。
     pub highlight_scheme: HighlightScheme,
+    /// 终端子像素位图图集；首帧绘制时创建，`COMTOOL_RS_LCD=0` 时不用。
+    glyph_atlas: Option<crate::glyph_atlas::GlyphAtlas>,
+    /// 终端子像素抗锯齿开关（`COMTOOL_RS_LCD=0` 关闭）。
+    lcd_enabled: bool,
     /// 网络扫描仪窗口是否打开。
     pub net_scan_open: bool,
     /// 端口扫描仪窗口是否打开。
@@ -632,6 +636,10 @@ impl ComtoolApp {
             term_settings_dialog: None,
             find: crate::find_ui::FindState::default(),
             highlight_scheme,
+            glyph_atlas: None,
+            lcd_enabled: std::env::var("COMTOOL_RS_LCD")
+                .map(|v| v != "0")
+                .unwrap_or(true),
             net_scan_open: false,
             port_scan_open: false,
             net_scan,
@@ -920,6 +928,10 @@ impl ComtoolApp {
         match FontSet::load_system_family_size(family, size as f32) {
             Ok(fonts) => {
                 self.fonts = fonts;
+                // 字体族/字号换了，已缓存的掩码与位图都失效。
+                if let Some(atlas) = &mut self.glyph_atlas {
+                    atlas.reset();
+                }
                 // 新字体族的 face 需要注册进 epaint，终端按族名取字才命中。
                 crate::fonts::install_ui_fonts(ctx, &self.fonts);
                 self.cfg.terminal.font_family = family.to_string();
@@ -1019,6 +1031,15 @@ impl ComtoolApp {
             thumb: self.theme.scroll_thumb,
             arrow: self.theme.scroll_arrow,
         };
+        // 图集跨标签页共用；首帧绘制时创建（`new` 没有 egui::Context）。
+        let atlas = if self.lcd_enabled {
+            Some(
+                self.glyph_atlas
+                    .get_or_insert_with(|| crate::glyph_atlas::GlyphAtlas::new(ctx)),
+            )
+        } else {
+            None
+        };
         if let Some(tab) = self.tabs.get_mut(idx) {
             let highlights = if with_find {
                 if self.find.tab_id != Some(tab.id) {
@@ -1057,6 +1078,7 @@ impl ComtoolApp {
                 &mut term_zoom,
                 &menu_state,
                 &mut menu_actions,
+                atlas,
                 scroll,
             );
         }

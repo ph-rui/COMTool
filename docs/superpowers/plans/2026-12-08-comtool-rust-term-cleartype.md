@@ -446,7 +446,7 @@ Expected: 编译失败，模块或类型未定义。
 
 - 图集纹理：`GlyphAtlas` 持有 `egui::Context` 克隆，`new` 时 `ctx.load_texture("comtool-term-lcd-atlas", ColorImage::new([ATLAS_SIZE, ATLAS_SIZE], vec![Color32::TRANSPARENT; ATLAS_SIZE*ATLAS_SIZE]), TextureOptions::NEAREST)`。
 - 分配器：`next_x`、`next_y`、`row_h`；条目间 1 px；放不下时 `next_y += row_h + 1`，`next_x = 0`；整页放不下时置 `need_clear` 并返回 `None`（本帧不再新建）。
-- `begin_frame(ppp)`：`budget_left = frame_budget`、`needs_repaint = false`；`ppp` 变化时 `reset()`；`need_clear` 或 `used >= 0.8 * ATLAS_SIZE²` 时清空像素（位图表、纹理、游标），保留掩码表与 `ppp`，并清 `need_clear`。
+- `begin_frame(ppp)`：`budget_left = frame_budget`、`needs_repaint = false`；`ppp` 变化时 `reset()`（首次调用只记录 `ppp`，不重建纹理，否则首帧纹理 id 会变）；`need_clear` 或 `used >= 0.8 * ATLAS_SIZE²` 时清空像素（位图表、纹理、游标），保留掩码表与 `ppp`，并清 `need_clear`。
 - `entry` 顺序：查位图表 → 命中返回；查掩码表（含 `None` 负缓存，存 `Option<Arc<LcdMask>>`，超过 4096 项清空）→ 预算/`need_clear` 检查 → `compose` → 分配 → `TextureHandle::set_partial(pos, image, TextureOptions::NEAREST)` → 记录并返回。
 - `reset()`：清掩码表、位图表，重建纹理，清 `used`/游标/`ppp`。
 - `pub fn needs_repaint(&self) -> bool`：本帧因预算或分配失败而返回过 `None` 时置真；`begin_frame` 清零。Task 4 用它请求重绘。
@@ -489,7 +489,7 @@ git commit -m "feat(rust): cache subpixel glyph bitmaps in an atlas"
   ```
 - `ComtoolApp` 新增字段：`glyph_atlas: Option<crate::glyph_atlas::GlyphAtlas>`、`lcd_enabled: bool`。
 
-- [ ] **Step 1: 写失败的单元测试**
+- [x] **Step 1: 写失败的单元测试**
 
 ```rust
 #[test]
@@ -555,7 +555,7 @@ fn lcd_off_emits_no_lcd_mesh() { /* 见 Step 2 */ }
 
 测试模块的 `use super::{...}` 需加入 `find_highlight_bg, push_glyph_quad`。
 
-- [ ] **Step 2: 补绘制路径测试**
+- [x] **Step 2: 补绘制路径测试**
 
 复用 `repeated_key_events_are_each_sent` 的构造代码，先 `tab.term.write(b"ABC")`，再把 `draw_term` 调用改为带 `atlas` 参数。新增两个测试：
 
@@ -575,12 +575,12 @@ fn lcd_off_emits_no_lcd_mesh() {
 
 `atlas.texture_id()` 在 `lcd = None` 的那次运行没有意义；先创建 atlas 取 id，关闭那次传入 `None`，然后只按“不存在该 id 的 Mesh”断言。
 
-- [ ] **Step 3: 运行测试确认失败**
+- [x] **Step 3: 运行测试确认失败**
 
 Run: `cargo test -p comtool-app term_view --offline`
 Expected: 编译失败，`push_glyph_quad` / `find_highlight_bg` 不存在或参数不匹配。
 
-- [ ] **Step 4: 实现 `push_glyph_quad` 与高亮背景**
+- [x] **Step 4: 实现 `push_glyph_quad` 与高亮背景**
 
 ```rust
 fn push_glyph_quad(mesh: &mut egui::Mesh, entry: &AtlasEntry, pen: egui::Pos2, ppp: f32) {
@@ -596,7 +596,7 @@ fn push_glyph_quad(mesh: &mut egui::Mesh, entry: &AtlasEntry, pen: egui::Pos2, p
 
 `find_highlight_bg`：对 `rows` 中 `row == row && col in start..end` 的条目返回 `current`/`hit` 打包成 `0xRRGGBB`；否则 `None`。
 
-- [ ] **Step 5: 替换字形绘制**
+- [x] **Step 5: 替换字形绘制**
 
 在 `draw_term` 第 5 步：
 
@@ -622,7 +622,7 @@ fn push_glyph_quad(mesh: &mut egui::Mesh, entry: &AtlasEntry, pen: egui::Pos2, p
 7. `atlas` 为 `Some` 且 `atlas.needs_repaint()` 时调用 `ctx.request_repaint()`。
 8. 光标绘制不变，保持在最后。
 
-- [ ] **Step 6: App 接线**
+- [x] **Step 6: App 接线**
 
 - `new()`：`glyph_atlas: None`；`lcd_enabled: std::env::var("COMTOOL_RS_LCD").map(|v| v != "0").unwrap_or(true)`。
 - `draw_tab_terminal`：在 `if let Some(tab) = self.tabs.get_mut(idx)` 之前：
@@ -634,12 +634,12 @@ fn push_glyph_quad(mesh: &mut egui::Mesh, entry: &AtlasEntry, pen: egui::Pos2, p
   调用处传 `atlas`。
 - `apply_terminal_font`：`self.fonts = fonts;` 之后 `if let Some(atlas) = &mut self.glyph_atlas { atlas.reset(); }`。
 
-- [ ] **Step 7: 运行测试确认通过**
+- [x] **Step 7: 运行测试确认通过**
 
 Run: `cargo test -p comtool-app --offline`
 Expected: 全部通过；关闭路径与开启路径各有一条 Mesh 断言通过。
 
-- [ ] **Step 8: 全量门禁与提交**
+- [x] **Step 8: 全量门禁与提交**
 
 ```bash
 cargo test --workspace --offline

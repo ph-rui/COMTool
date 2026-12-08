@@ -14,6 +14,7 @@
 use comtool_core::macros::MacroRecorder;
 use comtool_term::{FontSet, Key, Modifiers, RasterMetrics, build_frame};
 
+use crate::glyph_atlas::{AtlasEntry, GlyphKey};
 use crate::macro_ui::{now_ms, record_key_name, text_is_recordable};
 use crate::tabs::{Selection, Tab};
 
@@ -39,6 +40,36 @@ pub fn raster_metrics(fonts: &FontSet) -> RasterMetrics {
 /// CJK 只按 `CjkOffset` 的 dy 做单元格内居中。
 fn glyph_origin_y(row_top: f32, baseline_px: f32, dy: f32, galley_baseline: f32) -> f32 {
     row_top + baseline_px + dy - galley_baseline
+}
+
+/// 把图集条目落成落在整数设备像素上的纹理四边形。
+fn push_glyph_quad(mesh: &mut egui::Mesh, entry: &AtlasEntry, pen: egui::Pos2, ppp: f32) {
+    let x = (pen.x * ppp).floor() + entry.offset_px[0] as f32;
+    let y = (pen.y * ppp).floor() + entry.offset_px[1] as f32;
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(x / ppp, y / ppp),
+        egui::vec2(
+            entry.size_px[0] as f32 / ppp,
+            entry.size_px[1] as f32 / ppp,
+        ),
+    );
+    mesh.add_rect_with_uv(rect, entry.uv, egui::Color32::WHITE);
+}
+
+/// 字形所在查找命中行的底色；无命中返回 `None`（用单元格底色）。
+fn find_highlight_bg(
+    row: u16,
+    col: u16,
+    rows: &[(u16, u16, u16, bool)],
+    hit: egui::Color32,
+    current: egui::Color32,
+) -> Option<u32> {
+    rows.iter()
+        .find(|(r, start, end, _)| *r == row && col >= *start && col < *end)
+        .map(|(_, _, _, is_current)| {
+            let c = if *is_current { current } else { hit };
+            ((c.r() as u32) << 16) | ((c.g() as u32) << 8) | c.b() as u32
+        })
 }
 
 fn egui_mods(m: &egui::Modifiers) -> Modifiers {
@@ -218,6 +249,7 @@ pub fn draw_term(
     zoom: &mut Option<i32>,
     menu_state: &crate::term_menu::State,
     menu_actions: &mut Vec<crate::term_menu::Action>,
+    atlas: Option<&mut crate::glyph_atlas::GlyphAtlas>,
     scroll: ScrollStyle,
 ) {
     let m = raster_metrics(fonts);
@@ -411,6 +443,9 @@ pub fn draw_term(
     }
 
     // 5) 字形（字体族名与 CJK 回退由 FontSet 选定；行高=字号，基线对齐自检）
+    //
+    // 子像素路径：按设备像素整点落四边形，小数部分作为掩码相位；位图查图集。
+    // 无轮廓字形、图集满或本帧预算用尽时进 overlay，走原有 galley 路径。
     let font_ids: Vec<(u64, egui::FontId)> = fonts
         .all_keys()
         .iter()
@@ -421,6 +456,32 @@ pub fn draw_term(
             )
         })
         .collect();
+    let font_keys: Vec<(u64, comtool_term::FontKey)> =
+        fonts.all_keys().iter().map(|k| (k.id, **k)).collect();
+    let ppp = ctx.pixels_per_point();
+    let mut atlas = atlas;
+    if let Some(a) = atlas.as_deref_mut() {
+        a.begin_frame(ppp);
+    }
+    let tex_id = atlas.as_deref().map(|a| a.texture_id());
+    let mut mesh: Option<egui::Mesh> = None;
+
+    enum Overlay {
+        Text {
+            fid: egui::FontId,
+            ch: char,
+            color: egui::Color32,
+            row_top: egui::Pos2,
+            dy: f32,
+        },
+        Underline {
+            a: egui::Pos2,
+            b: egui::Pos2,
+            color: egui::Color32,
+        },
+    }
+    let mut overlay: Vec<Overlay> = Vec::new();
+
     for g in &frame.glyphs {
         let fid = font_ids
             .iter()
@@ -438,35 +499,88 @@ pub fn draw_term(
             g.fg
         };
         let color = u32_to_color32(fg);
-        // 先排版再落字：共享基线需要该 face 的 galley 基线（含 epaint 取整）。
-        let galley = painter.layout_no_wrap(g.ch.to_string(), fid, color);
-        let galley_baseline = galley
-            .rows
-            .first()
-            .and_then(|row| row.glyphs.first())
-            .map(|gl| gl.pos.y)
-            .unwrap_or(0.0);
-        let pos = egui::pos2(
+        let bg = find_highlight_bg(
+            g.row,
+            g.col,
+            highlights.rows,
+            highlights.hit,
+            highlights.current,
+        )
+        .unwrap_or(g.bg);
+        let pen = egui::pos2(
             ox + g.col as f32 * m.char_w,
-            glyph_origin_y(
-                oy + g.row as f32 * m.char_h,
-                m.baseline_px,
-                g.dy,
-                galley_baseline,
-            ),
+            oy + g.row as f32 * m.char_h + m.baseline_px + g.dy,
         );
-        painter.galley(pos, galley, color);
+
+        let mut placed = false;
+        if let (Some(a), Some(tex)) = (atlas.as_deref_mut(), tex_id)
+            && let Some((_, font_key)) = font_keys.iter().find(|(id, _)| *id == g.font)
+        {
+            let dev = egui::pos2(pen.x * ppp, pen.y * ppp);
+            let phase = (dev.x - dev.x.floor(), dev.y - dev.y.floor());
+            let gkey = GlyphKey::new(g.font, g.ch, m.size_px * ppp, phase);
+            if let Some(entry) = a.entry(gkey, fonts.font_ref(font_key), fg, bg) {
+                let m = mesh.get_or_insert_with(|| egui::Mesh::with_texture(tex));
+                push_glyph_quad(m, &entry, pen, ppp);
+                placed = true;
+            }
+        }
+        if !placed {
+            overlay.push(Overlay::Text {
+                fid,
+                ch: g.ch,
+                color,
+                row_top: egui::pos2(ox + g.col as f32 * m.char_w, oy + g.row as f32 * m.char_h),
+                dy: g.dy,
+            });
+        }
         if g.underline {
             // 下划线贴近基线，宽度略小于格宽，与 CPU 光栅的 1px 线一致。
             let uy = oy + (g.row as f32 + 1.0) * m.char_h - 1.5;
-            painter.line_segment(
-                [
-                    egui::pos2(ox + g.col as f32 * m.char_w, uy),
-                    egui::pos2(ox + (g.col as f32 + 0.9) * m.char_w, uy),
-                ],
-                egui::Stroke::new(1.0, u32_to_color32(fg)),
-            );
+            overlay.push(Overlay::Underline {
+                a: egui::pos2(ox + g.col as f32 * m.char_w, uy),
+                b: egui::pos2(ox + (g.col as f32 + 0.9) * m.char_w, uy),
+                color,
+            });
         }
+    }
+
+    // 先提交整张图集 Mesh，再按原顺序补回退字形与下划线。
+    if let Some(mesh) = mesh {
+        painter.add(egui::Shape::mesh(mesh));
+    }
+    for item in overlay {
+        match item {
+            Overlay::Text {
+                fid,
+                ch,
+                color,
+                row_top,
+                dy,
+            } => {
+                // 先排版再落字：共享基线需要该 face 的 galley 基线（含 epaint 取整）。
+                let galley = painter.layout_no_wrap(ch.to_string(), fid, color);
+                let galley_baseline = galley
+                    .rows
+                    .first()
+                    .and_then(|row| row.glyphs.first())
+                    .map(|gl| gl.pos.y)
+                    .unwrap_or(0.0);
+                let pos = egui::pos2(
+                    row_top.x,
+                    glyph_origin_y(row_top.y, m.baseline_px, dy, galley_baseline),
+                );
+                painter.galley(pos, galley, color);
+            }
+            Overlay::Underline { a, b, color } => {
+                painter.line_segment([a, b], egui::Stroke::new(1.0, color));
+            }
+        }
+    }
+    if let Some(a) = atlas.as_deref()
+        && a.needs_repaint()
+    {
+        ctx.request_repaint();
     }
 
     // 6) 光标（1px 描边，与 CPU 光栅一致，避免块状光标污染测量）
@@ -777,8 +891,160 @@ fn draw_scrollbar(ui: &mut egui::Ui, tab: &mut Tab, rect: egui::Rect, style: Scr
 #[cfg(test)]
 mod tests {
     use super::{
-        Highlights, ScrollHold, ScrollStyle, ScrollZone, draw_term, glyph_origin_y, wheel_lines,
+        Highlights, ScrollHold, ScrollStyle, ScrollZone, draw_term, find_highlight_bg,
+        glyph_origin_y, push_glyph_quad, wheel_lines,
     };
+
+    fn run_draw(
+        ctx: &egui::Context,
+        mut atlas: Option<&mut crate::glyph_atlas::GlyphAtlas>,
+    ) -> egui::FullOutput {
+        use crate::tabs::Tab;
+        use egui::{Pos2, RawInput, Rect, vec2};
+
+        let fonts = comtool_term::FontSet::load_system().expect("字体加载失败");
+        let mut tab = Tab::new(
+            1,
+            "t",
+            40,
+            10,
+            1000,
+            comtool_term::HighlightScheme::Default,
+        );
+        tab.term.write(b"ABC");
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))),
+            ..Default::default()
+        };
+        let highlights = Highlights {
+            rows: &[],
+            hit: egui::Color32::YELLOW,
+            current: egui::Color32::RED,
+        };
+        let menu = crate::term_menu::State {
+            has_selection: false,
+            live: true,
+            zmodem_active: false,
+            macro_count: 0,
+            can_record: false,
+            session_kind: None,
+            has_tab: true,
+            recording_output: false,
+            scheme: comtool_term::HighlightScheme::Default,
+            encoding: "UTF-8".into(),
+            read_only: false,
+        };
+        let mut actions = Vec::new();
+        let mut zoom = None;
+        let style = ScrollStyle {
+            track: egui::Color32::LIGHT_GRAY,
+            thumb: egui::Color32::GRAY,
+            arrow: egui::Color32::BLACK,
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            draw_term(
+                ctx,
+                ui,
+                &mut tab,
+                &fonts,
+                true,
+                &highlights,
+                None,
+                &mut zoom,
+                &menu,
+                &mut actions,
+                atlas.as_deref_mut(),
+                style,
+            );
+        });
+        output.textures_delta.clear();
+        output
+    }
+
+    #[test]
+    fn quad_lands_on_integer_device_pixels() {
+        let mut mesh = egui::Mesh::with_texture(egui::TextureId::User(0));
+        let entry = crate::glyph_atlas::AtlasEntry {
+            uv: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(0.5, 0.5)),
+            size_px: [8, 12],
+            offset_px: [-1, 3],
+        };
+        push_glyph_quad(&mut mesh, &entry, egui::pos2(10.4, 20.7), 1.0);
+        let r = egui::Rect::from_min_max(egui::pos2(9.0, 23.0), egui::pos2(17.0, 35.0));
+        for v in &mesh.vertices {
+            assert!(r.expand(1e-4).contains(v.pos), "顶点 {:?} 应在 {r:?}", v.pos);
+        }
+        assert_eq!(mesh.vertices[0].uv, egui::pos2(0.0, 0.0));
+    }
+
+    #[test]
+    fn quad_maps_device_pixels_to_logical_points() {
+        let mut mesh = egui::Mesh::with_texture(egui::TextureId::User(0));
+        let entry = crate::glyph_atlas::AtlasEntry {
+            uv: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            size_px: [8, 12],
+            offset_px: [-1, 3],
+        };
+        push_glyph_quad(&mut mesh, &entry, egui::pos2(10.4, 20.7), 1.25);
+        let r = egui::Rect::from_min_max(egui::pos2(9.6, 22.4), egui::pos2(16.0, 32.0));
+        for v in &mesh.vertices {
+            assert!(r.expand(1e-4).contains(v.pos), "顶点 {:?} 应在 {r:?}", v.pos);
+        }
+    }
+
+    #[test]
+    fn quad_keeps_overhanging_ink() {
+        let mut mesh = egui::Mesh::with_texture(egui::TextureId::User(0));
+        let entry = crate::glyph_atlas::AtlasEntry {
+            uv: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            size_px: [10, 12],
+            offset_px: [-3, 0],
+        };
+        push_glyph_quad(&mut mesh, &entry, egui::pos2(10.0, 20.0), 1.0);
+        let min_x = mesh.vertices.iter().map(|v| v.pos.x).fold(f32::INFINITY, f32::min);
+        let max_x = mesh
+            .vertices
+            .iter()
+            .map(|v| v.pos.x)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert_eq!(min_x, 7.0, "负偏移不得被裁剪");
+        assert_eq!(max_x, 17.0);
+    }
+
+    #[test]
+    fn find_highlight_bg_wins_over_cell_bg() {
+        let rows = [(3u16, 4u16, 8u16, false), (5, 0, 2, true)];
+        let hit = egui::Color32::from_rgb(0xff, 0xf3, 0xb0);
+        let cur = egui::Color32::from_rgb(0xff, 0xb7, 0x4d);
+        assert_eq!(find_highlight_bg(3, 5, &rows, hit, cur), Some(0xfff3b0));
+        assert_eq!(find_highlight_bg(3, 9, &rows, hit, cur), None);
+        assert_eq!(find_highlight_bg(5, 1, &rows, hit, cur), Some(0xffb74d));
+        assert_eq!(find_highlight_bg(4, 1, &rows, hit, cur), None);
+    }
+
+    #[test]
+    fn lcd_on_emits_a_textured_mesh() {
+        let ctx = egui::Context::default();
+        let mut atlas = crate::glyph_atlas::GlyphAtlas::new(&ctx);
+        let id = atlas.texture_id();
+        let output = run_draw(&ctx, Some(&mut atlas));
+        let found = output.shapes.iter().any(|cs| {
+            matches!(&cs.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == id)
+        });
+        assert!(found, "子像素路径应提交一张图集 Mesh");
+    }
+
+    #[test]
+    fn lcd_off_emits_no_lcd_mesh() {
+        let ctx = egui::Context::default();
+        let atlas = crate::glyph_atlas::GlyphAtlas::new(&ctx);
+        let id = atlas.texture_id();
+        let output = run_draw(&ctx, None);
+        let found = output.shapes.iter().any(|cs| {
+            matches!(&cs.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == id)
+        });
+        assert!(!found, "关闭开关时不得出现图集 Mesh");
+    }
 
     /// 中英混排同一行：拉丁与 CJK 必须落到同一条基线
     /// `row_top + baseline_px + dy`，而不是各自 face 的 ascent。
@@ -984,6 +1250,7 @@ mod tests {
                 &mut zoom,
                 &menu,
                 &mut actions,
+                None,
                 style,
             );
         });
