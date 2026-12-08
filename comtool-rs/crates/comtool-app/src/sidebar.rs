@@ -1021,11 +1021,13 @@ fn draw_macros(app: &mut ComtoolApp, ui: &mut egui::Ui) {
                                 egui::Color32::from_rgb(0x9e, 0x9e, 0x9e),
                             );
                         }
-                        if row_resp.clicked() || row_resp.secondary_clicked() {
+                        // C# `OnMacroRowTapped`：单击执行（MobaXterm 行为），
+                        // 右键只选中并打开上下文菜单。
+                        if row_resp.clicked() {
                             app.macro_selected = Some(i);
-                        }
-                        if row_resp.double_clicked() {
                             app.start_macro(i);
+                        } else if row_resp.secondary_clicked() {
+                            app.macro_selected = Some(i);
                         }
                         row_resp.context_menu(|ui| {
                             let label = app.macros[i].name.clone();

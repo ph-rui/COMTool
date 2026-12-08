@@ -552,20 +552,20 @@ git commit -m "docs(rust): record terminal responsiveness fixes"
   各类对话框风格不统一。新增 `dialog.rs`，统一 1px 边框、35px 自绘标题栏、关闭叉与
   「12px 图标 + 6px + 12px 文字」按钮，15 个对话框全部迁移，`egui::Window` 调用清零；
   宏消息框按钮底部居中 96×30，编辑器与终端类对话框右下 80×30，事件日志右下 88×30。
-  顶部 `Ctrl+Space` 宏弹出列表改为单击选中、双击执行（Enter 仍执行）。本机 53 个目标、
-  706 项测试与 `cargo clippy --workspace --all-targets -- -D warnings` 全绿；VM release
+  顶部 `Ctrl+Space` 宏弹出列表与侧栏宏列表为单击执行（初版误按双击实现，同日修正；
+  Enter 仍执行，右键只选中）。本机 53 个目标、706 项测试与
+  `cargo clippy --workspace --all-targets -- -D warnings` 全绿；VM release
   构建 36,529,664 B（2026-12-08 15:24:14，SHA-256
   `F7CB0CF8BFDC68E63C9DEF2E555FEF3A198489AAF763527AD4A6AE51E74E955A`），部署为
   `perf-app.exe` 与 `comtool-app.exe`；采集 13 张 1024×716 对话框截图。截图钩子新增
   `COMTOOL_RS_DEMO_MACRO_NAME`、`COMTOOL_RS_DEMO_MACRO_DELETE`、
   `COMTOOL_RS_DEMO_MACRO_INFO`、`COMTOOL_RS_DEMO_EVENT_LOG`、`COMTOOL_RS_DEMO_ERROR`、
   `COMTOOL_RS_DEMO_TITLE`。
-- 追加一轮（2026-12-08，宏双击复核）：新增 `COMTOOL_RS_DEMO_MACRO_POPUP` 截图钩子与
-  `macro_popup_runs_only_on_double_click` 回归测试。VM 上对宏行单击一次后截图与未点击
-  版本逐字节相同，弹层保持打开、终端无输出；双击后弹层关闭，终端输出 ping 命令与结果，
-  确认单击只选中、双击才执行。本机 53 个目标、707 项测试与
-  `cargo clippy --workspace --all-targets -- -D warnings` 全绿；VM release 构建
-  36,529,664 B（2026-12-08 15:33:38，SHA-256
-  `DA6BB3175D7E5C3088B041D1A6F69F36FC8A1141463A37869DA03A0CB4083529`），部署为
-  `perf-app.exe` 与 `comtool-app.exe`；采集 `shot-macro-popup.png`、`shot-popup-single.png`
-  与 `shot-popup-double.png`（均 1024×716）。
+- 追加一轮（2026-12-08，宏单击执行修正）：用户澄清宏列表应单击执行，此前按双击实现有误。
+  弹层与侧栏宏列表改为单击执行，与 C# `OnMacroPopupRowClick`、`OnMacroRowTapped` 一致，
+  右键仍只选中；回归测试改为 `macro_popup_runs_on_single_click`。本机 53 个目标、
+  707 项测试与 `cargo clippy --workspace --all-targets -- -D warnings` 全绿；VM release
+  构建 36,530,688 B（2026-12-08 16:01:32，SHA-256
+  `9307DE7B2676D1053705D96EC3C5F0A136870A1B05D5F3D6E1EC201E590A5503`），部署为
+  `perf-app.exe` 与 `comtool-app.exe`；采集 `shot-macro-popup.png`、`shot-popup-single.png`、
+  `shot-macros-tab.png` 与 `shot-sidebar-single.png`（均 1024×716）。

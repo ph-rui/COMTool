@@ -426,13 +426,9 @@ pub fn draw_macro_popup(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) {
                             })
                             .response
                             .interact(egui::Sense::click());
-                        // 与侧栏宏列表一致：单击只选中，双击才执行（Enter 仍可执行）。
-                        if resp.clicked()
-                            && let Some(popup) = app.macro_popup.as_mut()
-                        {
-                            popup.selected = i;
-                        }
-                        if resp.double_clicked() {
+                        // 与侧栏宏列表、C# `OnMacroPopupRowClick` 一致：单击即执行
+                        // （MobaXterm 行为），Enter 仍执行当前键盘选中项。
+                        if resp.clicked() {
                             clicked = Some(i);
                         }
                     }
