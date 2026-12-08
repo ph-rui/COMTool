@@ -656,12 +656,12 @@ git commit -m "feat(rust): render terminal glyphs with subpixel masks"
 - Modify: `docs/superpowers/plans/2026-12-08-comtool-rust-term-cleartype.md`（勾选）
 - Modify（保持未跟踪，不提交）：`docs/superpowers/plans/2026-12-03-comtool-rust-ui-native-fix-report.md`
 
-- [ ] **Step 1: 本机数值自检**
+- [x] **Step 1: 本机数值自检**
 
 Run: `cd comtool-rs && cargo run -p comtool-app --offline --release -- --selftest-lcd`
 Expected: 写出 `lcd-cjk.png`，打印 `char_w`、`char_h`、`baseline`、`size`；有 Consolas 时打印 MAE ≤ 18、彩边符号一致率 ≥ 0.85。
 
-- [ ] **Step 2: VM 数值与图形验收**
+- [x] **Step 2: VM 数值与图形验收**
 
 在 VM（`172.16.66.163`，会话 2）运行同一命令，记录输出的数值与 PNG；再启动应用，用 `COMTOOL_RS_SHOT_DIR` 截图：
 
@@ -671,11 +671,11 @@ Expected: 写出 `lcd-cjk.png`，打印 `char_w`、`char_h`、`baseline`、`size
 
 VM 上只结束本次启动的 PID，不触碰用户进程。
 
-- [ ] **Step 3: 回填报告**
+- [x] **Step 3: 回填报告**
 
 在未跟踪报告的对应小节记录：命令、字体几何、MAE/彩边数值、截图路径、缩放检查结论；没有实测的项写“待实测”，不写推断。
 
-- [ ] **Step 4: 提交计划勾选**
+- [x] **Step 4: 提交计划勾选**
 
 ```bash
 git add docs/superpowers/plans/2026-12-08-comtool-rust-term-cleartype.md
