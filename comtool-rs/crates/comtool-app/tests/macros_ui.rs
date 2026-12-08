@@ -544,3 +544,74 @@ fn closing_recorded_tab_stops_and_offers_save() {
     assert!(!app.is_recording(), "关闭录制目标 tab 必须停止录制");
     assert!(app.macro_name_dialog.is_some(), "停止后应进入命名保存");
 }
+
+#[test]
+fn macro_popup_runs_only_on_double_click() {
+    // 用户要求：顶部 Ctrl+Space 宏弹层单击只选中，双击才执行（Enter 仍执行）。
+    use egui::{Event, PointerButton, Pos2, RawInput, Rect, vec2};
+
+    let (mut app, _) = app("popup-dblclick", "{}");
+    app.new_tab_plain("t");
+    app.add_macro(
+        "one",
+        vec![MacroStep::Text {
+            text: "x".into(),
+            key_delay_ms: 0,
+        }],
+        None,
+    );
+    let ctx = egui::Context::default();
+    comtool_app::fonts::install_ui_fonts(
+        &ctx,
+        &comtool_term::FontSet::load_system().expect("字体加载失败"),
+    );
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(1024.0, 716.0));
+    // 弹层居中，只有一行宏时该行大致落在屏幕中心。
+    let pos = screen.center();
+    let draw = |app: &mut comtool_app::app::ComtoolApp, events: Vec<Event>, time: f64| {
+        let input = RawInput {
+            screen_rect: Some(screen),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            comtool_app::macro_ui::draw_macro_popup(app, ui.ctx());
+        });
+        output.textures_delta.clear();
+    };
+    let press = || {
+        vec![Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        }]
+    };
+    let release = || {
+        vec![Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        }]
+    };
+
+    app.macro_popup = Some(MacroPopup::default());
+    draw(&mut app, vec![Event::PointerMoved(pos)], 1.0);
+    draw(&mut app, press(), 1.1);
+    draw(&mut app, release(), 1.2);
+    assert!(app.macro_popup.is_some(), "单击后弹层应保持打开");
+    assert!(
+        app.macro_execution.is_none(),
+        "单击只选中，不应执行宏（当前要求双击执行）"
+    );
+
+    // 拉开时间间隔，避免与上一次点击合并成双击。
+    draw(&mut app, press(), 2.0);
+    draw(&mut app, release(), 2.05);
+    draw(&mut app, press(), 2.1);
+    draw(&mut app, release(), 2.15);
+    assert!(app.macro_popup.is_none(), "双击执行后弹层关闭");
+    assert!(app.macro_execution.is_some(), "双击应启动宏回放");
+}

@@ -560,3 +560,12 @@ git commit -m "docs(rust): record terminal responsiveness fixes"
   `COMTOOL_RS_DEMO_MACRO_NAME`、`COMTOOL_RS_DEMO_MACRO_DELETE`、
   `COMTOOL_RS_DEMO_MACRO_INFO`、`COMTOOL_RS_DEMO_EVENT_LOG`、`COMTOOL_RS_DEMO_ERROR`、
   `COMTOOL_RS_DEMO_TITLE`。
+- 追加一轮（2026-12-08，宏双击复核）：新增 `COMTOOL_RS_DEMO_MACRO_POPUP` 截图钩子与
+  `macro_popup_runs_only_on_double_click` 回归测试。VM 上对宏行单击一次后截图与未点击
+  版本逐字节相同，弹层保持打开、终端无输出；双击后弹层关闭，终端输出 ping 命令与结果，
+  确认单击只选中、双击才执行。本机 53 个目标、707 项测试与
+  `cargo clippy --workspace --all-targets -- -D warnings` 全绿；VM release 构建
+  36,529,664 B（2026-12-08 15:33:38，SHA-256
+  `DA6BB3175D7E5C3088B041D1A6F69F36FC8A1141463A37869DA03A0CB4083529`），部署为
+  `perf-app.exe` 与 `comtool-app.exe`；采集 `shot-macro-popup.png`、`shot-popup-single.png`
+  与 `shot-popup-double.png`（均 1024×716）。

@@ -4083,6 +4083,12 @@ impl ComtoolApp {
                     ed.step_editor = Some(crate::macro_ui::StepEditor::new(Some(&step), 0));
                 }
             }
+            // COMTOOL_RS_DEMO_MACRO_POPUP=1：首帧打开 Ctrl+Space 宏弹层（截图验收用）。
+            if std::env::var("COMTOOL_RS_DEMO_MACRO_POPUP").is_ok_and(|v| v.trim() == "1")
+                && !self.macros.is_empty()
+            {
+                self.macro_popup = Some(crate::macro_ui::MacroPopup::default());
+            }
             // 宏命名/删除/提示、事件日志、错误框、终端标题：截图验收钩子。
             if std::env::var("COMTOOL_RS_DEMO_MACRO_NAME").is_ok_and(|v| v.trim() == "1")
                 && !self.macros.is_empty()
