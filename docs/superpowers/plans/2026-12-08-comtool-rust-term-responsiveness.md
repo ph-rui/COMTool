@@ -487,3 +487,15 @@ git commit -m "docs(rust): record terminal responsiveness fixes"
   - 余量累积与单帧 4 行上限仍由单测覆盖：Windows 鼠标注入只产生 `Line` 单位，
     无法产生触控板的像素增量；本次注入未人为制造卡顿帧。取证文件与 SHA-256 见
     报告 §3 T46–T48 与 §5.4。
+- 追加一轮（2026-12-08，用户反馈三项）：
+  - 底部状态栏：删除常驻 34px 面板与「已连接」文案，仅在有远程监控快照时绘制
+    监控分段；ZMODEM 进度改为终端右下角浮层。VM 上 TCP 页签终端内容延伸到客户区
+    底边（`shot-nobar.png`），串口 COM210 同样贴底（`shot-com210.png`）。
+  - 输入回底：`send_key`/`send_text` 发送后 `scroll_to_offset(0)`；单测
+    `send_text_returns_to_latest_after_scrolling_back`、
+    `send_enter_returns_to_latest_after_scrolling_back` 覆盖。VM 点击滚动条上箭头
+    5 次后按 Enter，视图回到底部（`shot-clickenter.png`）。
+  - 串口写延迟：读写 `try_clone()` 拆分句柄、`Break` 入写队列、数据驱动重绘
+    改为 16 ms 上限。Linux pty 灌流下 100 次写入 p50 68.9 µs、p95 99.3 µs；
+    VM TCP 灌流下界面消息泵延迟 p50 由 5–6 ms 降至 0–1 ms。Windows 实机串口
+    高流量表现待用户复测。
