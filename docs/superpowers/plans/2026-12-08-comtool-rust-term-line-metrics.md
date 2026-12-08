@@ -1,6 +1,6 @@
 # 终端行高与基线对齐 C# 度量
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax.
 
 **Goal:** 把 Rust 终端的行高与基线改成与 C# `FormattedText` 相同的值，消除同尺寸下 14 % 更密的行距。
 
@@ -57,7 +57,7 @@
 - Produces: `FontMetrics::baseline_px: f32`（行顶到基线）、`FontMetrics::line_height_px: f32`（含 lineGap）。
 - Produces: `fn line_metrics(size_px: f32, ascent_px: f32, descent_px: f32, line_gap_px: f32) -> (f32, f32)`，返回 `(line_height_px, baseline_px)`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `fontmap.rs` 测试模块新增：
 
@@ -72,12 +72,12 @@ fn consolas_metrics_match_csharp_formatted_text() {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p comtool-term consolas_metrics_match_csharp_formatted_text`
 Expected: 编译失败（`line_metrics` 未定义）。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `fontmap.rs` 新增结构字段与纯函数：
 
@@ -106,12 +106,12 @@ fn line_metrics(size_px: f32, ascent_px: f32, descent_px: f32, line_gap_px: f32)
 `term_view.rs` 的 `FontId::new(m.char_h, …)` 改为 `FontId::new(m.size_px, …)`，模块注释同步改为
 “行高 = ascent+descent+lineGap，字形按 size_px 落字”。
 
-- [ ] **Step 4: 全量检查**
+- [x] **Step 4: 全量检查**
 
 Run: `export PATH="$HOME/.cargo/bin:$PATH" && cargo test --workspace --offline && cargo clippy --workspace --all-targets --offline -- -D warnings`
 Expected: 全部通过，无告警。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add comtool-rs/crates
@@ -124,25 +124,37 @@ git commit -m "fix(rust): include the line gap in terminal row metrics"
 - Modify: `docs/superpowers/plans/2026-12-03-comtool-rust-ui-native-fix-report.md`（未跟踪，不提交；§6 与 §7 第 3 条）
 - Modify: `docs/superpowers/plans/2026-12-08-comtool-rust-term-line-metrics.md`（本文件「结果」）
 
-- [ ] **Step 1: 构建并部署**
+- [x] **Step 1: 构建并部署**
 
 Run: `python3 /tmp/opencode/build_perf.py`
 Expected: `build rc=0`，`perf-app.exe` 部署成功。
 
-- [ ] **Step 2: 自检对照**
+- [x] **Step 2: 自检对照**
 
 在 VM 会话 2 运行 `perf-app.exe --selftest-replay-raw4` 与 `--selftest-smoke`，取回日志。
 Expected: `char_h=16.978 baseline=12.008`；`raw4` 的 CJK 顶/底差与 C# `cs-r72.log` 的
 `1..14` / `2..11` 相差不超过 1 px。
 
-- [ ] **Step 3: 截图对照**
+- [x] **Step 3: 截图对照**
 
 用与并行截图相同的字号 14.5 运行，截终端区域，测量行距（应为 16.978 px）与可见行数
 （同高窗口 52 行），确认无裁切、无重叠。
 
-- [ ] **Step 4: 提交文档**
+- [x] **Step 4: 提交文档**
 
 ```bash
 git add docs/superpowers/plans/2026-12-08-comtool-rust-term-line-metrics.md
 git commit -m "docs(rust): record terminal line metric parity with C#"
 ```
+
+## 4. 结果
+
+- 提交 `bca2c2a`：`FontMetrics` 增加 `baseline_px`，行高改为 ascent + descent + lineGap，
+  基线为 ascent + lineGap/2；`raster_metrics` 与三个自检调用点改用新基线，绘制层
+  `FontId` 改用 `size_px`。本机 53 个目标、682 项通过，`clippy -D warnings` 无告警。
+- VM release 36,402,176 B。`--selftest-smoke` 与 `--selftest-replay-raw4` 输出
+  `char_w=7.972 char_h=16.978 baseline=12.008 size=14.5`；raw4 混排行 CJK 顶差 −1、
+  底差 +3，与 C# `--selftest-r72` 的 −1/+3 相同。
+- GUI 截图 `shots-metric1/shot-0021.png`（1000×700）：可见 33 行、行距 17 px；
+  同内容行（0380、0399）的墨迹范围与像素数与修复前一致，字形未放大。
+- 灰度抗锯齿管线未改动：与 C# ClearType 的锐度差异仍在，已记入报告 §6/§7。
