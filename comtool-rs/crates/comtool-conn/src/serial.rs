@@ -5,6 +5,10 @@
 //!   同值；serialport 4.x 不支持 Mark/Space 奇偶与 1.5 停止位 → 报错，
 //!   DSR/DTR 流控按 C# 惯例映射为 None 中性档）；
 //! - DTR/RTS 开串后按 config 设置（pty 无调制解调线，错误忽略）；
+//! - 读写各持一个 `try_clone()` 句柄，稳态不共用端口锁。此前读线程在
+//!   100ms 读超时窗口内一直持锁，写线程（按键）只能排队；输出越密，按键
+//!   越容易被压后。克隆句柄在 Windows 走 `DuplicateHandle`，在 Unix 走
+//!   `F_DUPFD_CLOEXEC`，两端都支持。
 //! - 断连检测：读超时返回 Ok(0) 会阻塞满 100ms，而 EOF（pty 主端断开）立即
 //!   返回 —— 连续 2 次 <20ms 的 Ok(0) 判为 EOF → Closed；读 Err → Closed；
 //!   Windows 真实口拔出表现为读 Err。
@@ -13,6 +17,7 @@
 //!   egui 帧循环停摆、Windows 判为「未响应」。写线程阻塞只影响自己，
 //!   按键/paste 立即入队返回。写失败按 C# `SendToPtyAsync` 的 `catch` 语义
 //!   处理：超时丢弃本包并记一次日志，其余错误置 Closed。
+//! - Break 也交给写线程执行（拉高、250ms、拉低），UI 线程不再为此挂起。
 
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -32,9 +37,8 @@ const ST_CLOSED: u8 = 2;
 const READ_CHUNK: usize = 4096;
 const READ_TIMEOUT_MS: u64 = 100;
 const EOF_FAST_MS: u64 = 20;
-/// `close()` 等端口的锁上限：读线程一次持锁不超过 `READ_TIMEOUT_MS`
-/// （驱动卡死时不保证），UI 线程不能无限等。
-const CLOSE_LOCK_WAIT_MS: u64 = 150;
+/// 硬件 Break 的保持时长（C# `SendBreakAsync` 同参数）。
+const BREAK_HOLD_MS: u64 = 250;
 /// 写超时日志的最小间隔（设备持续不取数据时避免刷屏）。
 const WRITE_WARN_MS: u64 = 2000;
 
@@ -78,30 +82,37 @@ fn close_if_open(status: &AtomicU8, msg: &Mutex<String>, m: &str) {
     }
 }
 
-/// 端口锁的有限等待：超时返回 `None`，调用方自行降级（close 用于 UI 线程）。
-fn lock_within<T>(mutex: &Mutex<T>, wait: Duration) -> Option<std::sync::MutexGuard<'_, T>> {
-    let deadline = Instant::now() + wait;
-    loop {
-        match mutex.try_lock() {
-            Ok(guard) => return Some(guard),
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => {
-                if Instant::now() >= deadline {
-                    return None;
-                }
-                thread::sleep(Duration::from_millis(2));
-            }
+/// 写线程命令：普通字节包或硬件 Break。
+enum Outbound {
+    Bytes(Vec<u8>),
+    Break,
+}
+
+impl PartialEq for Outbound {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Outbound::Bytes(a), Outbound::Bytes(b)) => a == b,
+            (Outbound::Break, Outbound::Break) => true,
+            _ => false,
+        }
+    }
+}
+
+impl std::fmt::Debug for Outbound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Outbound::Bytes(b) => f.debug_tuple("Bytes").field(b).finish(),
+            Outbound::Break => f.write_str("Break"),
         }
     }
 }
 
 pub struct SerialConn {
-    port: Arc<Mutex<Option<Box<dyn SerialPort>>>>,
     status: Arc<AtomicU8>,
     close_msg: Arc<Mutex<String>>,
     stop: Arc<AtomicBool>,
     /// 写队列：`tx` 只入队，`serial-tx` 线程负责真正写端口。
-    write_tx: Option<mpsc::Sender<Vec<u8>>>,
+    write_tx: Option<mpsc::Sender<Outbound>>,
     rx: mpsc::Receiver<Vec<u8>>,
 }
 
@@ -114,34 +125,28 @@ impl Conn for SerialConn {
         &self.rx
     }
 
-    /// 只入队，不碰端口锁、不做 I/O —— 保证在 egui 帧循环里恒定微秒级返回。
+    /// 只入队，不做 I/O —— 保证在 egui 帧循环里恒定微秒级返回。
     fn tx(&self, bytes: &[u8]) {
         if bytes.is_empty() || self.status.load(Ordering::SeqCst) != ST_OPEN {
             return;
         }
         if let Some(tx) = &self.write_tx {
-            let _ = tx.send(bytes.to_vec());
+            let _ = tx.send(Outbound::Bytes(bytes.to_vec()));
         }
     }
 
-    /// 硬件断流 250 ms（C# `SendBreakAsync` 同参数）：拉高 break、等待、拉低。
-    /// 等待期间不持锁，读线程可继续收数据。
+    /// 硬件断流交给写线程：拉高 break、保持 250ms、拉低，UI 线程只入队。
+    /// 与普通字节共用同一条队列，顺序与用户操作一致。
     fn send_break(&self) -> Result<(), String> {
         if self.status.load(Ordering::SeqCst) != ST_OPEN {
             return Err("serial: not connected".to_string());
         }
-        {
-            let g = self.port.lock().unwrap();
-            let port = g.as_ref().ok_or("serial: port closed")?;
-            port.set_break()
-                .map_err(|e| format!("serial: set break failed: {e}"))?;
+        match &self.write_tx {
+            Some(tx) => tx
+                .send(Outbound::Break)
+                .map_err(|_| "serial: writer stopped".to_string()),
+            None => Err("serial: port closed".to_string()),
         }
-        thread::sleep(Duration::from_millis(250));
-        let g = self.port.lock().unwrap();
-        if let Some(port) = g.as_ref() {
-            let _ = port.clear_break();
-        }
-        Ok(())
     }
 
     fn status(&self) -> ConnStatus {
@@ -154,17 +159,9 @@ impl Conn for SerialConn {
 
     fn close(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        // 断开写队列：写线程做完当前包后退出（若它正卡在 WriteFile，只有它
-        // 自己等，UI 不等）。
+        // 断开写队列：写线程做完当前命令后退出。读线程最多再等一次 100ms
+        // 读超时就退出；两个句柄都 drop 后端口才真正关闭。UI 线程不等。
         self.write_tx.take();
-        // 取走句柄 → drop 关闭 fd；读线程随后经 stop/EOF 退出。端口锁最多等
-        // `CLOSE_LOCK_WAIT_MS`：驱动卡死持锁时放弃取句柄（连接已不可用，
-        // 句柄留到进程退出），绝不让 UI 线程无限阻塞。
-        if let Some(mut g) = lock_within(&self.port, Duration::from_millis(CLOSE_LOCK_WAIT_MS))
-            && let Some(p) = g.take()
-        {
-            drop(p);
-        }
         close_if_open(&self.status, &self.close_msg, "closed");
     }
 }
@@ -181,8 +178,57 @@ fn is_read_idle(e: &std::io::Error) -> bool {
     )
 }
 
+/// 端口句柄：克隆成功时读、写线程各持一个独占句柄，稳态不共用锁；
+/// 不支持克隆的平台退回共享句柄（互斥锁保护，读写串行），仅作兜底。
+enum PortHandle {
+    Owned(Box<dyn SerialPort>),
+    Shared(Arc<Mutex<Option<Box<dyn SerialPort>>>>),
+}
+
+impl PortHandle {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            PortHandle::Owned(p) => p.read(buf),
+            PortHandle::Shared(s) => match s.lock().unwrap().as_mut() {
+                Some(p) => p.read(buf),
+                None => Err(std::io::Error::from(std::io::ErrorKind::NotConnected)),
+            },
+        }
+    }
+
+    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        match self {
+            PortHandle::Owned(p) => p.write_all(buf),
+            PortHandle::Shared(s) => match s.lock().unwrap().as_mut() {
+                Some(p) => p.write_all(buf),
+                None => Err(std::io::Error::from(std::io::ErrorKind::NotConnected)),
+            },
+        }
+    }
+
+    fn set_break(&mut self) -> Result<(), String> {
+        match self {
+            PortHandle::Owned(p) => p.set_break().map_err(|e| e.to_string()),
+            PortHandle::Shared(s) => match s.lock().unwrap().as_mut() {
+                Some(p) => p.set_break().map_err(|e| e.to_string()),
+                None => Err("serial: port closed".to_string()),
+            },
+        }
+    }
+
+    fn clear_break(&mut self) -> Result<(), String> {
+        match self {
+            PortHandle::Owned(p) => p.clear_break().map_err(|e| e.to_string()),
+            PortHandle::Shared(s) => match s.lock().unwrap().as_mut() {
+                Some(p) => p.clear_break().map_err(|e| e.to_string()),
+                None => Err("serial: port closed".to_string()),
+            },
+        }
+    }
+}
+
 fn reader_loop(
-    port: Arc<Mutex<Option<Box<dyn SerialPort>>>>,
+    mut port: PortHandle,
     tx: mpsc::Sender<Vec<u8>>,
     stop: &AtomicBool,
     status: &AtomicU8,
@@ -195,38 +241,21 @@ fn reader_loop(
             break;
         }
         let t0 = Instant::now();
-        let n = {
-            let mut g = port.lock().unwrap();
-            match g.as_mut() {
-                Some(p) => match p.read(&mut buf) {
-                    Ok(n) => n,
-                    // 读超时只表示这段时间没有数据，不是断线。Windows 上
-                    // `ReadFile` 返回 0 字节时 serialport 报 `TimedOut`
-                    // （serialport-4.10.1/src/windows/com.rs 的 `COMPort::read`）；
-                    // C# 用 `TimeoutRetryStream` 吞掉 `TimeoutException`
-                    // （TimeoutRetryStream.cs:4-16）。不吞掉会在开串约 100ms 后
-                    // 误判断线，状态栏显示 `read error: Operation timed out`。
-                    Err(e) if is_read_idle(&e) => {
-                        drop(g);
-                        eof_streak = 0;
-                        // 读线程在 100ms 读超时窗口内一直持有端口锁；若超时后
-                        // 立即重新加锁，写线程虽被 futex 唤醒，却总在它重新
-                        // 持锁之后才轮到，写包可被无限期饿死（按住 Enter 时
-                        // 一个字节都发不出去）。每次空闲超时让出 1ms，保证
-                        // 已入队的写包拿到锁。空闲时仅 10 次/秒，代价可忽略。
-                        thread::sleep(Duration::from_millis(1));
-                        continue;
-                    }
-                    Err(e) => {
-                        drop(g);
-                        close_if_open(status, msg, &format!("read error: {e}"));
-                        break;
-                    }
-                },
-                None => {
-                    drop(g);
-                    break; // close() 已取走句柄
-                }
+        let n = match port.read(&mut buf) {
+            Ok(n) => n,
+            // 读超时只表示这段时间没有数据，不是断线。Windows 上
+            // `ReadFile` 返回 0 字节时 serialport 报 `TimedOut`
+            // （serialport-4.10.1/src/windows/com.rs 的 `COMPort::read`）；
+            // C# 用 `TimeoutRetryStream` 吞掉 `TimeoutException`
+            // （TimeoutRetryStream.cs:4-16）。不吞掉会在开串约 100ms 后
+            // 误判断线。
+            Err(e) if is_read_idle(&e) => {
+                eof_streak = 0;
+                continue;
+            }
+            Err(e) => {
+                close_if_open(status, msg, &format!("read error: {e}"));
+                break;
             }
         };
         if n == 0 {
@@ -254,29 +283,37 @@ fn reader_loop(
 /// 超时（`TimedOut`/`WouldBlock`）按 C# `SendToPtyAsync` 的 `catch` 语义
 /// 丢弃该包并继续，连接保持；其它错误（拔出、句柄失效）置 Closed 并让读
 /// 线程退出。设备持续不取数据时最多每 `WRITE_WARN_MS` 记一条日志。
+///
+/// `Break` 与普通包共用队列：写线程负责拉高、保持 `BREAK_HOLD_MS`、拉低，
+/// 期间 UI 线程与读线程都不受影响。
 fn writer_loop(
-    port: Arc<Mutex<Option<Box<dyn SerialPort>>>>,
-    rx: mpsc::Receiver<Vec<u8>>,
+    mut port: PortHandle,
+    rx: mpsc::Receiver<Outbound>,
     stop: &AtomicBool,
     status: &AtomicU8,
     msg: &Mutex<String>,
 ) {
     let mut last_warn: Option<Instant> = None;
-    while let Ok(bytes) = rx.recv() {
+    while let Ok(cmd) = rx.recv() {
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        let result = {
-            let mut g = match port.lock() {
-                Ok(g) => g,
-                Err(_) => break,
-            };
-            match g.as_mut() {
-                Some(p) => p.write_all(&bytes),
-                None => break, // close() 已取走句柄
+        let bytes = match cmd {
+            Outbound::Break => {
+                if let Err(e) = port.set_break() {
+                    eprintln!("serial break failed: {e}");
+                }
+                thread::sleep(Duration::from_millis(BREAK_HOLD_MS));
+                if let Err(e) = port.clear_break() {
+                    eprintln!("serial clear break failed: {e}");
+                }
+                continue;
             }
+            Outbound::Bytes(bytes) => bytes,
         };
-        let Err(e) = result else { continue };
+        let Err(e) = port.write_all(&bytes) else {
+            continue;
+        };
         if is_read_idle(&e) {
             let now = Instant::now();
             let due = last_warn
@@ -314,35 +351,41 @@ pub fn open_serial(p: &SerialParams) -> Result<Box<dyn Conn>, AppError> {
     // RTS 无 on-open 选项，开串后按 config 设置（pty 无调制解调线，忽略错误）
     let _ = port.write_request_to_send(p.rts);
 
+    // 读线程用克隆句柄：与写线程各持一个，稳态读写不共用互斥锁。克隆失败
+    // （少数平台/驱动不支持）时退回共享句柄的旧路径，不因优化拒绝连接。
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
-    let (write_tx, write_rx) = mpsc::channel::<Vec<u8>>();
-    let shared = Arc::new(Mutex::new(Some(port)));
+    let (write_tx, write_rx) = mpsc::channel::<Outbound>();
     let stop = Arc::new(AtomicBool::new(false));
     let status = Arc::new(AtomicU8::new(ST_CONNECTING));
     let msg = Arc::new(Mutex::new(String::new()));
+    let (reader_port, writer_port) = match port.try_clone() {
+        Ok(clone) => (PortHandle::Owned(clone), PortHandle::Owned(port)),
+        Err(e) => {
+            eprintln!("serial: try_clone failed, falling back to shared handle: {e}");
+            let shared = Arc::new(Mutex::new(Some(port)));
+            (PortHandle::Shared(Arc::clone(&shared)), PortHandle::Shared(shared))
+        }
+    };
     thread::Builder::new()
         .name("serial-rx".into())
         .spawn({
-            let port = Arc::clone(&shared);
             let stop = Arc::clone(&stop);
             let status = Arc::clone(&status);
             let msg = Arc::clone(&msg);
-            move || reader_loop(port, tx, &stop, &status, &msg)
+            move || reader_loop(reader_port, tx, &stop, &status, &msg)
         })
         .map_err(|e| AppError::Other(format!("spawn serial-rx thread failed: {e}")))?;
     thread::Builder::new()
         .name("serial-tx".into())
         .spawn({
-            let port = Arc::clone(&shared);
             let stop = Arc::clone(&stop);
             let status = Arc::clone(&status);
             let msg = Arc::clone(&msg);
-            move || writer_loop(port, write_rx, &stop, &status, &msg)
+            move || writer_loop(writer_port, write_rx, &stop, &status, &msg)
         })
         .map_err(|e| AppError::Other(format!("spawn serial-tx thread failed: {e}")))?;
     status.store(ST_OPEN, Ordering::SeqCst);
     Ok(Box::new(SerialConn {
-        port: shared,
         status,
         close_msg: msg,
         stop,
@@ -401,8 +444,6 @@ pub fn try_list_serial_ports() -> Result<Vec<(String, String)>, String> {
 mod tests {
     use super::*;
 
-    type SharedPort = Arc<Mutex<Option<Box<dyn SerialPort>>>>;
-
     fn io_err(kind: std::io::ErrorKind) -> std::io::Error {
         std::io::Error::new(kind, "test")
     }
@@ -424,13 +465,11 @@ mod tests {
     }
 
     /// 构造一个只有写队列、没有真实端口的连接（写线程不启动）。
-    fn queue_only_conn(status: u8) -> (SerialConn, mpsc::Receiver<Vec<u8>>, SharedPort) {
-        let port: SharedPort = Arc::new(Mutex::new(None));
+    fn queue_only_conn(status: u8) -> (SerialConn, mpsc::Receiver<Outbound>) {
         let (write_tx, write_rx) = mpsc::channel();
         let (_rx_tx, rx) = mpsc::channel();
         (
             SerialConn {
-                port: Arc::clone(&port),
                 status: Arc::new(AtomicU8::new(status)),
                 close_msg: Arc::new(Mutex::new(String::new())),
                 stop: Arc::new(AtomicBool::new(false)),
@@ -438,52 +477,49 @@ mod tests {
                 rx,
             },
             write_rx,
-            port,
         )
     }
 
-    /// 读线程持锁期间（最坏情况：驱动卡在 `ReadFile`），`tx` 必须立即返回
-    /// 并入队 —— 这是「按键后整窗未响应」的回归测试。
+    /// `tx` 只入队、不碰端口：UI 帧循环中必须立即返回。
     #[test]
-    fn tx_enqueues_without_waiting_for_the_port_lock() {
-        let (conn, write_rx, port) = queue_only_conn(ST_OPEN);
-        let held = port.lock().unwrap();
+    fn tx_enqueues_without_touching_the_port() {
+        let (conn, write_rx) = queue_only_conn(ST_OPEN);
         let started = Instant::now();
         conn.tx(&[0x0d]);
         let elapsed = started.elapsed();
-        drop(held);
         assert!(
             elapsed < Duration::from_millis(50),
-            "tx 在端口锁被占用时阻塞了 {elapsed:?}"
+            "tx 阻塞了 {elapsed:?}"
         );
-        assert_eq!(write_rx.try_recv().unwrap(), vec![0x0d]);
+        assert_eq!(
+            write_rx.try_recv().unwrap(),
+            Outbound::Bytes(vec![0x0d])
+        );
+    }
+
+    /// Break 也走写队列，且与普通字节保持先后顺序。
+    #[test]
+    fn send_break_enqueues_on_the_write_queue() {
+        let (conn, write_rx) = queue_only_conn(ST_OPEN);
+        conn.tx(b"a");
+        conn.send_break().unwrap();
+        assert_eq!(write_rx.try_recv().unwrap(), Outbound::Bytes(b"a".to_vec()));
+        assert_eq!(write_rx.try_recv().unwrap(), Outbound::Break);
     }
 
     /// 非 Open 或空包不入队（与旧行为一致：静默丢弃）。
     #[test]
     fn tx_ignores_closed_connection_and_empty_payload() {
-        let (conn, write_rx, _port) = queue_only_conn(ST_CLOSED);
+        let (conn, write_rx) = queue_only_conn(ST_CLOSED);
         conn.tx(b"x");
         assert!(write_rx.try_recv().is_err());
 
-        let (conn, write_rx, _port) = queue_only_conn(ST_OPEN);
+        let (conn, write_rx) = queue_only_conn(ST_OPEN);
         conn.tx(b"");
         assert!(write_rx.try_recv().is_err());
         conn.tx(b"a");
         conn.tx(b"b");
-        assert_eq!(write_rx.try_recv().unwrap(), b"a".to_vec());
-        assert_eq!(write_rx.try_recv().unwrap(), b"b".to_vec());
-    }
-
-    /// `close()` 的取锁有上限：锁被长期占用时返回 `None` 而不是挂住调用方。
-    #[test]
-    fn lock_within_gives_up_when_held() {
-        let mutex = Mutex::new(1u8);
-        let held = mutex.lock().unwrap();
-        let started = Instant::now();
-        assert!(lock_within(&mutex, Duration::from_millis(20)).is_none());
-        assert!(started.elapsed() >= Duration::from_millis(20));
-        drop(held);
-        assert_eq!(*lock_within(&mutex, Duration::from_millis(20)).unwrap(), 1);
+        assert_eq!(write_rx.try_recv().unwrap(), Outbound::Bytes(b"a".to_vec()));
+        assert_eq!(write_rx.try_recv().unwrap(), Outbound::Bytes(b"b".to_vec()));
     }
 }

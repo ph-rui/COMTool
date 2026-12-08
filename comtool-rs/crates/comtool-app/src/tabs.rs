@@ -536,6 +536,8 @@ impl Tab {
             } else {
                 self.term.write(&bytes);
             }
+            // 终端惯例：输入即回到底部跟随最新输出，即使此前滚到了历史。
+            self.term.scroll_to_offset(0);
         }
     }
 
@@ -549,6 +551,9 @@ impl Tab {
             conn.tx(bytes);
         } else {
             self.term.write(bytes);
+        }
+        if !bytes.is_empty() {
+            self.term.scroll_to_offset(0);
         }
     }
 
@@ -815,6 +820,36 @@ mod tests {
             n += tab.pump_rx();
         }
         n
+    }
+
+    #[test]
+    fn send_text_returns_to_latest_after_scrolling_back() {
+        let mut tab = Tab::new(1, "t", 20, 4, 100, HighlightScheme::Default);
+        let (conn, _tx, sent) = make_loop();
+        tab.conn = Some(Box::new(conn));
+        for i in 0..40 {
+            tab.term.write(format!("line {i}\r\n").as_bytes());
+        }
+        tab.term.scroll_to_offset(tab.term.history_size());
+        assert!(tab.term.display_offset() > 0, "前置条件：已滚到历史");
+        tab.send_text("x");
+        assert_eq!(tab.term.display_offset(), 0, "发送文本后应回到底部");
+        assert_eq!(&sent.lock().unwrap()[..], b"x");
+    }
+
+    #[test]
+    fn send_enter_returns_to_latest_after_scrolling_back() {
+        let mut tab = Tab::new(1, "t", 20, 4, 100, HighlightScheme::Default);
+        let (conn, _tx, sent) = make_loop();
+        tab.conn = Some(Box::new(conn));
+        for i in 0..40 {
+            tab.term.write(format!("line {i}\r\n").as_bytes());
+        }
+        tab.term.scroll_to_offset(tab.term.history_size());
+        assert!(tab.term.display_offset() > 0, "前置条件：已滚到历史");
+        tab.send_key(Key::Enter, Modifiers::default());
+        assert_eq!(tab.term.display_offset(), 0, "回车后应回到底部");
+        assert_eq!(&sent.lock().unwrap()[..], b"\r");
     }
 
     #[test]

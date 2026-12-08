@@ -13,7 +13,7 @@ use comtool_core::RemoteMonitorConfig;
 
 use crate::app::ComtoolApp;
 use crate::sidebar::SidebarTab;
-use crate::tabs::{Tab, status_text};
+use crate::tabs::Tab;
 
 /// 状态栏采样条列数（C# `CpuBarColumnCount`）。
 pub const CPU_BAR_COLUMNS: usize = 28;
@@ -206,124 +206,27 @@ pub fn save_monitor_text(path: &Path, text: &str) -> Result<(), String> {
     std::fs::write(path, text).map_err(|e| format!("保存失败：{e}"))
 }
 
-/// 状态栏：有监控快照时画分段盒子，否则画常规连接状态。
-pub fn draw_status_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
-    let snapshot = app.monitor.snapshot.clone();
+/// 底部远程监控条：仅当活动 SSH 会话拿到监控快照时绘制（MobaXterm 的
+/// Remote monitoring 条也只在开启并收到数据后出现）。串口会话与无数据时
+/// 整条不占布局，终端直接贴底。
+pub fn draw_monitor_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+    let Some(snapshot) = app.monitor.snapshot.clone() else {
+        return;
+    };
     let history = app.monitor.cpu_history.clone();
     let options = MonitorOptions::from(&app.cfg.remote_monitor);
-    let line = snapshot
-        .as_ref()
-        .map(|snap| snap.format(options))
-        .unwrap_or_default();
-
-    // ZMODEM 进度在 C# 状态栏右列（`MainWindow.axaml:548-576`）：文件名为
-    // 12px 文本（最宽 220）、150×14 进度条内显百分比、90×24 Cancel，间距 6。
-    let zmodem = app.tabs.get(app.active).and_then(|tab| {
-        tab.zmodem
-            .progress()
-            .map(|p| (p.label.clone(), p.fraction, tab.zmodem.is_cancelling()))
-    });
-    // 传输中的中间列文案（C# `StatusMessage`，蓝色 `StatusProgressBrush`）。
-    let zmodem_status = app
-        .tabs
-        .get(app.active)
-        .and_then(|tab| tab.zmodem.status_text().map(str::to_owned));
-    let status_line = app
-        .tabs
-        .get(app.active)
-        .map(|tab| {
-            tab.conn
-                .as_ref()
-                .and_then(|c| c.status_line())
-                .unwrap_or_else(|| status_text(&tab.status))
-        })
-        .unwrap_or_default();
-    let mid_text = zmodem_status.clone().unwrap_or(status_line);
-    let label_w = zmodem
-        .as_ref()
-        .map(|(label, _, _)| {
-            ui.ctx()
-                .fonts_mut(|f| {
-                    f.layout_no_wrap(
-                        label.clone(),
-                        egui::FontId::proportional(12.0),
-                        egui::Color32::WHITE,
-                    )
-                    .size()
-                    .x
-                })
-                .min(220.0)
-        })
-        .unwrap_or(0.0);
-    let right_w = if zmodem.is_some() {
-        label_w + 6.0 + 150.0 + 6.0 + 90.0
-    } else {
-        0.0
-    };
-    let percent_text = zmodem
-        .as_ref()
-        .and_then(|(_, fraction, _)| zmodem_percent_text(*fraction));
+    let line = snapshot.format(options);
 
     let bar_rect = egui::Rect::from_min_size(
         ui.min_rect().min,
         egui::vec2(ui.available_width(), crate::app::STATUS_H),
     );
 
-    let mut cancel = false;
-    let left_w = (bar_rect.width() - right_w).max(0.0);
     ui.allocate_ui_with_layout(
-        egui::vec2(left_w, bar_rect.height()),
+        egui::vec2(bar_rect.width(), bar_rect.height()),
         egui::Layout::left_to_right(egui::Align::Center),
-        |ui| match &snapshot {
-            Some(snap) => draw_segments(ui, snap, &history, options, &app.theme),
-            None => {
-                // C# `SelectedTab.StatusMessage` Margin="4,0,4,0"。
-                ui.add_space(4.0);
-                let mut text = egui::RichText::new(&mid_text).size(12.0);
-                if zmodem_status.is_some() {
-                    // C# `StatusProgressBrush`（#1565c0）。
-                    text = text.color(egui::Color32::from_rgb(0x15, 0x65, 0xc0));
-                }
-                ui.label(text);
-            }
-        },
+        |ui| draw_segments(ui, &snapshot, &history, options, &app.theme),
     );
-    if let Some((label, fraction, cancelling)) = &zmodem {
-        let right = egui::Rect::from_min_size(
-            egui::pos2(bar_rect.left() + left_w, bar_rect.top()),
-            egui::vec2(right_w, bar_rect.height()),
-        );
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(right)
-                .layout(egui::Layout::right_to_left(egui::Align::Center)),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                if ui
-                    .add_enabled(
-                        !cancelling,
-                        egui::Button::new("Cancel").min_size(egui::vec2(90.0, 24.0)),
-                    )
-                    .clicked()
-                {
-                    cancel = true;
-                }
-                draw_zmodem_bar(
-                    ui,
-                    *fraction,
-                    percent_text.as_deref().unwrap_or_default(),
-                );
-                ui.add(
-                    egui::Label::new(egui::RichText::new(label).size(12.0))
-                        .truncate()
-                        .selectable(false),
-                );
-            },
-        );
-    }
-    if cancel && let Some(tab) = app.tabs.get_mut(app.active) {
-        tab.cancel_zmodem();
-    }
 
     let resp = ui.interact(
         bar_rect,
@@ -357,6 +260,89 @@ pub fn draw_status_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
             app.save_config();
         }
     });
+}
+
+/// ZMODEM 传输进度浮层：终端右下角，不参与布局，传输结束即消失。
+pub fn draw_zmodem_overlay(app: &mut ComtoolApp, ctx: &egui::Context) {
+    let Some(tab) = app.tabs.get(app.active) else {
+        return;
+    };
+    let Some((label, fraction, cancelling)) = tab.zmodem.progress().map(|p| {
+        (
+            p.label.clone(),
+            p.fraction,
+            tab.zmodem.is_cancelling(),
+        )
+    }) else {
+        return;
+    };
+    let status = tab.zmodem.status_text().map(str::to_owned);
+    let percent_text = zmodem_percent_text(fraction);
+    // 文件名最宽 220（与旧状态栏一致），进度条 150、Cancel 90、间距 6。
+    let label_w = ctx
+        .fonts_mut(|f| {
+            f.layout_no_wrap(
+                label.clone(),
+                egui::FontId::proportional(12.0),
+                egui::Color32::WHITE,
+            )
+            .size()
+            .x
+        })
+        .min(220.0);
+    let row_w = label_w + 6.0 + 150.0 + 6.0 + 90.0;
+
+    let mut cancel = false;
+    egui::Area::new(egui::Id::unique("comtool_zmodem_overlay"))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0))
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(app.theme.status_bg)
+                .stroke(egui::Stroke::new(1.0, app.theme.border))
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::same(8))
+                .show(ui, |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(row_w, 24.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(&label).size(12.0))
+                                    .truncate()
+                                    .selectable(false),
+                            );
+                            draw_zmodem_bar(
+                                ui,
+                                fraction,
+                                percent_text.as_deref().unwrap_or_default(),
+                            );
+                            if ui
+                                .add_enabled(
+                                    !cancelling,
+                                    egui::Button::new("Cancel")
+                                        .min_size(egui::vec2(90.0, 24.0)),
+                                )
+                                .clicked()
+                            {
+                                cancel = true;
+                            }
+                        },
+                    );
+                    if let Some(status) = &status {
+                        // C# `StatusProgressBrush`（#1565c0）。
+                        ui.label(
+                            egui::RichText::new(status)
+                                .size(12.0)
+                                .color(egui::Color32::from_rgb(0x15, 0x65, 0xc0)),
+                        );
+                    }
+                });
+        });
+    if cancel && let Some(tab) = app.tabs.get_mut(app.active) {
+        tab.cancel_zmodem();
+    }
 }
 
 /// 保存当前监控文本：Windows 走原生另存为，其他平台弹路径输入窗。

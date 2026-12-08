@@ -3843,7 +3843,10 @@ impl ComtoolApp {
         self.servers.tick(std::time::Instant::now());
         let dirty = self.pump_all();
         if dirty {
-            ctx.request_repaint();
+            // 有数据到达时按 ~60 fps 重绘：立即重绘在无 vsync 的环境会把
+            // 帧循环跑满，挤占输入事件处理；16 ms 上限与显示器刷新同量级，
+            // 视觉上仍是连续刷新。键鼠事件由 egui 直接唤醒，不受此限。
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
         // 关键字前缀暂存：15 ms 后补发，避免等下一次输入或低频重绘。
         if self.tabs.iter().any(|tab| tab.zmodem.has_pending_keyword()) {
@@ -4136,7 +4139,7 @@ impl ComtoolApp {
                             );
                         }
                         // M2-WP1：新建入口移至侧栏头部「＋」（C# 对齐），tab 条只留 tab。
-                        // ZMODEM 进度在状态栏右列绘制（C# `MainWindow.axaml:548-576`）。
+                        // ZMODEM 进度改为终端右下角浮层（见 draw_zmodem_overlay）。
                     });
                 });
         }
@@ -4151,8 +4154,10 @@ impl ComtoolApp {
         }
         self.reorder_dragged_tab(&ctx, &tab_rects);
 
-        // ── 底部状态栏（C# StatusBar：34px 高，位于内容列内；无 tab 时 C# 整块隐藏）──
-        if has_tab {
+        // ── 底部远程监控条（仅活动 SSH 会话有监控快照时出现；串口会话与
+        //    无数据时不占高度，终端直接贴底）──
+        let show_monitor_bar = has_tab && self.monitor.snapshot.is_some();
+        if show_monitor_bar {
             // 0.37 无 side_bottom_panel 构造器；用无样式 Frame + 自设填充与内边距。
             let status_frame = egui::Frame::default()
                 .fill(self.theme.status_bg)
@@ -4163,23 +4168,27 @@ impl ComtoolApp {
                     bottom: 0,
                 });
             // C# 状态栏顶边没有分隔线（`MainWindow.axaml` 只有背景色）；
-            // egui 默认会给 bottom 面板画 1px #b4b4b4，去掉后状态栏从 686
-            // 起就是 #f0f0f0，分段盒子按 34px 区高垂直居中。
-            egui::Panel::bottom("comtool_status_bar")
+            // egui 默认会给 bottom 面板画 1px #b4b4b4，去掉后分段盒子按
+            // 34px 区高垂直居中。
+            egui::Panel::bottom("comtool_monitor_bar")
                 .frame(status_frame)
                 .show_separator_line(false)
                 .exact_size(STATUS_H)
                 .show(ui, |ui| {
-                    crate::monitor_ui::draw_status_bar(self, ui);
+                    crate::monitor_ui::draw_monitor_bar(self, ui);
                 });
         }
 
-        // ── 中央区（C# ContentArea 左内边距 32px；终端与状态栏间 6px 间隙）──
+        // ── 中央区（C# ContentArea 左内边距 32px；终端与监控条间 6px 间隙）──
         let central_frame = egui::Frame::central_panel(ui.style()).inner_margin(egui::Margin {
             left: content_left as i8,
             right: 0,
             top: 0,
-            bottom: if has_tab { CONTENT_GAP_BOTTOM as i8 } else { 0 },
+            bottom: if show_monitor_bar {
+                CONTENT_GAP_BOTTOM as i8
+            } else {
+                0
+            },
         });
         if has_tab {
             egui::CentralPanel::default()
@@ -4224,6 +4233,9 @@ impl ComtoolApp {
                     );
                 });
         }
+
+        // ZMODEM 进度浮层：终端右下角，不参与布局，传输结束即消失。
+        crate::monitor_ui::draw_zmodem_overlay(self, &ctx);
 
         // ── 服务器管理窗口（独立顶层 viewport；关闭不停止服务）──
         crate::servers_view::draw_servers_window(self, &ctx);
