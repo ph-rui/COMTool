@@ -9,11 +9,8 @@ use std::time::{Duration, Instant};
 use egui::{Align, Align2, Color32, FontId, Layout, RichText, Sense, Stroke, StrokeKind, pos2};
 
 use crate::app::ComtoolApp;
-use crate::field_style::{NumField, checkbox_row, numeric_field, with_field_style};
+use crate::field_style::{NumField, numeric_field};
 use crate::servers_ui::{ServerKind, ftp_default_username, local_ip};
-
-const LABEL_W: f32 = 92.0;
-const FIELD_W: f32 = 300.0;
 
 // ── 左侧服务器列表：数值取自 C# `ServersManagementWindow.axaml` ──
 /// `Grid ColumnDefinitions="305,*"`。
@@ -32,6 +29,35 @@ const ROW_BTN_GAP: f32 = 10.0;
 const FOOTER_H: f32 = 94.0;
 const OK_BTN_W: f32 = 70.0;
 const OK_BTN_H: f32 = 27.0;
+
+// ── 右侧设置面板：数值取自 C# `ServersManagementWindow.axaml` 各 Border ──
+/// 右列 `RowDefinitions="43,*"`：Border 前的 43px 空白。
+const PANEL_TOP: f32 = 43.0;
+/// Border `Margin="0,0,20,0"`。
+const PANEL_RIGHT_MARGIN: f32 = 20.0;
+/// Border `BorderBrush="#a0a0a0"`。
+const PANEL_BORDER_RGB: [u8; 3] = [0xa0, 0xa0, 0xa0];
+/// 列表 `ListBox.ClassicLog BorderBrush="#808080"`。
+const LOG_BORDER_RGB: [u8; 3] = [0x80, 0x80, 0x80];
+/// 列表宽 `Width="376"`、左距 20。
+const LOG_LEFT: f32 = 20.0;
+const LOG_W: f32 = 376.0;
+/// 列表行高（Consolas 11px）。
+const LOG_ROW_H: f32 = 15.0;
+/// `ClassicLog` 选中行底色（Win32 高亮）。
+const SELECT_BLUE: [u8; 3] = [0x00, 0x78, 0xd7];
+/// `TextBox.ClassicBox BorderBrush="#7a7a7a" Height="22"`。
+const FIELD_BORDER_RGB: [u8; 3] = [0x7a, 0x7a, 0x7a];
+const FIELD_H: f32 = 22.0;
+/// `Button.FolderButton Width="17"`。
+const FOLDER_BTN_W: f32 = 17.0;
+/// `HyperlinkButton Foreground="#0078d7"`。
+const LINK_RGB: [u8; 3] = [0x00, 0x78, 0xd7];
+/// `ClassicDesc` / 窗口 `FontSize="12"`。
+const TEXT_SIZE: f32 = 12.0;
+/// `ToggleButton.ClassicCheck` 方框 13×13 + 间距 5。
+const CHECK_BOX: f32 = 13.0;
+const CHECK_GAP: f32 = 5.0;
 
 const GLYPH_PLAY: char = '\u{f04b}';
 const GLYPH_STOP: char = '\u{f28d}';
@@ -297,25 +323,298 @@ fn draw_panel(app: &mut ComtoolApp, ui: &mut egui::Ui) {
         return;
     };
 
-    ui.add_space(4.0);
-    ui.heading(kind.panel_title());
-    ui.separator();
+    // C# 右列 `RowDefinitions="43,*"`：顶部 43px 留白，Border 从第二行开始，
+    // 右距 20；面板内各设置项按 Margin 绝对定位。
+    ui.add_space(PANEL_TOP);
+    let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+    let border = egui::Rect::from_min_max(
+        area.min,
+        pos2(area.max.x - PANEL_RIGHT_MARGIN, area.max.y),
+    );
+    paint_panel_frame(ui, border, kind.panel_title());
 
     match kind {
-        ServerKind::Tftp => draw_tftp_settings(app, ui),
-        ServerKind::Ftp => draw_ftp_settings(app, ui),
-        ServerKind::Http => draw_http_settings(app, ui),
-        ServerKind::Ssh => draw_ssh_settings(app, ui),
-        ServerKind::Telnet => draw_telnet_settings(app, ui),
-        ServerKind::Nfs => draw_nfs_settings(app, ui),
-        ServerKind::Vnc => draw_vnc_settings(app, ui),
-        ServerKind::Cron => draw_cron_settings(app, ui),
-        ServerKind::Iperf => draw_iperf_settings(app, ui),
+        ServerKind::Tftp => draw_tftp_settings(app, ui, border),
+        ServerKind::Ftp => draw_ftp_settings(app, ui, border),
+        ServerKind::Http => draw_http_settings(app, ui, border),
+        ServerKind::Ssh => draw_ssh_settings(app, ui, border),
+        ServerKind::Telnet => draw_telnet_settings(app, ui, border),
+        ServerKind::Nfs => draw_nfs_settings(app, ui, border),
+        ServerKind::Vnc => draw_vnc_settings(app, ui, border),
+        ServerKind::Cron => draw_cron_settings(app, ui, border),
+        ServerKind::Iperf => draw_iperf_settings(app, ui, border),
     }
+}
 
-    ui.add_space(6.0);
-    ui.label("服务器输出");
-    draw_log(app, ui, kind);
+/// 设置面板外框：白底 + 1px `#a0a0a0`；标题居中、白底带压住上边框。
+fn paint_panel_frame(ui: &mut egui::Ui, border: egui::Rect, title: &str) {
+    let painter = ui.painter();
+    painter.rect(
+        border,
+        0.0,
+        Color32::WHITE,
+        Stroke::new(1.0, rgb(PANEL_BORDER_RGB)),
+        StrokeKind::Inside,
+    );
+    let font = FontId::new(
+        TEXT_SIZE,
+        egui::FontFamily::Name(crate::fonts::UI_BOLD_FAMILY.into()),
+    );
+    let galley = painter.layout_no_wrap(title.to_owned(), font, rgb(TEXT_RGB));
+    let x = border.center().x - galley.size().x / 2.0;
+    let y = border.top() + 15.0;
+    // `Padding="8,0" Background="White"`：白底覆盖上边框，形成断口。
+    painter.rect_filled(
+        egui::Rect::from_min_size(
+            pos2(x - 8.0, y - 1.0),
+            egui::vec2(galley.size().x + 16.0, galley.size().y + 2.0),
+        ),
+        0.0,
+        Color32::WHITE,
+    );
+    painter.galley(pos2(x, y), galley, rgb(TEXT_RGB));
+}
+
+/// 在绝对位置开一个子 `Ui`；子控件从 `min` 开始排布。
+fn at<R>(
+    ui: &mut egui::Ui,
+    min: egui::Pos2,
+    size: egui::Vec2,
+    layout: egui::Layout,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(egui::Rect::from_min_size(min, size))
+            .layout(layout),
+        add,
+    )
+    .inner
+}
+
+fn text_font() -> FontId {
+    FontId::proportional(TEXT_SIZE)
+}
+
+fn text(text: &str) -> RichText {
+    RichText::new(text).size(TEXT_SIZE).color(rgb(TEXT_RGB))
+}
+
+/// 经典分组框内的右对齐标签列（C# `TextAlignment="Right"` + 右内距）。
+fn right_label(ui: &mut egui::Ui, cell_w: f32, pad_right: f32, label: &str) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(cell_w, FIELD_H),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            ui.add_space(pad_right);
+            ui.label(text(label));
+        },
+    );
+}
+
+/// C# `TextBox.ClassicBox`：22 高、白底、1px `#7a7a7a`、直角、水平内距 4。
+fn classic_text(ui: &mut egui::Ui, buf: &mut String, width: f32) {
+    classic_text_hint(ui, buf, width, "");
+}
+
+fn classic_text_hint(ui: &mut egui::Ui, buf: &mut String, width: f32, hint: &str) {
+    let saved = ui.visuals().clone();
+    {
+        let v = ui.visuals_mut();
+        for w in [
+            &mut v.widgets.inactive,
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+        ] {
+            w.weak_bg_fill = Color32::WHITE;
+            w.bg_fill = Color32::WHITE;
+            w.bg_stroke = Stroke::new(1.0, rgb(FIELD_BORDER_RGB));
+            w.corner_radius = egui::CornerRadius::same(0);
+        }
+    }
+    ui.add_sized(
+        [width, FIELD_H],
+        egui::TextEdit::singleline(buf)
+            .font(text_font())
+            .hint_text(hint.to_owned())
+            .margin(egui::Margin::symmetric(4, 0))
+            .align(egui::Align2::LEFT_CENTER),
+    );
+    *ui.visuals_mut() = saved;
+}
+
+/// C# `ToggleButton.ClassicCheck`：13×13 白框 + 黑色勾，文字在其右 5px。
+fn classic_check(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        text_font(),
+        rgb(TEXT_RGB),
+    );
+    let width = CHECK_BOX + CHECK_GAP + galley.size().x;
+    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(width, 18.0), Sense::click());
+    if resp.clicked() {
+        *checked = !*checked;
+        resp.mark_changed();
+    }
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *checked, label)
+    });
+    let painter = ui.painter();
+    let box_rect = egui::Rect::from_center_size(
+        pos2(rect.left() + CHECK_BOX / 2.0, rect.center().y),
+        egui::vec2(CHECK_BOX, CHECK_BOX),
+    );
+    painter.rect(
+        box_rect,
+        0.0,
+        Color32::WHITE,
+        Stroke::new(1.0, Color32::from_rgb(0x70, 0x70, 0x70)),
+        StrokeKind::Inside,
+    );
+    if *checked {
+        painter.text(
+            box_rect.center(),
+            Align2::CENTER_CENTER,
+            '\u{f00c}'.to_string(),
+            FontId::new(10.0, egui::FontFamily::Name(crate::fonts::FA_FAMILY.into())),
+            Color32::BLACK,
+        );
+    }
+    painter.galley(
+        pos2(
+            box_rect.right() + CHECK_GAP,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        rgb(TEXT_RGB),
+    );
+    resp
+}
+
+/// 复选框行：C# `Margin="20,y,0,0" VerticalAlignment="Top"`。
+fn checkbox_at(ui: &mut egui::Ui, border: egui::Rect, y: f32, checked: &mut bool, label: &str) {
+    at(
+        ui,
+        pos2(border.left() + 20.0, border.top() + y),
+        egui::vec2(border.width() - 40.0, 18.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            classic_check(ui, checked, label);
+        },
+    );
+}
+
+/// 说明文字：C# `ClassicDesc` 12px，`Margin="x,y,0,0"`，按面板宽度换行。
+fn desc_at(ui: &mut egui::Ui, border: egui::Rect, x: f32, y: f32, label: &str) {
+    let wrap = (border.width() - x - 6.0).max(60.0);
+    let galley = ui
+        .painter()
+        .layout(label.to_owned(), text_font(), rgb(TEXT_RGB), wrap);
+    ui.painter().galley(
+        pos2(border.left() + x, border.top() + y),
+        galley,
+        rgb(TEXT_RGB),
+    );
+}
+
+fn link_at(ui: &mut egui::Ui, border: egui::Rect, x: f32, y: f32, label: &str, url: &str) {
+    at(
+        ui,
+        pos2(border.left() + x, border.top() + y),
+        egui::vec2(border.width() - x, 20.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.hyperlink_to(
+                RichText::new(label).size(TEXT_SIZE).color(rgb(LINK_RGB)),
+                url,
+            );
+        },
+    );
+}
+
+/// `Margin="0,y,0,0" ColumnDefinitions="92,60,*"` 的端口行。
+fn port_row_at(ui: &mut egui::Ui, border: egui::Rect, y: f32, right: f32, port: &mut u16) {
+    at(
+        ui,
+        pos2(border.left(), border.top() + y),
+        egui::vec2(border.width() - right, FIELD_H),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            right_label(ui, 92.0, 6.0, "监听端口");
+            numeric_field(ui, port, NumField::classic(60.0, 1, 65535, 1));
+        },
+    );
+}
+
+/// `Margin="0,y,44,0" HorizontalAlignment="Right"`：复选框 + 秒数 + 秒。
+fn runtime_at(
+    ui: &mut egui::Ui,
+    border: egui::Rect,
+    y: f32,
+    enabled: &mut bool,
+    seconds: &mut u32,
+) {
+    at(
+        ui,
+        pos2(border.left(), border.top() + y),
+        egui::vec2(border.width() - 44.0, FIELD_H),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.label(text("秒"));
+            ui.add_space(6.0);
+            ui.add_enabled_ui(*enabled, |ui| {
+                numeric_field(ui, seconds, NumField::classic(60.0, 1, 86400, 1));
+            });
+            ui.add_space(8.0);
+            classic_check(ui, enabled, "服务器运行时间");
+        },
+    );
+}
+
+/// 根目录行：`ColumnDefinitions="97,*"` + 右侧 17px 文件夹按钮。
+fn root_row_at(ui: &mut egui::Ui, border: egui::Rect, y: f32, root: &mut String, title: &str) {
+    at(
+        ui,
+        pos2(border.left(), border.top() + y),
+        egui::vec2(border.width() - 1.0, FIELD_H),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            right_label(ui, 97.0, 5.0, "根目录");
+            let text_w = (ui.available_width() - FOLDER_BTN_W).max(60.0);
+            classic_text(ui, root, text_w);
+            let (rect, resp) =
+                ui.allocate_exact_size(egui::vec2(FOLDER_BTN_W, FIELD_H), Sense::click());
+            let painter = ui.painter();
+            let face = if resp.hovered() {
+                Color32::from_rgb(0xea, 0xea, 0xea)
+            } else {
+                rgb(BTN_FACE_RGB)
+            };
+            painter.rect(
+                rect,
+                0.0,
+                face,
+                Stroke::new(1.0, rgb(BTN_BORDER_RGB)),
+                StrokeKind::Inside,
+            );
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                '\u{f07b}'.to_string(),
+                FontId::new(11.0, egui::FontFamily::Name(crate::fonts::FA_FAMILY.into())),
+                Color32::from_rgb(0xf9, 0xa8, 0x25),
+            );
+            if resp.clicked()
+                && let Some(dir) = pick_folder(title, root)
+            {
+                *root = dir.to_string_lossy().into_owned();
+            }
+        },
+    );
 }
 
 fn draw_welcome(ui: &mut egui::Ui) {
@@ -435,65 +734,41 @@ fn draw_confirm_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     );
 }
 
-fn draw_root_row(ui: &mut egui::Ui, root: &mut String, browse_title: &str) {
-    ui.horizontal(|ui| {
-        ui.add_sized(
-            [LABEL_W, 20.0],
-            egui::Label::new("根目录").halign(egui::Align::RIGHT),
-        );
-        with_field_style(ui, |ui| {
-            ui.add_sized(
-                [FIELD_W, 20.0],
-                egui::TextEdit::singleline(root).hint_text("服务器根目录"),
-            );
-        });
-        let button = ui.add_enabled(cfg!(windows), egui::Button::new("浏览…"));
-        if button.clicked()
-            && let Some(dir) = pick_folder(browse_title, root)
-        {
-            *root = dir.to_string_lossy().into_owned();
-        }
-    });
-}
-
-fn draw_port_row(ui: &mut egui::Ui, label: &str, port: &mut u16) {
-    ui.horizontal(|ui| {
-        ui.add_sized(
-            [LABEL_W, 20.0],
-            egui::Label::new(label).halign(egui::Align::RIGHT),
-        );
-        numeric_field(ui, port, NumField::classic(60.0, 1, 65535, 1));
-    });
-}
-
-fn draw_runtime_row(ui: &mut egui::Ui, enabled: &mut bool, seconds: &mut u32) {
-    ui.horizontal(|ui| {
-        ui.add_sized(
-            [LABEL_W, 20.0],
-            egui::Label::new("服务器运行时间").halign(egui::Align::RIGHT),
-        );
-        checkbox_row(ui, enabled, "");
-        ui.add_enabled_ui(*enabled, |ui| {
-            numeric_field(ui, seconds, NumField::classic(60.0, 1, 86400, 1));
-        });
-        ui.label("秒");
-    });
-}
-
-fn draw_tftp_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+fn draw_tftp_settings(app: &mut ComtoolApp, ui: &mut egui::Ui, border: egui::Rect) {
     let settings = &mut app.cfg.servers.tftp;
-    draw_root_row(ui, &mut settings.root_directory, "选择 TFTP 服务器根目录");
-    checkbox_row(ui, &mut settings.show_download_info, "下载成功后显示信息");
-    checkbox_row(ui, &mut settings.show_upload_info, "上传成功后显示信息");
-    draw_port_row(ui, "监听端口", &mut settings.port);
-    draw_runtime_row(
+    root_row_at(
         ui,
+        border,
+        46.0,
+        &mut settings.root_directory,
+        "选择 TFTP 服务器根目录",
+    );
+    checkbox_at(
+        ui,
+        border,
+        75.0,
+        &mut settings.show_download_info,
+        "下载成功后显示信息",
+    );
+    checkbox_at(
+        ui,
+        border,
+        95.0,
+        &mut settings.show_upload_info,
+        "上传成功后显示信息",
+    );
+    port_row_at(ui, border, 113.0, 0.0, &mut settings.port);
+    runtime_at(
+        ui,
+        border,
+        145.0,
         &mut settings.enable_runtime_limit,
         &mut settings.runtime_seconds,
     );
+    output_at(app, ui, border, 167.0, 182.0, 24.0, ServerKind::Tftp);
 }
 
-fn draw_ftp_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+fn draw_ftp_settings(app: &mut ComtoolApp, ui: &mut egui::Ui, border: egui::Rect) {
     if !app.ftp_username_prefilled {
         app.ftp_username_prefilled = true;
         if app.cfg.servers.ftp.username.trim().is_empty() {
@@ -501,223 +776,376 @@ fn draw_ftp_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
         }
     }
     let settings = &mut app.cfg.servers.ftp;
-    draw_root_row(ui, &mut settings.root_directory, "选择 FTP 服务器根目录");
-    ui.horizontal(|ui| {
-        ui.add_sized(
-            [LABEL_W, 20.0],
-            egui::Label::new("用户").halign(egui::Align::RIGHT),
-        );
-        with_field_style(ui, |ui| {
-            ui.add_sized(
-                [110.0, 20.0],
-                egui::TextEdit::singleline(&mut settings.username),
-            );
-        });
-        ui.label("密码");
-        with_field_style(ui, |ui| {
-            ui.add_sized(
-                [90.0, 20.0],
-                egui::TextEdit::singleline(&mut settings.password),
-            );
-        });
-        ui.label("端口");
-        numeric_field(ui, &mut settings.port, NumField::classic(60.0, 1, 65535, 1));
-    });
-    checkbox_row(ui, &mut settings.allow_anonymous, "允许匿名连接");
-    checkbox_row(ui, &mut settings.use_utf8, "使用 UTF-8 字节集");
-    checkbox_row(
+    root_row_at(
         ui,
+        border,
+        34.0,
+        &mut settings.root_directory,
+        "选择 FTP 服务器根目录",
+    );
+    // C# `StackPanel Margin="21,57,0,0"`：用户 / 密码 / 端口同行。
+    at(
+        ui,
+        pos2(border.left() + 21.0, border.top() + 57.0),
+        egui::vec2(border.width() - 27.0, FIELD_H),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.label(text("用户"));
+            ui.add_space(6.0);
+            classic_text(ui, &mut settings.username, 100.0);
+            ui.add_space(12.0);
+            ui.label(text("密码"));
+            ui.add_space(6.0);
+            classic_text(ui, &mut settings.password, 90.0);
+            ui.add_space(12.0);
+            ui.label(text("端口"));
+            ui.add_space(6.0);
+            numeric_field(ui, &mut settings.port, NumField::classic(60.0, 1, 65535, 1));
+        },
+    );
+    checkbox_at(ui, border, 85.0, &mut settings.allow_anonymous, "允许匿名连接");
+    checkbox_at(ui, border, 104.0, &mut settings.use_utf8, "使用 UTF-8 字节集");
+    checkbox_at(
+        ui,
+        border,
+        123.0,
         &mut settings.prompt_on_connect,
         "在接受任何传入的连接前提示我",
     );
-    draw_runtime_row(
+    runtime_at(
         ui,
+        border,
+        145.0,
         &mut settings.enable_runtime_limit,
         &mut settings.runtime_seconds,
     );
+    output_at(app, ui, border, 167.0, 182.0, 24.0, ServerKind::Ftp);
 }
 
-fn draw_http_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+fn draw_http_settings(app: &mut ComtoolApp, ui: &mut egui::Ui, border: egui::Rect) {
     let settings = &mut app.cfg.servers.http;
-    draw_root_row(ui, &mut settings.root_directory, "选择 HTTP 服务器根目录");
-    checkbox_row(
+    root_row_at(
         ui,
+        border,
+        46.0,
+        &mut settings.root_directory,
+        "选择 HTTP 服务器根目录",
+    );
+    checkbox_at(
+        ui,
+        border,
+        75.0,
         &mut settings.allow_directory_listing,
         "允许用户列出文件夹内容",
     );
-    draw_port_row(ui, "监听端口", &mut settings.port);
-    draw_runtime_row(
+    port_row_at(ui, border, 113.0, 0.0, &mut settings.port);
+    runtime_at(
         ui,
+        border,
+        145.0,
         &mut settings.enable_runtime_limit,
         &mut settings.runtime_seconds,
     );
+    output_at(app, ui, border, 167.0, 182.0, 24.0, ServerKind::Http);
 }
 
-fn draw_ssh_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+fn draw_ssh_settings(app: &mut ComtoolApp, ui: &mut egui::Ui, border: egui::Rect) {
     let user = crate::servers_ui::current_username();
-    let settings = &mut app.cfg.servers.ssh;
-    ui.label(format!(
+    let desc = format!(
         "This is a simple SSH/SFTP server: you can only log on using your current Windows login (\"{user}\") and the associated password.\n如需完整的 Windows SSH 服务器，请下载 MobaSSH。"
-    ));
-    ui.hyperlink_to("https://mobash.mobatek.net", "https://mobash.mobatek.net");
-    ui.add_space(4.0);
-    draw_port_row(ui, "监听端口", &mut settings.port);
-    draw_runtime_row(
+    );
+    desc_at(ui, border, 21.0, 43.0, &desc);
+    link_at(
         ui,
+        border,
+        102.0,
+        98.0,
+        "https://mobash.mobatek.net",
+        "https://mobash.mobatek.net",
+    );
+    let settings = &mut app.cfg.servers.ssh;
+    port_row_at(ui, border, 129.0, 0.0, &mut settings.port);
+    runtime_at(
+        ui,
+        border,
+        161.0,
         &mut settings.enable_runtime_limit,
         &mut settings.runtime_seconds,
     );
+    output_at(app, ui, border, 183.0, 198.0, 24.0, ServerKind::Ssh);
 }
 
-fn draw_telnet_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+fn draw_telnet_settings(app: &mut ComtoolApp, ui: &mut egui::Ui, border: egui::Rect) {
+    desc_at(
+        ui,
+        border,
+        20.0,
+        41.0,
+        "这是一个简单的 Telnet 服务器。\n- 远程用户只能登录当前的 COMTool 会话\n- 没有可用的高级选项",
+    );
     let settings = &mut app.cfg.servers.telnet;
-    ui.label("这是一个简单的 Telnet 服务器。");
-    ui.label("- 远程用户只能登录当前的 COMTool 会话");
-    ui.label("- 没有可用的高级选项");
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.add_sized(
-            [LABEL_W, 20.0],
-            egui::Label::new("监听端口").halign(egui::Align::RIGHT),
-        );
-        numeric_field(ui, &mut settings.port, NumField::classic(60.0, 1, 65535, 1));
-        ui.add_space(16.0);
-        ui.label("密码");
-        with_field_style(ui, |ui| {
-            ui.add_sized(
-                [120.0, 20.0],
-                egui::TextEdit::singleline(&mut settings.password),
-            );
-        });
-    });
-    checkbox_row(ui, &mut settings.prompt_on_connect, "在接受任何传入的连接前提示我");
-    draw_runtime_row(
+    // C# `ColumnDefinitions="92,60,57,Auto,6,62,*"`。
+    at(
         ui,
+        pos2(border.left(), border.top() + 95.0),
+        egui::vec2(border.width() - 1.0, FIELD_H),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            right_label(ui, 92.0, 6.0, "监听端口");
+            numeric_field(ui, &mut settings.port, NumField::classic(60.0, 1, 65535, 1));
+            ui.add_space(57.0);
+            ui.label(text("密码"));
+            ui.add_space(6.0);
+            classic_text(ui, &mut settings.password, 62.0);
+        },
+    );
+    checkbox_at(
+        ui,
+        border,
+        121.0,
+        &mut settings.prompt_on_connect,
+        "在接受任何传入的连接前提示我",
+    );
+    runtime_at(
+        ui,
+        border,
+        145.0,
         &mut settings.enable_runtime_limit,
         &mut settings.runtime_seconds,
     );
+    output_at(app, ui, border, 167.0, 182.0, 24.0, ServerKind::Telnet);
 }
 
-fn draw_nfs_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+fn draw_nfs_settings(app: &mut ComtoolApp, ui: &mut egui::Ui, border: egui::Rect) {
+    desc_at(
+        ui,
+        border,
+        20.0,
+        41.0,
+        "这是一个基础的 NFS 服务器。\n- 整个 \" 目录将被共享和导出\n- 登录时无需提供用户或密码信息\n- 远程用户将拥有与当前本地用户相同的权限\n- 没有可用的高级选项",
+    );
     let settings = &mut app.cfg.servers.nfs;
-    ui.label("这是一个基础的 NFS 服务器。");
-    ui.label("- 整个 \" 目录将被共享和导出");
-    ui.label("- 登录时无需提供用户或密码信息");
-    ui.label("- 远程用户将拥有与当前本地用户相同的权限");
-    ui.label("- 没有可用的高级选项");
-    ui.add_space(4.0);
-    draw_runtime_row(
+    runtime_at(
         ui,
+        border,
+        145.0,
         &mut settings.enable_runtime_limit,
         &mut settings.runtime_seconds,
     );
+    output_at(app, ui, border, 167.0, 182.0, 24.0, ServerKind::Nfs);
 }
 
-fn draw_vnc_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+fn draw_vnc_settings(app: &mut ComtoolApp, ui: &mut egui::Ui, border: egui::Rect) {
+    let url = format!("http://{}:{}", local_ip(), app.cfg.servers.vnc.http_port);
     let settings = &mut app.cfg.servers.vnc;
-    ui.label("这是一个基于 TightVNC 服务器的简单 VNC 服务器。");
-    ui.label(format!(
-        "- VNC 请求可被发送到 {} 端口",
+    let head = format!(
+        "这是一个基于 TightVNC 服务器的简单 VNC 服务器。\n- VNC 请求可被发送到 {} 端口",
         settings.port
-    ));
-    let url = format!("http://{}:{}", local_ip(), settings.http_port);
-    ui.horizontal(|ui| {
-        ui.label("- 您可以使用浏览器打开地址浏览: ");
-        ui.hyperlink_to(url.clone(), url);
-    });
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.label("密码");
-        with_field_style(ui, |ui| {
-            ui.add_sized(
-                [90.0, 20.0],
-                egui::TextEdit::singleline(&mut settings.password),
-            );
-        });
-        ui.add_space(8.0);
-        ui.label("端口");
-        numeric_field(ui, &mut settings.port, NumField::classic(60.0, 1, 65535, 1));
-        ui.add_space(8.0);
-        ui.label("HTTP 端口");
-        numeric_field(ui, &mut settings.http_port, NumField::classic(60.0, 1, 65535, 1));
-    });
-    draw_runtime_row(
+    );
+    desc_at(ui, border, 20.0, 39.0, &head);
+    at(
         ui,
+        pos2(border.left() + 20.0, border.top() + 76.0),
+        egui::vec2(border.width() - 20.0, 20.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.label(RichText::new("- 您可以使用浏览器打开地址浏览: ").size(TEXT_SIZE));
+            ui.hyperlink_to(
+                RichText::new(url.clone()).size(TEXT_SIZE).color(rgb(LINK_RGB)),
+                url.clone(),
+            );
+        },
+    );
+    // C# `Grid Margin="45,97,0,0"`：密码 / 端口 / HTTP 端口。
+    at(
+        ui,
+        pos2(border.left() + 45.0, border.top() + 97.0),
+        egui::vec2(border.width() - 45.0, FIELD_H),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.label(text("密码"));
+            ui.add_space(6.0);
+            classic_text(ui, &mut settings.password, 64.0);
+            ui.add_space(24.0);
+            ui.label(text("端口"));
+            ui.add_space(6.0);
+            numeric_field(ui, &mut settings.port, NumField::classic(60.0, 1, 65535, 1));
+            ui.add_space(26.0);
+            ui.label(text("HTTP 端口"));
+            ui.add_space(6.0);
+            numeric_field(
+                ui,
+                &mut settings.http_port,
+                NumField::classic(60.0, 1, 65535, 1),
+            );
+        },
+    );
+    runtime_at(
+        ui,
+        border,
+        145.0,
         &mut settings.enable_runtime_limit,
         &mut settings.runtime_seconds,
     );
+    output_at(app, ui, border, 168.0, 183.0, 23.0, ServerKind::Vnc);
 }
 
-fn draw_cron_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
-    let settings = &mut app.cfg.servers.cron;
-    ui.label("这是一个用于 COMTool 的简单 Cron 服务器。");
-    ui.label("- COMTool 停止时，该服务器无法运行");
-    ui.label("- 定时表达式与执行命令在下方编辑");
-    checkbox_row(
+fn draw_cron_settings(app: &mut ComtoolApp, ui: &mut egui::Ui, border: egui::Rect) {
+    desc_at(
         ui,
+        border,
+        20.0,
+        42.0,
+        "这是一个用于 COMTool 的简单 Cron 服务器。\n- COMTool 停止时，该服务器无法运行\n- 定时表达式与执行命令在下方编辑",
+    );
+    let settings = &mut app.cfg.servers.cron;
+    checkbox_at(
+        ui,
+        border,
+        106.0,
         &mut settings.start_with_app,
         "COMTool 启动时启动 Cron 服务器",
     );
-    ui.horizontal(|ui| {
-        ui.add_sized(
-            [LABEL_W, 20.0],
-            egui::Label::new("定时表达式").halign(egui::Align::RIGHT),
+    // C# `Grid Margin="0,130,17,0" ColumnDefinitions="97,*"`，两行同宽。
+    for (y, label, buf, hint) in [
+        (
+            130.0,
+            "定时表达式",
+            &mut settings.cron_expression,
+            "*/5 * * * *",
+        ),
+        (154.0, "执行命令", &mut settings.command, ""),
+    ] {
+        at(
+            ui,
+            pos2(border.left(), border.top() + y),
+            egui::vec2(border.width() - 17.0, FIELD_H),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                right_label(ui, 97.0, 5.0, label);
+                let w = ui.available_width().max(60.0);
+                classic_text_hint(ui, buf, w, hint);
+            },
         );
-        with_field_style(ui, |ui| {
-            ui.add_sized(
-                [FIELD_W, 20.0],
-                egui::TextEdit::singleline(&mut settings.cron_expression)
-                    .hint_text("*/5 * * * *"),
-            );
-        });
-    });
-    ui.horizontal(|ui| {
-        ui.add_sized(
-            [LABEL_W, 20.0],
-            egui::Label::new("执行命令").halign(egui::Align::RIGHT),
-        );
-        with_field_style(ui, |ui| {
-            ui.add_sized(
-                [FIELD_W, 20.0],
-                egui::TextEdit::singleline(&mut settings.command),
-            );
-        });
-    });
-    draw_runtime_row(
+    }
+    runtime_at(
         ui,
+        border,
+        182.0,
         &mut settings.enable_runtime_limit,
         &mut settings.runtime_seconds,
     );
+    output_at(app, ui, border, 210.0, 225.0, 23.0, ServerKind::Cron);
 }
 
-fn draw_iperf_settings(app: &mut ComtoolApp, ui: &mut egui::Ui) {
+fn draw_iperf_settings(app: &mut ComtoolApp, ui: &mut egui::Ui, border: egui::Rect) {
+    desc_at(
+        ui,
+        border,
+        20.0,
+        42.0,
+        "这是一个用于 COMTool 的简单 Iperf 服务器。\n您可通过运行以下命令来测试另一台电脑和此电脑之间的带宽:\niperf -c <MyComputerIpAddress>",
+    );
     let settings = &mut app.cfg.servers.iperf;
-    ui.label("这是一个用于 COMTool 的简单 Iperf 服务器。");
-    ui.label("您可通过运行以下命令来测试另一台电脑和此电脑之间的带宽:");
-    ui.label("iperf -c <MyComputerIpAddress>");
-    ui.add_space(4.0);
-    draw_runtime_row(
+    runtime_at(
         ui,
+        border,
+        145.0,
         &mut settings.enable_runtime_limit,
         &mut settings.runtime_seconds,
     );
+    output_at(app, ui, border, 167.0, 182.0, 24.0, ServerKind::Iperf);
 }
 
-fn draw_log(app: &mut ComtoolApp, ui: &mut egui::Ui, kind: ServerKind) {
+/// “服务器输出”标签与 `ClassicLog` 列表：1px `#808080`、11px Consolas、蓝底选中。
+fn output_at(
+    app: &mut ComtoolApp,
+    ui: &mut egui::Ui,
+    border: egui::Rect,
+    label_y: f32,
+    list_y: f32,
+    bottom: f32,
+    kind: ServerKind,
+) {
+    ui.painter().text(
+        pos2(border.left() + LOG_LEFT, border.top() + label_y),
+        Align2::LEFT_TOP,
+        "服务器输出",
+        text_font(),
+        rgb(TEXT_RGB),
+    );
+    let rect = egui::Rect::from_min_max(
+        pos2(border.left() + LOG_LEFT, border.top() + list_y),
+        pos2(
+            border.left() + LOG_LEFT + LOG_W,
+            (border.bottom() - bottom).max(border.top() + list_y + 20.0),
+        ),
+    );
+    ui.painter().rect(
+        rect,
+        0.0,
+        Color32::WHITE,
+        Stroke::new(1.0, rgb(LOG_BORDER_RGB)),
+        StrokeKind::Inside,
+    );
+    let inner = rect.shrink(1.0);
     let lines: Vec<String> = app.servers.row(kind).lines.iter().cloned().collect();
-    let height = (ui.available_height() - 40.0).max(120.0);
-    egui::ScrollArea::vertical()
-        .stick_to_bottom(true)
-        .auto_shrink([false, false])
-        .max_height(height)
-        .show(ui, |ui| {
-            ui.set_min_height(height);
-            for line in &lines {
-                ui.add(egui::Label::new(
-                    egui::RichText::new(line).monospace().size(11.0),
-                ));
-            }
-        });
+    let id = ui.make_persistent_id(("comtool-servers-log", kind.label()));
+    let mut selected: Option<usize> = ui
+        .data(|d| d.get_temp::<Option<usize>>(id))
+        .flatten();
+    at(
+        ui,
+        inner.min,
+        inner.size(),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(inner));
+            egui::ScrollArea::vertical()
+                .id_salt(id)
+                .auto_shrink([false, false])
+                .max_height(inner.height())
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                    ui.set_min_width(inner.width());
+                    let painter = ui.painter().clone();
+                    for (i, line) in lines.iter().enumerate() {
+                        let (row, resp) = ui.allocate_exact_size(
+                            egui::vec2(inner.width(), LOG_ROW_H),
+                            Sense::click(),
+                        );
+                        let is_sel = selected == Some(i);
+                        if is_sel {
+                            painter.rect_filled(row, 0.0, rgb(SELECT_BLUE));
+                        }
+                        painter.text(
+                            pos2(row.left() + 2.0, row.center().y),
+                            Align2::LEFT_CENTER,
+                            line,
+                            FontId::new(
+                                11.0,
+                                egui::FontFamily::Name(crate::fonts::MONO_FAMILY.into()),
+                            ),
+                            if is_sel {
+                                Color32::WHITE
+                            } else {
+                                rgb(TEXT_RGB)
+                            },
+                        );
+                        if resp.clicked() {
+                            selected = Some(i);
+                        }
+                    }
+                });
+        },
+    );
+    ui.data_mut(|d| d.insert_temp(id, selected));
 }
 
 #[cfg(windows)]

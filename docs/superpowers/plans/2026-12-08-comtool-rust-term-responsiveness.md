@@ -499,3 +499,19 @@ git commit -m "docs(rust): record terminal responsiveness fixes"
     改为 16 ms 上限。Linux pty 灌流下 100 次写入 p50 68.9 µs、p95 99.3 µs；
     VM TCP 灌流下界面消息泵延迟 p50 由 5–6 ms 降至 0–1 ms。Windows 实机串口
     高流量表现待用户复测。
+- 追加一轮（2026-12-08，服务器设置面板）：按用户要求把右侧设置面板改为与
+  MobaXterm / C# `ServersManagementWindow.axaml` 一致。`servers_view.rs` 的
+  `draw_panel` 改为 1px `#a0a0a0` 白底 Border（右距 20）、12px 半粗标题居中并
+  用白底遮断上边框；九类设置页的说明、端口、复选框、运行时间、根目录与输出标签
+  按 XAML 的 `Margin` 绝对定位，运行时间行右对齐（右距 44）；日志列表改为
+  `ClassicLog` 外观（1px `#808080`、11px Consolas、宽 376、底距 24/23，点击行
+  蓝底白字）；确定按钮仍在边框外底部居中。删除旧的流式 `draw_root_row` /
+  `draw_port_row` / `draw_runtime_row` / `draw_log`。本机 `cargo test
+  --workspace` 53 个目标、706 项通过，`cargo clippy --workspace --all-targets
+  -- -D warnings` 无告警。VM release 构建 36,498,944 B（2026-12-08 13:29:46，
+  SHA-256 `F6A1A896F4C8D1D241DDBAEA104EA9DBC13A6A83054D6996C2A38FB5B33FADDA`），
+  部署为 `perf-app.exe` 与 `comtool-app.exe`；部署时用户旧实例仍在运行，未终止，
+  需重开进程才会加载新二进制。采集 `shot-servers-final.png`（Telnet）、
+  `shot-servers-sel.png`（日志行选中）、`shot-servers-ssh.png`、
+  `shot-servers-ftp.png`、`shot-servers-vnc.png`、`shot-servers-cron.png`，
+  均为 740×472。灰度抗锯齿下的 12px 中文墨迹与日志行高差异见未跟踪报告 §7 第 31 条。
