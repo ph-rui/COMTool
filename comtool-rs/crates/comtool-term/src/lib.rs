@@ -13,6 +13,7 @@ pub mod draw;
 pub mod fontmap;
 pub mod highlight;
 pub mod keys;
+pub mod lcd;
 pub mod selftest;
 pub mod term;
 
@@ -21,6 +22,7 @@ pub use draw::{FrameDraw, GlyphDraw, RasterMetrics, build_frame, rasterize};
 pub use fontmap::{DEFAULT_SIZE_PX, FontKey, FontMetrics, FontSet};
 pub use highlight::{HighlightScheme, HighlightSpan, PALETTE, find_spans};
 pub use keys::{Key, Modifiers, key_to_bytes};
+pub use lcd::{LcdMask, compose, rasterize_mask};
 pub use selftest::{
     CjkState, EXPECTED_LEN, RowMetric, SPLIT_AT, measure_rows, raw4_bytes, replay_raw4,
 };
