@@ -40,6 +40,18 @@ fn base_viewport(window: &comtool_core::config::WindowConfig) -> egui::ViewportB
 const MIN_INNER_WIDTH: f32 = 500.0;
 const MIN_INNER_HEIGHT: f32 = 320.0;
 
+/// 验收钩子：`COMTOOL_RS_DEMO_SCALE=1.25` 设定 egui 缩放因子，用于在
+/// 96 DPI 的验收机上检查 125%/150% 缩放下的四边形落点。只接受有限正数。
+fn demo_scale() -> Option<f32> {
+    let raw = std::env::var("COMTOOL_RS_DEMO_SCALE").ok()?;
+    parse_demo_scale(&raw)
+}
+
+fn parse_demo_scale(raw: &str) -> Option<f32> {
+    let v: f32 = raw.trim().parse().ok()?;
+    (v.is_finite() && v > 0.0).then_some(v)
+}
+
 /// 解析内嵌 logo；失败时返回 None（退回 egui 默认图标）。
 fn window_icon() -> Option<egui::IconData> {
     let img = image::load_from_memory(include_bytes!("../assets/logo.png")).ok()?;
@@ -107,6 +119,9 @@ fn main() {
         opts,
         Box::new(
             move |cc: &eframe::CreationContext| -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>> {
+                if let Some(scale) = demo_scale() {
+                    cc.egui_ctx.set_zoom_factor(scale);
+                }
                 app::create_app(&cc.egui_ctx, config_path.clone())
                     .map(|a| {
                         Box::new(RootApp {
@@ -178,6 +193,17 @@ mod viewport_tests {
         let v = base_viewport(&cfg);
         assert_eq!(v.inner_size, Some(egui::emath::Vec2::new(1052.0, 742.0)));
         assert_eq!(v.maximized, Some(true));
+    }
+
+    #[test]
+    fn demo_scale_accepts_only_positive_finite() {
+        assert_eq!(super::parse_demo_scale("1.25"), Some(1.25));
+        assert_eq!(super::parse_demo_scale(" 1.5 "), Some(1.5));
+        assert_eq!(super::parse_demo_scale("0"), None);
+        assert_eq!(super::parse_demo_scale("-2"), None);
+        assert_eq!(super::parse_demo_scale("nan"), None);
+        assert_eq!(super::parse_demo_scale("inf"), None);
+        assert_eq!(super::parse_demo_scale("abc"), None);
     }
 
     #[test]
