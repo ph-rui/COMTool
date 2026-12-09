@@ -164,6 +164,50 @@ fn pos_to_cell(pos: egui::Pos2, rect: egui::Rect, m: &RasterMetrics) -> Option<(
     Some((x as u16, y as u16))
 }
 
+/// 词字符：Unicode 字母数字，加上终端里常见于路径/URL 的符号。
+///
+/// 双击时连续的同组字符算一个词；空格、引号、括号、`| ; * ? # $ % + = [ ] { } < > !`
+/// 等都是分隔符。这样 `/home/zlgmcu/tftp_dir`、`root@imx95evk:/tmp`、
+/// `192.168.1.10:8080`、`ser128k.bin` 都能整段选中（对齐 MobaXterm）。
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/' | '~' | ':' | '@' | '\\')
+}
+
+/// 行内某列所在的词，返回闭区间列号；该列不是词字符或落在行尾之外时返回 `None`。
+///
+/// 列宽规则与 `Tab::selection_text` 一致：ASCII 占 1 列，其余字符占 2 列。
+fn word_span(line: &str, col: u16) -> Option<(u16, u16)> {
+    let mut spans: Vec<(u16, u16, char)> = Vec::new();
+    let mut start = 0u16;
+    for ch in line.chars() {
+        let width = if ch.is_ascii() { 1 } else { 2 };
+        spans.push((start, start + width - 1, ch));
+        start += width;
+    }
+    let hit = spans.iter().position(|(a, b, _)| *a <= col && col <= *b)?;
+    if !is_word_char(spans[hit].2) {
+        return None;
+    }
+    let mut first = hit;
+    let mut last = hit;
+    while first > 0 && is_word_char(spans[first - 1].2) {
+        first -= 1;
+    }
+    while last + 1 < spans.len() && is_word_char(spans[last + 1].2) {
+        last += 1;
+    }
+    Some((spans[first].0, spans[last].1))
+}
+
+/// 选区落定（拖拽松开或双击选词）后直接写剪贴板；空选区不覆盖剪贴板内容。
+fn copy_selection(ctx: &egui::Context, tab: &Tab) {
+    if let Some(text) = tab.selection_text()
+        && !text.is_empty()
+    {
+        ctx.copy_text(text);
+    }
+}
+
 fn u32_to_color32(c: u32) -> egui::Color32 {
     egui::Color32::from_rgb(
         ((c >> 16) & 0xff) as u8,
@@ -602,15 +646,38 @@ pub fn draw_term(
 
     // 7) 选区交互 + 高亮
     if input_enabled {
+        // 命中测试用字形原点（含左内边距），与绘制坐标一致
+        let grid = egui::Rect::from_min_size(egui::pos2(ox, oy), egui::vec2(w - PAD_X, h));
+        let pointer_cell = || {
+            ctx.input(|i| i.pointer.interact_pos())
+                .and_then(|pos| pos_to_cell(pos, grid, &m))
+        };
         if resp.dragged_by(egui::PointerButton::Primary) {
-            if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
-                // 命中测试用字形原点（含左内边距），与绘制坐标一致
-                let grid = egui::Rect::from_min_size(egui::pos2(ox, oy), egui::vec2(w - PAD_X, h));
-                if let Some(cell) = pos_to_cell(pos, grid, &m) {
-                    let anchor = tab.sel.map(|s| s.anchor).unwrap_or(cell);
-                    tab.sel = Some(Selection { anchor, end: cell });
-                }
+            if let Some(cell) = pointer_cell() {
+                let anchor = tab.sel.map(|s| s.anchor).unwrap_or(cell);
+                tab.sel = Some(Selection { anchor, end: cell });
             }
+        } else if resp.double_clicked_by(egui::PointerButton::Primary) {
+            // 双击选中整段词并直接复制（MobaXterm 习惯）；高亮保留，复制内容走
+            // 与 Ctrl+C 相同的 `selection_text()`。
+            let word = pointer_cell().and_then(|(col, row)| {
+                let lines = tab.term.visible_text();
+                let line = lines.get(row as usize)?;
+                let (c0, c1) = word_span(line, col)?;
+                Some(Selection {
+                    anchor: (c0, row),
+                    end: (c1, row),
+                })
+            });
+            tab.sel = word;
+            copy_selection(ctx, tab);
+        } else if resp.drag_stopped_by(egui::PointerButton::Primary) {
+            // 拖拽选完即复制（MobaXterm 行为）：先把选区终点补到最终位置，再写剪贴板。
+            if let Some(cell) = pointer_cell() {
+                let anchor = tab.sel.map(|s| s.anchor).unwrap_or(cell);
+                tab.sel = Some(Selection { anchor, end: cell });
+            }
+            copy_selection(ctx, tab);
         } else if resp.clicked_by(egui::PointerButton::Primary) {
             tab.sel = None;
         }
@@ -892,7 +959,7 @@ fn draw_scrollbar(ui: &mut egui::Ui, tab: &mut Tab, rect: egui::Rect, style: Scr
 mod tests {
     use super::{
         Highlights, ScrollHold, ScrollStyle, ScrollZone, draw_term, find_highlight_bg,
-        glyph_origin_y, push_glyph_quad, wheel_lines,
+        glyph_origin_y, push_glyph_quad, wheel_lines, word_span,
     };
 
     fn run_draw(
@@ -959,6 +1026,45 @@ mod tests {
         });
         output.textures_delta.clear();
         output
+    }
+
+    #[test]
+    fn word_span_selects_whole_path() {
+        let line = "/home/zlgmcu/tftp_dir";
+        let end = line.len() as u16 - 1;
+        assert_eq!(word_span(line, 0), Some((0, end)));
+        assert_eq!(word_span(line, 9), Some((0, end)));
+        assert_eq!(word_span(line, end), Some((0, end)));
+        // 行尾之外的空白格不算词
+        assert_eq!(word_span(line, end + 1), None);
+    }
+
+    #[test]
+    fn word_span_keeps_host_and_port_in_one_word() {
+        for (line, col, end) in [
+            ("root@imx95evk:/tmp# ", 0u16, 17u16),
+            ("192.168.1.10:8080 ", 4, 16),
+            ("zlgmcu@zhangrui2:~/tftp_dir ", 12, 26),
+        ] {
+            assert_eq!(word_span(line, col), Some((0, end)), "line={line}");
+        }
+    }
+
+    #[test]
+    fn word_span_stops_at_delimiters() {
+        assert_eq!(word_span("ls -l /tmp", 3), Some((3, 4)));
+        assert_eq!(word_span("echo (foo) bar", 6), Some((6, 8)));
+        assert_eq!(word_span("a b", 1), None);
+        assert_eq!(word_span("abc", 3), None);
+        assert_eq!(word_span("", 0), None);
+    }
+
+    #[test]
+    fn word_span_counts_wide_chars_as_two_columns() {
+        // 「你好ab」：你好各占两列，a=4，b=5
+        assert_eq!(word_span("你好ab", 0), Some((0, 5)));
+        assert_eq!(word_span("你好ab", 3), Some((0, 5)));
+        assert_eq!(word_span("你好 ab", 4), None);
     }
 
     #[test]
