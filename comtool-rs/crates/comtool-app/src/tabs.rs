@@ -23,6 +23,26 @@ pub struct Selection {
     pub end: (u16, u16),
 }
 
+/// 拖动选区的粒度（MobaXterm 选中习惯）：双击后按词、三击后按行，
+/// 单击清除选区时回到按字符。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SelMode {
+    #[default]
+    Char,
+    Word,
+    Line,
+}
+
+/// 双击/三击选中后的锚点，供后续拖动按词、按行扩展。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SelAnchor {
+    pub mode: SelMode,
+    /// 双击/三击所在行。
+    pub row: u16,
+    /// `SelMode::Word` 下锚点词的列区间（含两端）；其它粒度不用。
+    pub word: (u16, u16),
+}
+
 /// 「录制终端输出到文件」的活动记录（C# `_recordingStream` 的标签级等价物）。
 pub struct OutputRecord {
     pub path: PathBuf,
@@ -37,13 +57,32 @@ impl Selection {
         (a.min(b), a.max(b))
     }
 
+    /// 该行的列区间（含两端）。跨行选区按「线性选区」处理：首行从按下列到行尾，
+    /// 末行从行首到松开列，中间各行整行；同一行时取两端的较小/较大列。
+    ///
+    /// 返回 `u16::MAX` 表示「到行尾」，由调用方按终端列数钳制。
     pub fn cols(&self, row: u16) -> Option<(u16, u16)> {
         let (r0, r1) = self.rows();
         if row < r0 || row > r1 {
             return None;
         }
-        let (a, b) = (self.anchor.0, self.end.0);
-        Some((a.min(b), a.max(b)))
+        if r0 == r1 {
+            let (a, b) = (self.anchor.0, self.end.0);
+            return Some((a.min(b), a.max(b)));
+        }
+        // 上边界取行号较小一端，下边界取行号较大一端；与拖拽方向无关。
+        let (top_col, bottom_col) = if self.anchor.1 <= self.end.1 {
+            (self.anchor.0, self.end.0)
+        } else {
+            (self.end.0, self.anchor.0)
+        };
+        if row == r0 {
+            Some((top_col, u16::MAX))
+        } else if row == r1 {
+            Some((0, bottom_col))
+        } else {
+            Some((0, u16::MAX))
+        }
     }
 }
 
@@ -235,6 +274,8 @@ pub struct Tab {
     pub off: CjkOffset,
     /// 选区（None = 无）。
     pub sel: Option<Selection>,
+    /// 双击/三击选中后的拖动粒度与锚点；单击清除时一起复位。
+    pub sel_anchor: Option<SelAnchor>,
     /// 活动连接（串口或 SSH）；None = 未连接。
     pub conn: Option<Box<dyn Conn>>,
     /// 连接状态。
@@ -284,6 +325,7 @@ impl Tab {
             term,
             off: CjkOffset::new(),
             sel: None,
+            sel_anchor: None,
             conn: None,
             status: ConnStatus::Closed(String::new()),
             line_ending: LineEndingFilter::default(),
@@ -355,6 +397,7 @@ impl Tab {
                 anchor: (0, 0),
                 end: (cols - 1, rows - 1),
             });
+            self.sel_anchor = None;
         }
         self.term.transcript()
     }
@@ -950,6 +993,35 @@ mod tests {
             tab.term.visible_text().iter().all(|l| l.is_empty()),
             "DSR 不应写入可见区"
         );
+    }
+
+    #[test]
+    fn selection_cols_use_linear_rows_not_a_rectangle() {
+        // 从第 0 行第 7 列拖到第 2 行第 2 列：首行 7..行尾、末行 0..2、中间整行。
+        let sel = Selection {
+            anchor: (7, 0),
+            end: (2, 2),
+        };
+        assert_eq!(sel.cols(0), Some((7, u16::MAX)));
+        assert_eq!(sel.cols(1), Some((0, u16::MAX)));
+        assert_eq!(sel.cols(2), Some((0, 2)));
+        assert_eq!(sel.cols(3), None);
+
+        // 反向拖拽（向上）与正向相同的行区间，不因 anchor/end 交换而错位。
+        let sel = Selection {
+            anchor: (2, 2),
+            end: (7, 0),
+        };
+        assert_eq!(sel.cols(0), Some((7, u16::MAX)));
+        assert_eq!(sel.cols(1), Some((0, u16::MAX)));
+        assert_eq!(sel.cols(2), Some((0, 2)));
+
+        // 单行仍是两端列之间的闭区间。
+        let sel = Selection {
+            anchor: (5, 1),
+            end: (2, 1),
+        };
+        assert_eq!(sel.cols(1), Some((2, 5)));
     }
 
     #[test]

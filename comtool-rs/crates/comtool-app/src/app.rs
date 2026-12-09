@@ -76,6 +76,27 @@ pub const TAB_RIGHT_MARGIN: f32 = 2.0;
 /// 标签内边距 左14 / 右8（C# TabItemBorder Padding="14,0,8,0"）。
 pub const TAB_PAD_L: f32 = 14.0;
 pub const TAB_PAD_R: f32 = 8.0;
+/// 标签换位滑动时长（C# `TabSlideDurationMs = 120`）。
+const TAB_SLIDE_SECS: f64 = 0.120;
+
+/// 标签换位动画：从旧视觉位置滑向新槽位的起始偏移与开始时刻。
+#[derive(Clone, Copy)]
+struct TabSlide {
+    from_x: f32,
+    start: f64,
+}
+
+/// 标签换位插入点（C# `TabReorderIndex.Resolve`）：指针越过的中线数量。
+/// 按视觉中线升序比较，指针恰在中线上时插入其右侧。
+fn tab_insert_index(pointer_x: f32, centers: &[f32]) -> usize {
+    centers.iter().filter(|x| **x <= pointer_x).count()
+}
+
+/// 120ms cubic ease-out（C# `1 - (1 - p)^3`）。
+fn tab_slide_eased(p: f32) -> f32 {
+    1.0 - (1.0 - p).powi(3)
+}
+
 /// 状态栏高度（C# MainWindow.axaml:330）。
 pub const STATUS_H: f32 = 34.0;
 /// 中央区左内边距（C# ContentArea Margin="32,0,0,0"）。
@@ -461,6 +482,10 @@ pub struct ComtoolApp {
     pub sidebar_visible: bool,
     /// 正在拖动换位的标签 id；None = 未拖拽（C# r67 标签拖动）。
     tab_drag: Option<u64>,
+    /// 被拖标签当前跟手水平偏移（相对布局槽位，像素）。
+    tab_drag_offset: f32,
+    /// 换位后其余标签的滑回动画：id → 起始偏移与开始时刻。
+    tab_slides: std::collections::HashMap<u64, TabSlide>,
     /// 分隔条拖拽起点宽度；None = 未拖拽。
     splitter_drag: Option<f32>,
     /// SFTP 侧栏宽度（C# `_browserSidebarWidth`：默认 460、不落盘）。
@@ -632,6 +657,8 @@ impl ComtoolApp {
             sidebar_width,
             sidebar_visible,
             tab_drag: None,
+            tab_drag_offset: 0.0,
+            tab_slides: std::collections::HashMap::new(),
             splitter_drag: None,
             browser_sidebar_width: 460.0,
             sftp_width_range: (360.0, 720.0),
@@ -1180,12 +1207,14 @@ impl ComtoolApp {
                 if let Some(tab) = self.tabs.get_mut(idx) {
                     tab.term.reset_output();
                     tab.sel = None;
+                    tab.sel_anchor = None;
                 }
             }
             Action::ClearScrollback => {
                 if let Some(tab) = self.tabs.get_mut(idx) {
                     tab.term.clear_scrollback_and_screen();
                     tab.sel = None;
+                    tab.sel_anchor = None;
                 }
             }
             Action::SetTitle => {
@@ -2288,41 +2317,154 @@ impl ComtoolApp {
         }
     }
 
-    /// 标签拖动换位（C# r67 `MoveTab`）：指针落在哪个标签上就把拖动中的标签
-    /// 移到该位置，选中态跟随标签本身而不是下标。
-    fn reorder_dragged_tab(&mut self, ctx: &egui::Context, rects: &[(u64, egui::Rect)]) {
+    /// 标签当前视觉偏移：拖动中的标签取跟手偏移，其余取滑回动画的缓动值。
+    fn tab_slide_offset(&self, id: u64, now: f64) -> f32 {
+        let Some(slide) = self.tab_slides.get(&id) else {
+            return 0.0;
+        };
+        let p = ((now - slide.start) / TAB_SLIDE_SECS) as f32;
+        if !p.is_finite() || p >= 1.0 {
+            0.0
+        } else {
+            slide.from_x * (1.0 - tab_slide_eased(p.max(0.0)))
+        }
+    }
+
+    /// 标签拖动换位（C# r67 `MoveTab` + r67.1 换位动画）。
+    ///
+    /// 用「布局槽位 + 当前动画偏移」得到视觉中线，指针越过某中线即插入其前；
+    /// 换位后其余标签从旧视觉位置滑向新槽位（120ms ease-out），被拖标签直接
+    /// 跟随指针。拖动中改序只改数据，本帧仍按旧槽位绘制，下一帧从新槽位续接。
+    fn reorder_dragged_tab(
+        &mut self,
+        ctx: &egui::Context,
+        rects: &[(u64, egui::Rect)],
+        now: f64,
+    ) {
         let Some(drag_id) = self.tab_drag else {
             return;
         };
         if !ctx.input(|i| i.pointer.primary_down()) {
+            // 松手：被拖标签从当前跟手偏移滑回槽位（C# EndTabDrag）。
+            if self.tab_drag_offset.abs() > 0.5 {
+                self.tab_slides.insert(
+                    drag_id,
+                    TabSlide {
+                        from_x: self.tab_drag_offset,
+                        start: now,
+                    },
+                );
+            }
             self.tab_drag = None;
+            self.tab_drag_offset = 0.0;
+            ctx.request_repaint();
             return;
         }
-        let Some(pos) = ctx.pointer_hover_pos().or_else(|| ctx.pointer_latest_pos()) else {
+        let Some(pos) = ctx.pointer_latest_pos() else {
             return;
         };
-        let Some(&(target_id, _)) = rects.iter().find(|(_, rect)| rect.contains(pos)) else {
-            return;
-        };
-        if target_id == drag_id {
-            return;
-        }
-        let (Some(from), Some(to)) = (
-            self.tabs.iter().position(|t| t.id == drag_id),
-            self.tabs.iter().position(|t| t.id == target_id),
-        ) else {
+
+        let old_visual: std::collections::HashMap<u64, f32> = rects
+            .iter()
+            .map(|(id, rect)| {
+                let offset = if *id == drag_id {
+                    self.tab_drag_offset
+                } else {
+                    self.tab_slide_offset(*id, now)
+                };
+                (*id, rect.center().x + offset)
+            })
+            .collect();
+        let mut centers: Vec<f32> = rects
+            .iter()
+            .filter(|(id, _)| *id != drag_id)
+            .map(|(id, rect)| rect.center().x + self.tab_slide_offset(*id, now))
+            .collect();
+        centers.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let insert_at = tab_insert_index(pos.x, &centers);
+
+        let visible: Vec<u64> = self
+            .tabs
+            .iter()
+            .filter(|tab| !tab.detached)
+            .map(|tab| tab.id)
+            .collect();
+        let Some(from_vis) = visible.iter().position(|id| *id == drag_id) else {
             self.tab_drag = None;
             return;
         };
-        let active_id = self.tabs.get(self.active).map(|t| t.id);
-        let tab = self.tabs.remove(from);
-        self.tabs.insert(to, tab);
+        if insert_at == from_vis {
+            return;
+        }
+        let mut new_visible = visible.clone();
+        new_visible.remove(from_vis);
+        let to = insert_at.min(new_visible.len());
+        new_visible.insert(to, drag_id);
+        if new_visible == visible {
+            return;
+        }
+
+        let active_id = self.tabs.get(self.active).map(|tab| tab.id);
+        let layout: Vec<(u64, bool)> = self
+            .tabs
+            .iter()
+            .map(|tab| (tab.id, tab.detached))
+            .collect();
+        let old_tabs = std::mem::take(&mut self.tabs);
+        let mut by_id: std::collections::HashMap<u64, Tab> =
+            old_tabs.into_iter().map(|tab| (tab.id, tab)).collect();
+        let mut new_tabs = Vec::with_capacity(by_id.len());
+        let mut vis_iter = new_visible.into_iter();
+        for (id, detached) in layout {
+            if detached {
+                if let Some(tab) = by_id.remove(&id) {
+                    new_tabs.push(tab);
+                }
+            } else if let Some(id) = vis_iter.next()
+                && let Some(tab) = by_id.remove(&id)
+            {
+                new_tabs.push(tab);
+            }
+        }
+        self.tabs = new_tabs;
         if let Some(id) = active_id
-            && let Some(pos) = self.tabs.iter().position(|t| t.id == id)
+            && let Some(idx) = self.tabs.iter().position(|tab| tab.id == id)
         {
-            self.active = pos;
+            self.active = idx;
         }
-        ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+
+        // 新槽位按新顺序重新排；旧视觉位置与新槽位之差作为滑动起点。
+        let widths: std::collections::HashMap<u64, f32> = rects
+            .iter()
+            .map(|(id, rect)| (*id, rect.width()))
+            .collect();
+        let start_x = rects.first().map(|(_, rect)| rect.left()).unwrap_or(0.0);
+        let mut x = start_x;
+        for tab in self.tabs.iter().filter(|tab| !tab.detached) {
+            let Some(w) = widths.get(&tab.id).copied() else {
+                continue;
+            };
+            let new_center = x + w * 0.5;
+            if tab.id == drag_id {
+                self.tab_drag_offset = pos.x - new_center;
+            } else {
+                let old_x = old_visual.get(&tab.id).copied().unwrap_or(new_center);
+                let from_x = old_x - new_center;
+                if from_x.abs() > 0.5 {
+                    self.tab_slides.insert(
+                        tab.id,
+                        TabSlide {
+                            from_x,
+                            start: now,
+                        },
+                    );
+                } else {
+                    self.tab_slides.remove(&tab.id);
+                }
+            }
+            x += w + TAB_RIGHT_MARGIN;
+        }
+        ctx.request_repaint();
     }
 
     /// 关闭独立标签窗口：连接仍在线时回到标签条并选中（C# `InsertDetachedTab`），
@@ -4240,6 +4382,13 @@ impl ComtoolApp {
         let mut detach_idx: Option<usize> = None;
         let mut reconnect_idx: Option<usize> = None;
         let mut tab_rects: Vec<(u64, egui::Rect)> = Vec::new();
+        let now = ctx.input(|i| i.time);
+        self.tab_slides
+            .retain(|_, slide| now - slide.start < TAB_SLIDE_SECS);
+        if !self.tab_slides.is_empty() || self.tab_drag.is_some() {
+            ctx.request_repaint();
+        }
+        let mut tab_items: Vec<TabItem> = Vec::new();
         if has_tab {
             // C# `TabBarBackgroundBrush`：深色标签条比窗口底色浅一档（#2b2b2b）。
             let tab_frame = egui::Frame::side_top_panel(ui.style())
@@ -4260,7 +4409,7 @@ impl ComtoolApp {
                             if self.tabs[i].detached {
                                 continue;
                             }
-                            draw_tab_item(
+                            tab_items.push(layout_tab_item(
                                 self,
                                 ui,
                                 i,
@@ -4268,12 +4417,31 @@ impl ComtoolApp {
                                 &mut detach_idx,
                                 &mut reconnect_idx,
                                 &mut tab_rects,
-                            );
+                            ));
                         }
                         // M2-WP1：新建入口移至侧栏头部「＋」（C# 对齐），tab 条只留 tab。
                         // ZMODEM 进度在底部状态条显示（见 draw_status_bar）。
                     });
+
+                    // 先画其余标签、最后画被拖标签：跟手标签恒在最上层
+                    // （C# r67.2 `RaiseTabDragZIndex`）。
+                    let drag_id = self.tab_drag;
+                    let pointer_x = ctx.pointer_latest_pos().map(|p| p.x);
+                    for item in tab_items.iter().filter(|it| Some(it.id) != drag_id) {
+                        let offset = self.tab_slide_offset(item.id, now);
+                        paint_tab_item(ui, item, offset, 1.0);
+                    }
+                    if let Some(item) = tab_items.iter().find(|it| Some(it.id) == drag_id) {
+                        let offset = pointer_x
+                            .map(|x| x - item.rect.center().x)
+                            .unwrap_or(self.tab_drag_offset);
+                        self.tab_drag_offset = offset;
+                        paint_tab_item(ui, item, offset, 0.6);
+                    }
                 });
+        }
+        if self.tab_drag.is_some() {
+            ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
         if let Some(i) = close_idx {
             self.close_tab(i);
@@ -4284,7 +4452,7 @@ impl ComtoolApp {
         if let Some(i) = reconnect_idx {
             self.reconnect_serial(i);
         }
-        self.reorder_dragged_tab(&ctx, &tab_rects);
+        self.reorder_dragged_tab(&ctx, &tab_rects, now);
 
         // ── 底部状态条：ZMODEM 传输期间显示进度，否则显示远程监控快照。
         //    两者都没有时不占高度，终端直接贴底。──
@@ -5211,12 +5379,29 @@ fn truncate_title(ctx: &egui::Context, text: &str, font_id: &egui::FontId, max_w
     format!("{out}\u{2026}")
 }
 
+/// 标签条单帧绘制数据。先分配响应、再统一绘制，才能把被拖标签画在
+/// 相邻标签之上（C# r67.2 `RaiseTabDragZIndex`）。
+struct TabItem {
+    id: u64,
+    rect: egui::Rect,
+    tab_bg: egui::Color32,
+    tab_border: egui::Color32,
+    title: String,
+    title_color: egui::Color32,
+    icon: char,
+    icon_color: egui::Color32,
+    icon_w: f32,
+    close_rect: egui::Rect,
+    /// 关闭钮 hover 底色；`None` = 未悬停。
+    close_hover_bg: Option<egui::Color32>,
+}
+
 /// 画单个标签（C# `AppStyles.axaml` TabItemBorder/TabKindIcon/TabTitle/TabCloseButton）：
 /// 高 36、MinWidth 112、内边距左 14/右 8、右边距 2、圆角 4,4,0,0；
 /// 类型图标 13px（类型色恒定，选中不变色，C# r48）；标题 12px；
 /// 关闭钮 16×16、✕ 10px、hover 底 #d9d9d9（选中 tab 上 #5a5a5a）。
 #[allow(clippy::too_many_arguments)]
-fn draw_tab_item(
+fn layout_tab_item(
     app: &mut ComtoolApp,
     ui: &mut egui::Ui,
     i: usize,
@@ -5224,8 +5409,12 @@ fn draw_tab_item(
     detach_idx: &mut Option<usize>,
     reconnect_idx: &mut Option<usize>,
     rects: &mut Vec<(u64, egui::Rect)>,
-) {
+) -> TabItem {
     let tab = &app.tabs[i];
+    let tab_id = tab.id;
+    let tab_kind = tab.kind;
+    let tab_connected = matches!(tab.status, ConnStatus::Open);
+    let tab_title = tab.title.clone();
     let selected = i == app.active;
     let (tab_bg, tab_border) = if selected {
         (app.theme.tab_sel_bg, app.theme.tab_sel_border)
@@ -5237,7 +5426,7 @@ fn draw_tab_item(
     } else {
         app.theme.window_text
     };
-    let (icon_ch, icon_color) = tab_kind_icon(tab.kind);
+    let (icon_ch, icon_color) = tab_kind_icon(tab_kind);
 
     let fa_id = egui::FontId::new(13.0, egui::FontFamily::Name(crate::fonts::FA_FAMILY.into()));
     let title_id = egui::FontId::new(12.0, egui::FontFamily::Proportional);
@@ -5247,7 +5436,7 @@ fn draw_tab_item(
             .width()
     });
     let max_title_w = 110.0;
-    let title = truncate_title(ui.ctx(), &tab.title, &title_id, max_title_w);
+    let title = truncate_title(ui.ctx(), &tab_title, &title_id, max_title_w);
     let title_w = ui.ctx().fonts_mut(|f| {
         f.layout_no_wrap(title.clone(), title_id.clone(), title_color)
             .rect
@@ -5259,63 +5448,17 @@ fn draw_tab_item(
     let w = TAB_MIN_W.max(content_w).min(240.0);
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(w, TAB_BAR_H), egui::Sense::click_and_drag());
-    rects.push((tab.id, rect));
-    let rounding = egui::CornerRadius {
-        nw: 4,
-        ne: 4,
-        sw: 0,
-        se: 0,
-    };
-    ui.painter().rect(
-        rect,
-        rounding,
-        tab_bg,
-        egui::Stroke::new(1.0, tab_border),
-        egui::StrokeKind::Inside,
-    );
-
-    let cy = rect.center().y;
-    // 类型图标 13px：颜色随类型，不随选中态变化。
-    ui.painter().text(
-        egui::pos2(rect.left() + TAB_PAD_L, cy),
-        egui::Align2::LEFT_CENTER,
-        icon_ch.to_string(),
-        fa_id,
-        icon_color,
-    );
-    // 标题 12px。
-    ui.painter().text(
-        egui::pos2(rect.left() + TAB_PAD_L + icon_w + 4.0, cy),
-        egui::Align2::LEFT_CENTER,
-        title,
-        title_id,
-        title_color,
-    );
+    rects.push((tab_id, rect));
 
     // 关闭钮：16×16，距标签右缘 8px（C# TabCloseButton）。
     let close_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.right() - TAB_PAD_R - 8.0, cy),
+        egui::pos2(rect.right() - TAB_PAD_R - 8.0, rect.center().y),
         egui::vec2(16.0, 16.0),
     );
     let close_resp = ui.interact(
         close_rect,
-        ui.make_persistent_id(format!("close_tab_{}", tab.id)),
+        ui.make_persistent_id(format!("close_tab_{tab_id}")),
         egui::Sense::click(),
-    );
-    if close_resp.hovered() {
-        let hover_c = if selected {
-            egui::Color32::from_rgb(0x5a, 0x5a, 0x5a)
-        } else {
-            egui::Color32::from_rgb(0xd9, 0xd9, 0xd9)
-        };
-        ui.painter().rect_filled(close_rect, 3.0, hover_c);
-    }
-    ui.painter().text(
-        close_rect.center(),
-        egui::Align2::CENTER_CENTER,
-        "×",
-        egui::FontId::new(10.0, egui::FontFamily::Proportional),
-        title_color,
     );
 
     if close_resp.clicked() {
@@ -5324,18 +5467,20 @@ fn draw_tab_item(
         app.active = i;
     }
     if resp.drag_started() {
-        app.tab_drag = Some(tab.id);
+        app.tab_drag = Some(tab_id);
+        app.tab_drag_offset = 0.0;
+        // 该标签自己的滑回动画让位给跟手位移。
+        app.tab_slides.remove(&tab_id);
     }
     // C# `OnTabDoubleTapped`：只对已连接的标签脱离；关闭钮上的双击不算。
     if resp.double_clicked() && !close_resp.hovered() {
         *detach_idx = Some(i);
     }
     // C# 标签右键菜单：仅串口标签有「Reconnect now」，断线时启用。
-    if tab.kind == Some(SessionKind::Serial) {
-        let connected = matches!(tab.status, ConnStatus::Open);
+    if tab_kind == Some(SessionKind::Serial) {
         resp.context_menu(|ui| {
             if ui
-                .add_enabled(!connected, egui::Button::new("Reconnect now"))
+                .add_enabled(!tab_connected, egui::Button::new("Reconnect now"))
                 .clicked()
             {
                 *reconnect_idx = Some(i);
@@ -5344,6 +5489,79 @@ fn draw_tab_item(
         });
     }
     resp.on_hover_text("Double click to detach as a window");
+
+    TabItem {
+        id: tab_id,
+        rect,
+        tab_bg,
+        tab_border,
+        title,
+        title_color,
+        icon: icon_ch,
+        icon_color,
+        icon_w,
+        close_rect,
+        close_hover_bg: (close_resp.hovered() && app.tab_drag.is_none()).then_some(if selected {
+            egui::Color32::from_rgb(0x5a, 0x5a, 0x5a)
+        } else {
+            egui::Color32::from_rgb(0xd9, 0xd9, 0xd9)
+        }),
+    }
+}
+
+/// 按视觉偏移绘制标签。被拖标签以 0.6 不透明度画在最后（C# `Border.dragging`
+/// 的 Opacity 0.6），保证跟手标签不被相邻标签盖住。
+fn paint_tab_item(ui: &egui::Ui, item: &TabItem, offset: f32, opacity: f32) {
+    let mut p = ui.painter().clone();
+    if opacity < 1.0 {
+        p.multiply_opacity(opacity);
+    }
+    let rect = item.rect.translate(egui::vec2(offset, 0.0));
+    let close_rect = item.close_rect.translate(egui::vec2(offset, 0.0));
+    let cy = rect.center().y;
+    let rounding = egui::CornerRadius {
+        nw: 4,
+        ne: 4,
+        sw: 0,
+        se: 0,
+    };
+    p.rect(
+        rect,
+        rounding,
+        item.tab_bg,
+        egui::Stroke::new(1.0, item.tab_border),
+        egui::StrokeKind::Inside,
+    );
+
+    let fa_id = egui::FontId::new(13.0, egui::FontFamily::Name(crate::fonts::FA_FAMILY.into()));
+    let title_id = egui::FontId::new(12.0, egui::FontFamily::Proportional);
+    // 类型图标 13px：颜色随类型，不随选中态变化。
+    p.text(
+        egui::pos2(rect.left() + TAB_PAD_L, cy),
+        egui::Align2::LEFT_CENTER,
+        item.icon.to_string(),
+        fa_id,
+        item.icon_color,
+    );
+    // 标题 12px。
+    p.text(
+        egui::pos2(rect.left() + TAB_PAD_L + item.icon_w + 4.0, cy),
+        egui::Align2::LEFT_CENTER,
+        item.title.clone(),
+        title_id,
+        item.title_color,
+    );
+
+    if let Some(hover_c) = item.close_hover_bg {
+        p.rect_filled(close_rect, 3.0, hover_c);
+    }
+    p.text(
+        close_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "×",
+        egui::FontId::new(10.0, egui::FontFamily::Proportional),
+        item.title_color,
+    );
 }
 
 /// 「＋」新建会话按钮（accent 底白字，C# SidebarAddButton 24×24 圆角 4 /
@@ -6010,6 +6228,25 @@ mod tests {
         app.tabs[0].status = ConnStatus::Closed("gone".into());
         app.reattach_detached(0);
         assert!(app.tabs.is_empty());
+    }
+
+    #[test]
+    fn tab_insert_index_uses_visual_midlines() {
+        // C# `TabReorderIndex.Resolve`：指针越过某标签中线即插入其前。
+        let centers = [100.0, 220.0, 340.0];
+        assert_eq!(tab_insert_index(50.0, &centers), 0);
+        assert_eq!(tab_insert_index(100.0, &centers), 1, "恰在中线上插入其右侧");
+        assert_eq!(tab_insert_index(200.0, &centers), 1);
+        assert_eq!(tab_insert_index(300.0, &centers), 2);
+        assert_eq!(tab_insert_index(500.0, &centers), 3);
+    }
+
+    #[test]
+    fn tab_slide_ease_matches_csharp_cubic_out() {
+        // C# `1 - (1 - p)^3`，120ms 内从起点滑到 0，端点精确落位。
+        assert!((tab_slide_eased(0.0) - 0.0).abs() < 1e-6);
+        assert!((tab_slide_eased(0.5) - 0.875).abs() < 1e-6);
+        assert!((tab_slide_eased(1.0) - 1.0).abs() < 1e-6);
     }
 
     #[test]

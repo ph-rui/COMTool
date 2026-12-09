@@ -16,7 +16,7 @@ use comtool_term::{FontSet, Key, Modifiers, RasterMetrics, build_frame};
 
 use crate::glyph_atlas::{AtlasEntry, GlyphKey};
 use crate::macro_ui::{now_ms, record_key_name, text_is_recordable};
-use crate::tabs::{Selection, Tab};
+use crate::tabs::{SelAnchor, SelMode, Selection, Tab};
 
 /// 由主字体度量推出单元几何（cell 宽 = '0' 前进宽度，行高含 lineGap，
 /// 基线 = ascent + lineGap/2），与 C# 版的 `FormattedText` 同一约定。
@@ -208,6 +208,67 @@ fn copy_selection(ctx: &egui::Context, tab: &Tab) {
     }
 }
 
+/// 某格是否落在当前选区内（用于判断双击/三击后的拖动是否按词/按行继续）。
+fn selection_contains(sel: Selection, cell: (u16, u16)) -> bool {
+    sel.cols(cell.1)
+        .is_some_and(|(c0, c1)| cell.0 >= c0 && cell.0 <= c1)
+}
+
+/// 按双击（词）/三击（行）建立的锚点，把选区扩展到指针所在格。
+///
+/// 词模式跨行时首行从锚点词首到行尾、末行从行首到指针词尾，中间整行；
+/// 行模式整行选取（行内容由 `visible_text` 去尾空格）。列宽规则与
+/// `Tab::selection_text` 一致：ASCII 1 列、其余 2 列。
+fn extend_selection(tab: &Tab, anchor: SelAnchor, cell: (u16, u16)) -> Selection {
+    let (col, row) = cell;
+    let (cols, _) = tab.term.size();
+    match anchor.mode {
+        SelMode::Char => Selection {
+            anchor: (col, row),
+            end: (col, row),
+        },
+        SelMode::Word => {
+            let (aw0, aw1) = anchor.word;
+            let pointer = tab
+                .term
+                .visible_text()
+                .get(row as usize)
+                .and_then(|line| word_span(line, col))
+                .unwrap_or((col, col));
+            if row == anchor.row {
+                Selection {
+                    anchor: (aw0.min(pointer.0), row),
+                    end: (aw1.max(pointer.1), row),
+                }
+            } else if row > anchor.row {
+                Selection {
+                    anchor: (aw0, anchor.row),
+                    end: (pointer.1, row),
+                }
+            } else {
+                Selection {
+                    anchor: (aw1, anchor.row),
+                    end: (pointer.0, row),
+                }
+            }
+        }
+        SelMode::Line => {
+            let last = cols.saturating_sub(1);
+            if row >= anchor.row {
+                Selection {
+                    anchor: (0, anchor.row),
+                    end: (last, row),
+                }
+            } else {
+                Selection {
+                    anchor: (last, anchor.row),
+                    end: (0, row),
+                }
+            }
+        }
+    }
+}
+
 fn u32_to_color32(c: u32) -> egui::Color32 {
     egui::Color32::from_rgb(
         ((c >> 16) & 0xff) as u8,
@@ -225,6 +286,7 @@ fn handle_key(ctx: &egui::Context, tab: &mut Tab, key: egui::Key, modifiers: &eg
     }
     if key == egui::Key::Escape {
         tab.sel = None;
+        tab.sel_anchor = None;
         return;
     }
     if let Some(sk) = egui_special_key(key) {
@@ -408,6 +470,21 @@ pub fn draw_term(
     let painter = ui.painter();
     let ox = area_rect.min.x + PAD_X;
     let oy = area_rect.min.y;
+
+    // 3.2) 悬停终端文字区显示文本光标（C# r47：`view.Cursor = IBeam`）。
+    //      滚动条不在其内，仍保持箭头。
+    if input_enabled
+        && let Some(pos) = ctx.pointer_hover_pos()
+    {
+        let text_right = (full_right - bar_w).max(area_rect.right());
+        let text_area = egui::Rect::from_min_max(
+            area_rect.min,
+            egui::pos2(text_right, ui.max_rect().bottom()),
+        );
+        if text_area.contains(pos) {
+            ctx.set_cursor_icon(egui::CursorIcon::Text);
+        }
+    }
 
     // 3.5) 右键行为（C# `OnTerminalPointerPressed`）：
     // 普通右键 = 有选区复制并清除选区，无选区粘贴；Shift+右键 = 终端菜单。
@@ -652,20 +729,51 @@ pub fn draw_term(
             ctx.input(|i| i.pointer.interact_pos())
                 .and_then(|pos| pos_to_cell(pos, grid, &m))
         };
+        let press_cell = || {
+            ctx.input(|i| i.pointer.press_origin())
+                .and_then(|pos| pos_to_cell(pos, grid, &m))
+        };
         if resp.dragged_by(egui::PointerButton::Primary) {
             if let Some(cell) = pointer_cell() {
-                // 新区选的锚点取按下位置：拖拽被识别时指针已离开起点，直接用
-                // 当前格会丢掉开头几列（快速拖拽尤其明显）。
-                let start_new =
-                    tab.sel.is_none() || resp.drag_started_by(egui::PointerButton::Primary);
-                let anchor = if start_new {
-                    ctx.input(|i| i.pointer.press_origin())
-                        .and_then(|pos| pos_to_cell(pos, grid, &m))
-                        .unwrap_or(cell)
+                if resp.drag_started_by(egui::PointerButton::Primary) {
+                    // 新区选的锚点取按下位置：拖拽被识别时指针已离开起点，直接用
+                    // 当前格会丢掉开头几列（快速拖拽尤其明显）。
+                    let start = press_cell().unwrap_or(cell);
+                    // 双击/三击后在选区内按下并拖动：继续按词/按行扩展，
+                    // 而不是退回按字符（MobaXterm 行为）。
+                    if let Some(anchor) = tab
+                        .sel_anchor
+                        .filter(|_| tab.sel.is_some_and(|s| selection_contains(s, start)))
+                    {
+                        tab.sel = Some(extend_selection(tab, anchor, cell));
+                    } else {
+                        tab.sel_anchor = None;
+                        tab.sel = Some(Selection {
+                            anchor: start,
+                            end: cell,
+                        });
+                    }
+                } else if let Some(anchor) = tab.sel_anchor {
+                    tab.sel = Some(extend_selection(tab, anchor, cell));
                 } else {
-                    tab.sel.map(|s| s.anchor).unwrap_or(cell)
-                };
-                tab.sel = Some(Selection { anchor, end: cell });
+                    let anchor = tab.sel.map(|s| s.anchor).unwrap_or(cell);
+                    tab.sel = Some(Selection { anchor, end: cell });
+                }
+            }
+        } else if resp.triple_clicked_by(egui::PointerButton::Primary) {
+            // 三击选中整行并直接复制（MobaXterm 习惯）。
+            if let Some((_, row)) = pointer_cell() {
+                let last = tc.saturating_sub(1);
+                tab.sel = Some(Selection {
+                    anchor: (0, row),
+                    end: (last, row),
+                });
+                tab.sel_anchor = Some(SelAnchor {
+                    mode: SelMode::Line,
+                    row,
+                    word: (0, last),
+                });
+                copy_selection(ctx, tab);
             }
         } else if resp.double_clicked_by(egui::PointerButton::Primary) {
             // 双击选中整段词并直接复制（MobaXterm 习惯）；高亮保留，复制内容走
@@ -674,22 +782,35 @@ pub fn draw_term(
                 let lines = tab.term.visible_text();
                 let line = lines.get(row as usize)?;
                 let (c0, c1) = word_span(line, col)?;
-                Some(Selection {
-                    anchor: (c0, row),
-                    end: (c1, row),
-                })
+                Some((
+                    Selection {
+                        anchor: (c0, row),
+                        end: (c1, row),
+                    },
+                    SelAnchor {
+                        mode: SelMode::Word,
+                        row,
+                        word: (c0, c1),
+                    },
+                ))
             });
-            tab.sel = word;
+            tab.sel = word.map(|(sel, _)| sel);
+            tab.sel_anchor = word.map(|(_, anchor)| anchor);
             copy_selection(ctx, tab);
         } else if resp.drag_stopped_by(egui::PointerButton::Primary) {
             // 拖拽选完即复制（MobaXterm 行为）：先把选区终点补到最终位置，再写剪贴板。
             if let Some(cell) = pointer_cell() {
-                let anchor = tab.sel.map(|s| s.anchor).unwrap_or(cell);
-                tab.sel = Some(Selection { anchor, end: cell });
+                if let Some(anchor) = tab.sel_anchor {
+                    tab.sel = Some(extend_selection(tab, anchor, cell));
+                } else {
+                    let anchor = tab.sel.map(|s| s.anchor).unwrap_or(cell);
+                    tab.sel = Some(Selection { anchor, end: cell });
+                }
             }
             copy_selection(ctx, tab);
         } else if resp.clicked_by(egui::PointerButton::Primary) {
             tab.sel = None;
+            tab.sel_anchor = None;
         }
     }
     if let Some(sel) = tab.sel {
@@ -968,9 +1089,11 @@ fn draw_scrollbar(ui: &mut egui::Ui, tab: &mut Tab, rect: egui::Rect, style: Scr
 #[cfg(test)]
 mod tests {
     use super::{
-        Highlights, ScrollHold, ScrollStyle, ScrollZone, draw_term, find_highlight_bg,
-        glyph_origin_y, push_glyph_quad, wheel_lines, word_span,
+        Highlights, ScrollHold, ScrollStyle, ScrollZone, SelAnchor, SelMode, draw_term,
+        extend_selection, find_highlight_bg, glyph_origin_y, push_glyph_quad, selection_contains,
+        wheel_lines, word_span,
     };
+    use comtool_term::HighlightScheme;
 
     fn run_draw(
         ctx: &egui::Context,
@@ -1075,6 +1198,52 @@ mod tests {
         assert_eq!(word_span("你好ab", 0), Some((0, 5)));
         assert_eq!(word_span("你好ab", 3), Some((0, 5)));
         assert_eq!(word_span("你好 ab", 4), None);
+    }
+
+    #[test]
+    fn word_selection_extends_by_word_and_spans_rows() {
+        use crate::tabs::Tab;
+        let mut tab = Tab::new(1, "t", 20, 4, 1000, HighlightScheme::Default);
+        tab.term.write(b"ls /tmp\r\ncd /home\r\n");
+        let anchor = SelAnchor {
+            mode: SelMode::Word,
+            row: 0,
+            word: (3, 7), // `/tmp`
+        };
+        // 同一行向右扩到 `/home` 时两段词一起选中。
+        let sel = extend_selection(&tab, anchor, (5, 1));
+        assert_eq!(sel.rows(), (0, 1));
+        assert_eq!(sel.cols(0), Some((3, u16::MAX)));
+        assert_eq!(sel.cols(1), Some((0, 7)));
+        assert!(selection_contains(sel, (4, 0)));
+        assert!(!selection_contains(sel, (1, 0)), "词首之前不属于选区");
+
+        // 向上拖动（锚点在下）仍按首行/末行展开。
+        let anchor = SelAnchor {
+            mode: SelMode::Word,
+            row: 1,
+            word: (3, 7),
+        };
+        let sel = extend_selection(&tab, anchor, (0, 0));
+        assert_eq!(sel.cols(0), Some((0, u16::MAX)));
+        assert_eq!(sel.cols(1), Some((0, 7)));
+    }
+
+    #[test]
+    fn line_selection_covers_whole_rows_in_both_directions() {
+        use crate::tabs::Tab;
+        let tab = Tab::new(1, "t", 20, 4, 1000, HighlightScheme::Default);
+        let anchor = SelAnchor {
+            mode: SelMode::Line,
+            row: 1,
+            word: (0, 19),
+        };
+        let down = extend_selection(&tab, anchor, (7, 2));
+        assert_eq!(down.cols(1), Some((0, u16::MAX)));
+        assert_eq!(down.cols(2), Some((0, 19)));
+        let up = extend_selection(&tab, anchor, (7, 0));
+        assert_eq!(up.cols(0), Some((0, u16::MAX)));
+        assert_eq!(up.cols(1), Some((0, 19)));
     }
 
     #[test]
