@@ -343,6 +343,10 @@ fn wheel_lines(delta_y: f32, unit_line: bool, char_h: f32, residual: &mut f32) -
 /// 滚动条宽度（C# `TerminalScrollBarWidth`）。
 pub const SCROLLBAR_W: f32 = 16.0;
 
+/// 终端网格左侧内边距：第 0 列字形（如 `C`、`W`、`l`）的字面本来就贴着
+/// 单元格左缘，面板裁剪会把笔画切掉几个像素（Windows 全屏截图可见首字母缺半）。
+pub const PAD_X: f32 = 4.0;
+
 #[allow(clippy::too_many_arguments)]
 pub fn draw_term(
     ctx: &egui::Context,
@@ -362,9 +366,7 @@ pub fn draw_term(
 
     // 1) 随可用区域调整网格列/行（显示滚动条时右侧让出 16px）
     //
-    // 左侧留 PAD_X：第 0 列字形（如 `C`、`W`、`l`）的字面本来就贴着单元格
-    // 左缘，面板裁剪会把笔画切掉几个像素（Windows 全屏截图可见首字母缺半）。
-    const PAD_X: f32 = 4.0;
+    // 左侧留 PAD_X：首列字形贴单元格左缘，面板裁剪会切掉笔画（见常量注释）。
     let bar_w = if tab.scrollbar_visible {
         SCROLLBAR_W
     } else {
@@ -1546,4 +1548,165 @@ mod tests {
             "三次重复的 Enter 事件应各发送一个 CR"
         );
     }
+
+    /// 用真实 egui 指针事件驱动 `draw_term`：三击选行后拖动应按行扩展，
+    /// 向上、向下两个方向都要包含跨过的所有行。
+    #[test]
+    fn triple_click_drag_expands_by_line_in_both_directions() {
+        use crate::tabs::Tab;
+        use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
+
+        #[allow(clippy::too_many_arguments)]
+        fn frame(
+            ctx: &egui::Context,
+            fonts: &comtool_term::FontSet,
+            tab: &mut Tab,
+            origin: &mut Pos2,
+            time: f64,
+            events: Vec<Event>,
+        ) {
+            let highlights = Highlights {
+                rows: &[],
+                hit: egui::Color32::YELLOW,
+                current: egui::Color32::RED,
+            };
+            let menu = crate::term_menu::State {
+                has_selection: false,
+                live: true,
+                zmodem_active: false,
+                macro_count: 0,
+                can_record: false,
+                session_kind: None,
+                has_tab: true,
+                recording_output: false,
+                scheme: comtool_term::HighlightScheme::Default,
+                encoding: "UTF-8".into(),
+                read_only: false,
+            };
+            let mut actions = Vec::new();
+            let mut zoom = None;
+            let style = ScrollStyle {
+                track: egui::Color32::LIGHT_GRAY,
+                thumb: egui::Color32::GRAY,
+                arrow: egui::Color32::BLACK,
+            };
+            let input = RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                *origin = ui.min_rect().min;
+                draw_term(
+                    ctx, ui, tab, fonts, true, &highlights, None, &mut zoom, &menu, &mut actions,
+                    None, style,
+                );
+            });
+            output.textures_delta.clear();
+        }
+
+        fn press(pos: Pos2, pressed: bool) -> Event {
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }
+        }
+
+        fn multi_click(
+            ctx: &egui::Context,
+            fonts: &comtool_term::FontSet,
+            tab: &mut Tab,
+            origin: &mut Pos2,
+            t: &mut f64,
+            p: Pos2,
+            times: usize,
+        ) {
+            for _ in 0..times {
+                *t += 0.03;
+                frame(ctx, fonts, tab, origin, *t, vec![Event::PointerMoved(p)]);
+                frame(ctx, fonts, tab, origin, *t, vec![press(p, true)]);
+                *t += 0.02;
+                frame(ctx, fonts, tab, origin, *t, vec![press(p, false)]);
+                *t += 0.05;
+            }
+            frame(ctx, fonts, tab, origin, *t, Vec::new());
+        }
+
+        fn drag(
+            ctx: &egui::Context,
+            fonts: &comtool_term::FontSet,
+            tab: &mut Tab,
+            origin: &mut Pos2,
+            t: &mut f64,
+            from: Pos2,
+            to: Pos2,
+        ) {
+            *t += 0.05;
+            frame(ctx, fonts, tab, origin, *t, vec![Event::PointerMoved(from)]);
+            frame(ctx, fonts, tab, origin, *t, vec![press(from, true)]);
+            for i in 1..=10 {
+                *t += 0.02;
+                let p = from + (to - from) * (i as f32 / 10.0);
+                frame(ctx, fonts, tab, origin, *t, vec![Event::PointerMoved(p)]);
+            }
+            *t += 0.05;
+            frame(ctx, fonts, tab, origin, *t, vec![press(to, false)]);
+            frame(ctx, fonts, tab, origin, *t, Vec::new());
+        }
+
+        let ctx = egui::Context::default();
+        let fonts = comtool_term::FontSet::load_system().expect("字体加载失败");
+        let m = super::raster_metrics(&fonts);
+        let mut tab = Tab::new(
+            1,
+            "t",
+            40,
+            12,
+            1000,
+            comtool_term::HighlightScheme::Default,
+        );
+        tab.term.write(b"alpha beta gamma\r\nbeta gamma");
+        let mut origin = Pos2::ZERO;
+        let mut t = 0.0_f64;
+
+        // 先渲染一帧，拿到终端网格原点。
+        frame(&ctx, &fonts, &mut tab, &mut origin, t, Vec::new());
+        t += 0.1;
+        frame(&ctx, &fonts, &mut tab, &mut origin, t, Vec::new());
+        let cell = |col: f32, row: f32| {
+            Pos2::new(
+                origin.x + super::PAD_X + (col + 0.5) * m.char_w,
+                origin.y + (row + 0.5) * m.char_h,
+            )
+        };
+        let row0_beta = cell(7.0, 0.0);
+        let row1_mid = cell(7.0, 1.0);
+        let row0_alpha = cell(2.0, 0.0);
+
+        // 向下：三击第一行，再拖到第二行。
+        multi_click(&ctx, &fonts, &mut tab, &mut origin, &mut t, row0_beta, 3);
+        assert_eq!(tab.selection_text().as_deref(), Some("alpha beta gamma"));
+        t += 0.7;
+        drag(&ctx, &fonts, &mut tab, &mut origin, &mut t, row0_beta, row1_mid);
+        assert_eq!(
+            tab.selection_text().as_deref(),
+            Some("alpha beta gamma\nbeta gamma"),
+            "向下按行扩展应包含两行"
+        );
+
+        // 向上：三击第二行，再拖回第一行。
+        multi_click(&ctx, &fonts, &mut tab, &mut origin, &mut t, row1_mid, 3);
+        assert_eq!(tab.selection_text().as_deref(), Some("beta gamma"));
+        t += 0.7;
+        drag(&ctx, &fonts, &mut tab, &mut origin, &mut t, row1_mid, row0_alpha);
+        assert_eq!(
+            tab.selection_text().as_deref(),
+            Some("alpha beta gamma\nbeta gamma"),
+            "向上按行扩展应包含两行"
+        );
+    }
+
 }
