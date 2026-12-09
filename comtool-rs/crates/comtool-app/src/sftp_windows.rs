@@ -948,11 +948,22 @@ fn draw_delete_confirm(ctx: &egui::Context) -> Option<bool> {
             let icon = pos2(rect.left() + DELETE_ICON_X, rect.top() + DELETE_ICON_Y);
             painter.circle_filled(icon, DELETE_ICON_RIM_R, DELETE_ICON_RIM);
             painter.circle_filled(icon, DELETE_ICON_R, DELETE_ICON_FILL);
+            // 参照位图字形「?」墨迹 8×18、34 像素；egui 24px 为 8×17，先右下微调 1/0.25px，
+            // 再同位叠绘一次加密边缘像素（灰度抗锯齿下第二次混合会加深覆盖率）。
+            let question = FontId::proportional(24.0);
+            let question_pos = icon + vec2(1.0, 0.25);
             painter.text(
-                icon,
+                question_pos,
                 Align2::CENTER_CENTER,
                 "?",
-                FontId::proportional(24.0),
+                question.clone(),
+                Color32::WHITE,
+            );
+            painter.text(
+                question_pos,
+                Align2::CENTER_CENTER,
+                "?",
+                question,
                 Color32::WHITE,
             );
             painter.text(
