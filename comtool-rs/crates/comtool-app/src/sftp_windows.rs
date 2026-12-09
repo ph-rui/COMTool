@@ -879,7 +879,7 @@ pub const DELETE_BTN_W: f32 = 82.0;
 pub const DELETE_BTN_H: f32 = 26.0;
 const DELETE_ICON_X: f32 = 39.0;
 const DELETE_ICON_Y: f32 = 49.0;
-const DELETE_ICON_R: f32 = 15.0;
+const DELETE_ICON_R: f32 = 14.0;
 
 /// 是(Y) / 否(N) 按钮矩形（右对齐）。
 pub fn delete_button_rects() -> [Rect; 2] {
@@ -917,7 +917,7 @@ fn draw_delete_confirm(ctx: &egui::Context) -> Option<bool> {
                 Color32::WHITE,
             );
             painter.text(
-                pos2(rect.left() + 63.0, rect.top() + DELETE_ICON_Y),
+                pos2(rect.left() + 63.0, rect.top() + DELETE_ICON_Y + 1.0),
                 Align2::LEFT_CENTER,
                 "确定要删除选中的文件吗？",
                 FontId::proportional(12.0),
