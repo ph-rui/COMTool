@@ -368,22 +368,26 @@ fn draw_viewer(ctx: &egui::Context, v: &mut Viewer) -> bool {
 /// 属性窗口客户区：MobaXterm 截图 289×241 去掉系统标题栏与边框。
 pub const PROPS_CLIENT_W: f32 = 287.0;
 pub const PROPS_CLIENT_H: f32 = 223.0;
-/// 底栏高度与「确定」按钮尺寸（截图：底栏 49px，按钮 82×24）。
+/// 底栏高度与「确定」按钮尺寸（截图：底栏 49px，按钮外框 86×26）。
 pub const PROPS_FOOTER_H: f32 = 49.0;
-pub const PROPS_OK_W: f32 = 82.0;
-pub const PROPS_OK_H: f32 = 24.0;
+/// 默认按钮外框 86×26：灰色按钮面 82×22，外圈 2px `#0078d7` 蓝框。
+pub const PROPS_OK_W: f32 = 86.0;
+pub const PROPS_OK_H: f32 = 26.0;
 /// 系统外框：100% DPI 下左右边框共 16、标题栏加顶边框 39（`GetWindowRect`
 /// 与 `GetClientRect` 实测 303×262 对 287×223）。`with_position` 定位外框。
 const PROPS_FRAME_W: f32 = 16.0;
 const PROPS_FRAME_H: f32 = 39.0;
 
 /// 右对齐边距、文本左缘、图标圆心与五行顶端（截图坐标减 18px 标题栏）。
-const PROPS_MARGIN_RIGHT: f32 = 16.0;
 const PROPS_TEXT_X: f32 = 61.0;
 const PROPS_ICON_X: f32 = 36.0;
 const PROPS_ICON_Y: f32 = 50.0;
 const PROPS_ICON_R: f32 = 14.0;
+const PROPS_ICON_RIM_R: f32 = 15.0;
+const PROPS_ICON_RIM: Color32 = Color32::from_rgb(0x00, 0x4e, 0x8c);
 const PROPS_ROW_Y: [f32; 5] = [67.0, 83.0, 99.0, 115.0, 131.0];
+/// 标签冒号与值之间的间距（MobaXterm 截图实测 8–14px）。
+const PROPS_LABEL_GAP: f32 = 10.0;
 
 /// 千位用半角空格分隔，单位「字节」（MobaXterm：`5 057 字节`）。
 pub fn format_byte_count(bytes: u64) -> String {
@@ -439,10 +443,10 @@ pub fn props_fields(entry: &Entry) -> [(&'static str, String); 5] {
     ]
 }
 
-/// 「确定」按钮矩形（右对齐、底栏内垂直居中）。
+/// 「确定」按钮外框（右对齐、底栏内，MobaXterm 截图 86×26 @ (187,187)）。
 pub fn props_ok_rect() -> Rect {
-    let x = PROPS_CLIENT_W - PROPS_MARGIN_RIGHT - PROPS_OK_W;
-    let y = PROPS_CLIENT_H - PROPS_FOOTER_H + 14.0;
+    let x = PROPS_CLIENT_W - 14.0 - PROPS_OK_W;
+    let y = PROPS_CLIENT_H - PROPS_FOOTER_H + 13.0;
     Rect::from_min_size(pos2(x, y), vec2(PROPS_OK_W, PROPS_OK_H))
 }
 
@@ -475,30 +479,41 @@ fn draw_props(ctx: &egui::Context, props: &mut PropsWindow) -> bool {
         CentralPanel::default().frame(frame).show(ui, |ui| {
             let rect = ui.max_rect();
             let painter = ui.painter().clone();
-            // 蓝色圆形 i 图标与文件名。
+            // 蓝色圆形 i 图标与文件名（外圈 1px 深蓝、内圆 28px）。
             let icon = pos2(rect.left() + PROPS_ICON_X, rect.top() + PROPS_ICON_Y);
+            painter.circle_filled(icon, PROPS_ICON_RIM_R, PROPS_ICON_RIM);
             painter.circle_filled(icon, PROPS_ICON_R, MOBA_BLUE);
-            painter.text(
-                icon,
-                Align2::CENTER_CENTER,
-                "i",
-                FontId::proportional(16.0),
-                Color32::WHITE,
+            let white = Color32::WHITE;
+            painter.rect_filled(
+                Rect::from_min_size(pos2(icon.x - 1.0, icon.y - 9.0), vec2(2.0, 2.0)),
+                0.0,
+                white,
+            );
+            painter.rect_filled(
+                Rect::from_min_size(pos2(icon.x - 1.0, icon.y - 5.0), vec2(2.0, 14.0)),
+                0.0,
+                white,
             );
             painter.text(
                 pos2(rect.left() + PROPS_TEXT_X, rect.top() + 42.0),
                 Align2::LEFT_CENTER,
                 &props.entry.name,
-                FontId::proportional(13.0),
+                FontId::proportional(12.0),
                 Color32::BLACK,
             );
-            // 五行字段：标签与值同排，行距 16。
+            // 五行字段：标签与值同排，标签冒号后留 10px 间距（截图为 8–14px）。
             for (i, (label, value)) in props_fields(&props.entry).iter().enumerate() {
+                let x = rect.left() + PROPS_TEXT_X;
+                let y = rect.top() + PROPS_ROW_Y[i];
+                let font = FontId::proportional(12.0);
+                let galley =
+                    painter.layout_no_wrap(format!("{label}:"), font.clone(), Color32::BLACK);
+                painter.galley(pos2(x, y), galley.clone(), Color32::BLACK);
                 painter.text(
-                    pos2(rect.left() + PROPS_TEXT_X, rect.top() + PROPS_ROW_Y[i]),
+                    pos2(x + galley.size().x + PROPS_LABEL_GAP, y),
                     Align2::LEFT_TOP,
-                    format!("{label}: {value}"),
-                    FontId::proportional(12.0),
+                    value,
+                    font,
                     Color32::BLACK,
                 );
             }
@@ -522,9 +537,9 @@ fn draw_props(ctx: &egui::Context, props: &mut PropsWindow) -> bool {
 
 // ── 权限 ─────────────────────────────────────────────────────────────────
 
-/// 权限窗口客户区：MobaXterm 截图 363×360 去掉 1px 边框与 18px 标题栏。
+/// 权限窗口客户区：MobaXterm 截图 363×360 去掉 1px 边框与 19px 非客户区。
 pub const PERM_CLIENT_W: f32 = 361.0;
-pub const PERM_CLIENT_H: f32 = 341.0;
+pub const PERM_CLIENT_H: f32 = 340.0;
 /// 输入框（权限 / 八进制）、复选框与按钮的截图坐标。
 const PERM_FIELD_X: f32 = 152.0;
 const PERM_FIELD_W: f32 = 121.0;
@@ -577,28 +592,36 @@ fn moba_checkbox(ui: &mut egui::Ui, rect: Rect, checked: bool, enabled: bool) ->
     if checked {
         painter.add(egui::Shape::line(
             vec![
-                pos2(rect.left() + 3.0, rect.center().y + 0.5),
-                pos2(rect.left() + 5.5, rect.bottom() - 3.0),
-                pos2(rect.right() - 2.5, rect.top() + 3.0),
+                pos2(rect.left() + 1.0, rect.top() + 6.0),
+                pos2(rect.left() + 4.5, rect.bottom() - 4.0),
+                pos2(rect.right() - 3.0, rect.top() + 3.0),
             ],
-            Stroke::new(1.1, Color32::BLACK),
+            Stroke::new(1.0, Color32::BLACK),
         ));
     }
     enabled && resp.clicked()
 }
 
-/// 单行输入框：白底、1px #646464 边框、高 22。
-fn perm_field(ui: &mut egui::Ui, rect: Rect, text: &mut String, enabled: bool) -> bool {
+/// 单行输入框：白底、1px 边框、高 22；边框内衬 `pad_x`/`pad_y` 像素。
+fn perm_field(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    text: &mut String,
+    enabled: bool,
+    border: Color32,
+    pad_x: i8,
+    pad_y: i8,
+) -> bool {
     let frame = egui::Frame::NONE
         .fill(Color32::WHITE)
-        .stroke(Stroke::new(1.0, Color32::from_gray(0x64)));
+        .stroke(Stroke::new(1.0, border))
+        .inner_margin(egui::Margin::symmetric(pad_x, pad_y));
     let edit = egui::TextEdit::singleline(text)
         .font(FontId::proportional(13.0))
         .text_color(Color32::BLACK)
         .interactive(enabled)
         .frame(frame)
-        .margin(egui::Margin::symmetric(4, 2))
-        .desired_width(rect.width() - 8.0);
+        .desired_width(rect.width() - 2.0 - 2.0 * f32::from(pad_x));
     ui.put(rect, edit).changed()
 }
 
@@ -625,10 +648,10 @@ fn perm_button(
     } else {
         Color32::from_rgb(0xe1, 0xe1, 0xe1)
     };
-    painter.rect_filled(rect, 2.0, fill);
+    painter.rect_filled(rect, 0.0, fill);
     painter.rect_stroke(
         rect,
-        2.0,
+        0.0,
         Stroke::new(1.0, Color32::from_rgb(0xad, 0xad, 0xad)),
         StrokeKind::Inside,
     );
@@ -730,7 +753,7 @@ fn draw_perm(ctx: &egui::Context, perm: &mut PermWindow) -> (bool, bool) {
 
             // 权限文本输入框。
             painter.text(
-                pos2(rect.left() + 145.0, rect.top() + PERM_RWX_Y + 8.5),
+                pos2(rect.left() + 144.0, rect.top() + PERM_RWX_Y + 8.5),
                 Align2::RIGHT_CENTER,
                 "权限:",
                 FontId::proportional(15.0),
@@ -740,8 +763,15 @@ fn draw_perm(ctx: &egui::Context, perm: &mut PermWindow) -> (bool, bool) {
                 pos2(rect.left() + PERM_FIELD_X, rect.top() + PERM_RWX_Y),
                 vec2(PERM_FIELD_W, PERM_FIELD_H),
             );
-            if perm_field(ui, rwx_rect, &mut perm.rwx_text, enabled)
-                && enabled
+            if perm_field(
+                ui,
+                rwx_rect,
+                &mut perm.rwx_text,
+                enabled,
+                Color32::from_gray(0x64),
+                1,
+                0,
+            ) && enabled
                 && let Some(p) = Permission::from_rwx(&perm.rwx_text)
             {
                 perm.octal_text = p.to_octal_text();
@@ -806,7 +836,7 @@ fn draw_perm(ctx: &egui::Context, perm: &mut PermWindow) -> (bool, bool) {
             // 八进制模式输入框。
             painter.text(
                 pos2(
-                    rect.left() + 145.0,
+                    rect.left() + 144.0,
                     rect.top() + PERM_OCTAL_Y + 9.5,
                 ),
                 Align2::RIGHT_CENTER,
@@ -818,8 +848,15 @@ fn draw_perm(ctx: &egui::Context, perm: &mut PermWindow) -> (bool, bool) {
                 pos2(rect.left() + PERM_FIELD_X, rect.top() + PERM_OCTAL_Y),
                 vec2(PERM_FIELD_W, PERM_FIELD_H + 2.0),
             );
-            if perm_field(ui, octal_rect, &mut perm.octal_text, enabled)
-                && enabled
+            if perm_field(
+                ui,
+                octal_rect,
+                &mut perm.octal_text,
+                enabled,
+                Color32::from_rgb(0x7a, 0x7a, 0x7a),
+                2,
+                1,
+            ) && enabled
                 && let Some(p) = Permission::from_octal_text(&perm.octal_text)
             {
                 perm.octal_text = perm.octal_text.trim().to_string();
@@ -875,21 +912,22 @@ fn bit_apply(perm: &mut PermWindow, key: &str, value: bool) {
 pub const DELETE_W: f32 = 366.0;
 pub const DELETE_H: f32 = 144.0;
 pub const DELETE_FOOTER_H: f32 = 50.0;
-pub const DELETE_BTN_W: f32 = 82.0;
+/// 按钮外框 86×26（灰色按钮面 82×22、1px/2px 边框）。
+pub const DELETE_BTN_W: f32 = 86.0;
 pub const DELETE_BTN_H: f32 = 26.0;
-const DELETE_ICON_X: f32 = 39.0;
-const DELETE_ICON_Y: f32 = 49.0;
+const DELETE_ICON_X: f32 = 38.0;
+const DELETE_ICON_Y: f32 = 50.0;
 const DELETE_ICON_R: f32 = 14.0;
+const DELETE_ICON_RIM_R: f32 = 15.0;
+const DELETE_ICON_RIM: Color32 = Color32::from_rgb(0x0a, 0x44, 0x73);
+const DELETE_ICON_FILL: Color32 = Color32::from_rgb(0x00, 0x6b, 0xc8);
 
-/// 是(Y) / 否(N) 按钮矩形（右对齐）。
+/// 是(Y) / 否(N) 按钮矩形（MobaXterm 截图外框 86×26 @ x=168/264、y=107）。
 pub fn delete_button_rects() -> [Rect; 2] {
-    let y = DELETE_H - DELETE_FOOTER_H + (DELETE_FOOTER_H - DELETE_BTN_H) / 2.0;
+    let y = DELETE_H - DELETE_FOOTER_H + 13.0;
     [
-        Rect::from_min_size(pos2(170.0, y), vec2(DELETE_BTN_W, DELETE_BTN_H)),
-        Rect::from_min_size(
-            pos2(265.0, y),
-            vec2(DELETE_BTN_W, DELETE_BTN_H),
-        ),
+        Rect::from_min_size(pos2(168.0, y), vec2(DELETE_BTN_W, DELETE_BTN_H)),
+        Rect::from_min_size(pos2(264.0, y), vec2(DELETE_BTN_W, DELETE_BTN_H)),
     ]
 }
 
@@ -908,16 +946,17 @@ fn draw_delete_confirm(ctx: &egui::Context) -> Option<bool> {
                 ui.allocate_exact_size(vec2(DELETE_W, DELETE_H), Sense::hover());
             let painter = ui.painter().clone();
             let icon = pos2(rect.left() + DELETE_ICON_X, rect.top() + DELETE_ICON_Y);
-            painter.circle_filled(icon, DELETE_ICON_R, MOBA_BLUE);
+            painter.circle_filled(icon, DELETE_ICON_RIM_R, DELETE_ICON_RIM);
+            painter.circle_filled(icon, DELETE_ICON_R, DELETE_ICON_FILL);
             painter.text(
                 icon,
                 Align2::CENTER_CENTER,
                 "?",
-                FontId::proportional(18.0),
+                FontId::proportional(24.0),
                 Color32::WHITE,
             );
             painter.text(
-                pos2(rect.left() + 63.0, rect.top() + DELETE_ICON_Y + 1.0),
+                pos2(rect.left() + 62.0, rect.top() + 50.5),
                 Align2::LEFT_CENTER,
                 "确定要删除选中的文件吗？",
                 FontId::proportional(12.0),
@@ -947,7 +986,7 @@ fn draw_delete_confirm(ctx: &egui::Context) -> Option<bool> {
     answer
 }
 
-/// MobaXterm 风格按钮：白底、1px 灰边；默认按钮为 2px #0078d7 蓝框。
+/// MobaXterm 风格按钮：灰色按钮面、1px 灰边；默认按钮为 2px #0078d7 蓝框。
 fn moba_button(ui: &mut egui::Ui, rect: Rect, label: &str, is_default: bool, enabled: bool) -> bool {
     let id = ui.scope_id().with((
         "moba_button",
@@ -961,15 +1000,15 @@ fn moba_button(ui: &mut egui::Ui, rect: Rect, label: &str, is_default: bool, ena
     let fill = if hovered {
         Color32::from_rgb(0xe5, 0xf1, 0xfb)
     } else {
-        Color32::WHITE
+        Color32::from_rgb(0xe1, 0xe1, 0xe1)
     };
-    painter.rect_filled(rect, 2.0, fill);
+    painter.rect_filled(rect, 0.0, fill);
     let stroke = if is_default {
         Stroke::new(2.0, MOBA_BLUE)
     } else {
         Stroke::new(1.0, Color32::from_rgb(0xad, 0xad, 0xad))
     };
-    painter.rect_stroke(rect, 2.0, stroke, StrokeKind::Inside);
+    painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Inside);
     painter.text(
         rect.center(),
         Align2::CENTER_CENTER,
@@ -1091,14 +1130,14 @@ mod tests {
         assert_eq!((PROPS_CLIENT_W, PROPS_CLIENT_H), (287.0, 223.0));
         assert_eq!(
             props_ok_rect(),
-            Rect::from_min_size(pos2(189.0, 188.0), vec2(82.0, 24.0))
+            Rect::from_min_size(pos2(187.0, 187.0), vec2(86.0, 26.0))
         );
         assert_eq!(PROPS_ROW_Y, [67.0, 83.0, 99.0, 115.0, 131.0]);
     }
 
     #[test]
     fn perm_window_geometry_matches_screenshots() {
-        assert_eq!((PERM_CLIENT_W, PERM_CLIENT_H), (361.0, 341.0));
+        assert_eq!((PERM_CLIENT_W, PERM_CLIENT_H), (361.0, 340.0));
         let [apply, cancel] = perm_button_rects();
         assert_eq!(
             apply,
@@ -1117,11 +1156,11 @@ mod tests {
         let [yes, no] = delete_button_rects();
         assert_eq!(
             yes,
-            Rect::from_min_size(pos2(170.0, 106.0), vec2(82.0, 26.0))
+            Rect::from_min_size(pos2(168.0, 107.0), vec2(86.0, 26.0))
         );
         assert_eq!(
             no,
-            Rect::from_min_size(pos2(265.0, 106.0), vec2(82.0, 26.0))
+            Rect::from_min_size(pos2(264.0, 107.0), vec2(86.0, 26.0))
         );
     }
 
