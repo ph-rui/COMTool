@@ -1,4 +1,4 @@
-//! 终端视口：FrameDraw → egui 直绘（bg 填充 → glyph → 光标框 → 选区高亮）
+//! 终端视口：FrameDraw → egui 直绘（bg 填充 → glyph → 光标条 → 选区高亮）
 //! + 键输入 / 滚轮回滚 / 拖拽选区 / Ctrl+C 复制 / Ctrl+V 粘贴。
 //!
 //! 几何约定与 CPU 光栅（comtool_term::rasterize）完全一致：
@@ -346,6 +346,21 @@ pub const SCROLLBAR_W: f32 = 16.0;
 /// 终端网格左侧内边距：第 0 列字形（如 `C`、`W`、`l`）的字面本来就贴着
 /// 单元格左缘，面板裁剪会把笔画切掉几个像素（Windows 全屏截图可见首字母缺半）。
 pub const PAD_X: f32 = 4.0;
+
+/// 终端光标颜色（C# `TerminalTheme.Cursor` = `#b4b4c0`）。
+pub const CURSOR_COLOR: egui::Color32 = egui::Color32::from_rgb(0xb4, 0xb4, 0xc0);
+
+/// 光标闪烁半周期（C# `TerminalView.CursorBlinkRate` 默认 530ms）。
+pub const CURSOR_BLINK_MS: i64 = 530;
+
+/// 光标在 `time_ms` 时刻是否可见。
+///
+/// C# `TerminalView` 用 `DispatcherTimer` 每 `CursorBlinkRate` 翻转一次
+/// `_cursorBlinkOn`；`OnLostFocus` 停止定时器并把 `_cursorBlinkOn` 置回 true，
+/// 因此失焦（以及对话框占用键盘）时保持常亮。`blinking` 即“有焦点且可输入”。
+fn cursor_blink_on(time_ms: i64, blinking: bool) -> bool {
+    !blinking || (time_ms / CURSOR_BLINK_MS) % 2 == 0
+}
 
 #[allow(clippy::too_many_arguments)]
 pub fn draw_term(
@@ -706,21 +721,33 @@ pub fn draw_term(
         ctx.request_repaint();
     }
 
-    // 6) 光标（1px 描边，与 CPU 光栅一致，避免块状光标污染测量）
+    // 6) 光标：C# `TerminalView.RenderCursor` 的 Bar 样式是单元格左缘的 2px
+    //    实心竖条（`#b4b4c0`），聚焦时按 530ms 翻转，失焦时常亮。
     if let Some((cx, cy)) = frame.cursor {
-        let r = egui::Rect::from_min_max(
-            egui::pos2(ox + cx as f32 * m.char_w, oy + cy as f32 * m.char_h),
-            egui::pos2(
-                ox + (cx as u32 + 1) as f32 * m.char_w,
-                oy + (cy as u32 + 1) as f32 * m.char_h,
-            ),
-        );
-        painter.rect_stroke(
-            r,
-            0.0,
-            egui::Stroke::new(1.0, egui::Color32::from_rgb(180, 180, 192)),
-            egui::StrokeKind::Inside,
-        );
+        let blinking = input_enabled && ctx.input(|i| i.focused);
+        let time_ms = (ctx.input(|i| i.time) * 1000.0) as i64;
+        if blinking {
+            // 定时器在下一个翻转点唤醒：闪烁本身不靠持续重绘驱动。
+            let left = CURSOR_BLINK_MS - time_ms % CURSOR_BLINK_MS;
+            ctx.request_repaint_after(std::time::Duration::from_millis(left as u64 + 1));
+        }
+        if cursor_blink_on(time_ms, blinking) {
+            // 与字形一致，落在整数设备像素上，避免 2px 竖条被抗锯齿拉成 3px 灰边。
+            let ppp = ctx.pixels_per_point();
+            let snap = |v: f32| (v * ppp).round() / ppp;
+            let x = ox + cx as f32 * m.char_w;
+            let y = oy + cy as f32 * m.char_h;
+            let x0 = snap(x);
+            let y0 = snap(y);
+            let bar = egui::Rect::from_min_max(
+                egui::pos2(x0, y0),
+                egui::pos2(
+                    snap(x + m.char_w.min(2.0)).max(x0 + 1.0 / ppp),
+                    snap(y + m.char_h).max(y0 + 1.0 / ppp),
+                ),
+            );
+            painter.rect_filled(bar, 0.0, CURSOR_COLOR);
+        }
     }
 
     // 7) 选区交互 + 高亮
@@ -1091,9 +1118,9 @@ fn draw_scrollbar(ui: &mut egui::Ui, tab: &mut Tab, rect: egui::Rect, style: Scr
 #[cfg(test)]
 mod tests {
     use super::{
-        Highlights, ScrollHold, ScrollStyle, ScrollZone, SelAnchor, SelMode, draw_term,
-        extend_selection, find_highlight_bg, glyph_origin_y, push_glyph_quad, selection_contains,
-        wheel_lines, word_span,
+        Highlights, ScrollHold, ScrollStyle, ScrollZone, SelAnchor, SelMode, cursor_blink_on,
+        draw_term, extend_selection, find_highlight_bg, glyph_origin_y, push_glyph_quad,
+        selection_contains, wheel_lines, word_span,
     };
     use comtool_term::HighlightScheme;
 
@@ -1707,6 +1734,20 @@ mod tests {
             Some("alpha beta gamma\nbeta gamma"),
             "向上按行扩展应包含两行"
         );
+    }
+
+    /// C# `TerminalView`：`CursorBlinkRate` 默认 530ms，聚焦时每 530ms 翻转；
+    /// 失焦后 `OnLostFocus` 把 `_cursorBlinkOn` 置回 true，光标常亮。
+    #[test]
+    fn cursor_blinks_every_530ms_and_stays_lit_without_focus() {
+        assert!(cursor_blink_on(0, true), "起始相位可见");
+        assert!(cursor_blink_on(529, true), "半周期内保持可见");
+        assert!(!cursor_blink_on(530, true), "到达半周期后翻转");
+        assert!(!cursor_blink_on(1059, true));
+        assert!(cursor_blink_on(1060, true), "一个完整周期后恢复");
+        // 失焦：定时器停止，光标不再闪烁。
+        assert!(cursor_blink_on(530, false));
+        assert!(cursor_blink_on(1059, false));
     }
 
 }
