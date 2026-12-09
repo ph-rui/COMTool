@@ -994,6 +994,10 @@ fn draw_delete_confirm(ctx: &egui::Context) -> Option<bool> {
                 answer = Some(false);
             }
         });
+    // 模态打开期间主窗口的指针交互已被屏蔽（与 Windows 禁用父窗口一致），
+    // 终端在更早的绘制里按悬停把光标设成 I-beam，会残留到对话框和按钮上；
+    // 这里统一覆盖为箭头。
+    ctx.set_cursor_icon(egui::CursorIcon::Default);
     answer
 }
 
