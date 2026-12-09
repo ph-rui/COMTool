@@ -522,22 +522,22 @@ fn draw_props(ctx: &egui::Context, props: &mut PropsWindow) -> bool {
 
 // ── 权限 ─────────────────────────────────────────────────────────────────
 
-/// 权限窗口客户区：MobaXterm 截图 363×360 去掉 1px 边框。
+/// 权限窗口客户区：MobaXterm 截图 363×360 去掉 1px 边框与 18px 标题栏。
 pub const PERM_CLIENT_W: f32 = 361.0;
-pub const PERM_CLIENT_H: f32 = 358.0;
+pub const PERM_CLIENT_H: f32 = 341.0;
 /// 输入框（权限 / 八进制）、复选框与按钮的截图坐标。
 const PERM_FIELD_X: f32 = 152.0;
 const PERM_FIELD_W: f32 = 121.0;
 const PERM_FIELD_H: f32 = 22.0;
-const PERM_RWX_Y: f32 = 89.0;
-const PERM_OCTAL_Y: f32 = 233.0;
-const PERM_ROW_Y: [f32; 3] = [133.0, 165.0, 197.0];
+const PERM_RWX_Y: f32 = 71.0;
+const PERM_OCTAL_Y: f32 = 215.0;
+const PERM_ROW_Y: [f32; 3] = [115.0, 147.0, 179.0];
 const PERM_CHECK_X: [f32; 3] = [120.0, 188.0, 256.0];
 const PERM_CHECK_LABEL_X: [f32; 3] = [137.0, 205.0, 273.0];
 const PERM_BOX: f32 = 13.0;
 pub const PERM_BTN_W: f32 = 80.0;
-pub const PERM_BTN_H: f32 = 28.0;
-pub const PERM_BTN_Y: f32 = 300.0;
+pub const PERM_BTN_H: f32 = 29.0;
+pub const PERM_BTN_Y: f32 = 282.0;
 
 /// 两个按钮：应用、取消（截图 x=72 / 208，宽 80）。
 pub fn perm_button_rects() -> [Rect; 2] {
@@ -722,7 +722,7 @@ fn draw_perm(ctx: &egui::Context, perm: &mut PermWindow) -> (bool, bool) {
             // 顶部居中加粗标题。
             bold_text(
                 ui,
-                pos2(rect.center().x, rect.top() + 44.0),
+                pos2(rect.center().x, rect.top() + 24.0),
                 Align2::CENTER_TOP,
                 &format!("“{}” 的权限", perm.entry.name),
                 14.0,
@@ -730,7 +730,7 @@ fn draw_perm(ctx: &egui::Context, perm: &mut PermWindow) -> (bool, bool) {
 
             // 权限文本输入框。
             painter.text(
-                pos2(rect.left() + 145.0, rect.top() + PERM_RWX_Y + PERM_FIELD_H / 2.0),
+                pos2(rect.left() + 145.0, rect.top() + PERM_RWX_Y + 8.5),
                 Align2::RIGHT_CENTER,
                 "权限:",
                 FontId::proportional(15.0),
@@ -755,7 +755,7 @@ fn draw_perm(ctx: &egui::Context, perm: &mut PermWindow) -> (bool, bool) {
                 ("其他", ["others_read", "others_write", "others_execute"]),
             ];
             for (row, (label, fields)) in rows.iter().enumerate() {
-                let cy = rect.top() + PERM_ROW_Y[row] + PERM_BOX / 2.0;
+                let cy = rect.top() + PERM_ROW_Y[row] + 4.5;
                 bold_text(
                     ui,
                     pos2(rect.left() + 41.0, cy),
@@ -789,7 +789,7 @@ fn draw_perm(ctx: &egui::Context, perm: &mut PermWindow) -> (bool, bool) {
                     painter.text(
                         pos2(
                             rect.left() + PERM_CHECK_LABEL_X[i],
-                            rect.top() + PERM_ROW_Y[row] + PERM_BOX / 2.0,
+                            rect.top() + PERM_ROW_Y[row] + 4.5,
                         ),
                         Align2::LEFT_CENTER,
                         label_checkbox(i),
@@ -807,7 +807,7 @@ fn draw_perm(ctx: &egui::Context, perm: &mut PermWindow) -> (bool, bool) {
             painter.text(
                 pos2(
                     rect.left() + 145.0,
-                    rect.top() + PERM_OCTAL_Y + 12.0,
+                    rect.top() + PERM_OCTAL_Y + 9.5,
                 ),
                 Align2::RIGHT_CENTER,
                 "八进制模式:",
@@ -1098,17 +1098,17 @@ mod tests {
 
     #[test]
     fn perm_window_geometry_matches_screenshots() {
-        assert_eq!((PERM_CLIENT_W, PERM_CLIENT_H), (361.0, 358.0));
+        assert_eq!((PERM_CLIENT_W, PERM_CLIENT_H), (361.0, 341.0));
         let [apply, cancel] = perm_button_rects();
         assert_eq!(
             apply,
-            Rect::from_min_size(pos2(72.0, 300.0), vec2(80.0, 28.0))
+            Rect::from_min_size(pos2(72.0, 282.0), vec2(80.0, 29.0))
         );
         assert_eq!(
             cancel,
-            Rect::from_min_size(pos2(208.0, 300.0), vec2(80.0, 28.0))
+            Rect::from_min_size(pos2(208.0, 282.0), vec2(80.0, 29.0))
         );
-        assert_eq!(PERM_ROW_Y, [133.0, 165.0, 197.0]);
+        assert_eq!(PERM_ROW_Y, [115.0, 147.0, 179.0]);
     }
 
     #[test]
