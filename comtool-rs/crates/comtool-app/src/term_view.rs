@@ -654,7 +654,17 @@ pub fn draw_term(
         };
         if resp.dragged_by(egui::PointerButton::Primary) {
             if let Some(cell) = pointer_cell() {
-                let anchor = tab.sel.map(|s| s.anchor).unwrap_or(cell);
+                // 新区选的锚点取按下位置：拖拽被识别时指针已离开起点，直接用
+                // 当前格会丢掉开头几列（快速拖拽尤其明显）。
+                let start_new =
+                    tab.sel.is_none() || resp.drag_started_by(egui::PointerButton::Primary);
+                let anchor = if start_new {
+                    ctx.input(|i| i.pointer.press_origin())
+                        .and_then(|pos| pos_to_cell(pos, grid, &m))
+                        .unwrap_or(cell)
+                } else {
+                    tab.sel.map(|s| s.anchor).unwrap_or(cell)
+                };
                 tab.sel = Some(Selection { anchor, end: cell });
             }
         } else if resp.double_clicked_by(egui::PointerButton::Primary) {
