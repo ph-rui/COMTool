@@ -21,6 +21,8 @@ pub struct Entry {
     pub permission: Permission,
     /// 属主名称；无法解析时保留数字或空串。
     pub owner: String,
+    /// 属组名称；无法解析时保留数字或空串。
+    pub group: String,
 }
 
 impl Entry {

@@ -320,6 +320,7 @@ fn live_sftp_end_to_end() {
         modified: None,
         permission: Default::default(),
         owner: String::new(),
+        group: String::new(),
     };
     wait(handle.delete(&dummy), "删除测试目录");
     assert!(!wait(handle.exists(&test_dir), "目录仍存在"), "目录未删除");

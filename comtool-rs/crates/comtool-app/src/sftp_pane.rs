@@ -132,8 +132,6 @@ pub struct SftpPane {
     pub completed_reads: Vec<CompletedRead>,
     // 行内输入
     pub prompt: Option<Prompt>,
-    /// 工具条「删除」二次确认 armed 状态（首次点击变 armed，再次执行）。
-    pub delete_armed: bool,
     /// 最近一次 chmod 操作结果（权限窗口消费后关窗；C# 写回期间标题变化同）。
     pub last_op: Option<(OpKind, bool)>,
     /// 截图钩子：传输开始 N ms 后自动取消（COMTOOL_RS_SFTP_CANCEL_AFTER_MS）。
@@ -182,7 +180,6 @@ impl SftpPane {
             read_meta: None,
             completed_reads: Vec::new(),
             prompt: None,
-            delete_armed: false,
             last_op: None,
             cancel_deadline: None,
         }
@@ -852,6 +849,7 @@ mod tests {
             modified,
             permission: Permission::from_octal(perm),
             owner: "u".into(),
+            group: "g".into(),
         }
     }
 

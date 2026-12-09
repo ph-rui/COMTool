@@ -114,6 +114,7 @@ impl FileSystem for LocalFileSystem {
                 modified: modified_seconds(&metadata),
                 permission: permission_of(&item_path, &metadata, is_dir),
                 owner: String::new(),
+                group: String::new(),
             });
         }
         Ok(result)

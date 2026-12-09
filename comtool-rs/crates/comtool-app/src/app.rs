@@ -588,6 +588,7 @@ enum SftpDemoAction {
     View(String),
     Props(String),
     Perm(String, String),
+    Delete(String),
 }
 
 /// 宏回放输出目标：Send 写终端/连接，Wait 读回滚区 + 可见区文本。
@@ -3782,6 +3783,7 @@ impl ComtoolApp {
             }
             SftpAct::Props(entry) => self.sftp_windows.open_props(tab_id, entry),
             SftpAct::Perm(entry) => self.sftp_windows.open_perm(tab_id, entry),
+            SftpAct::Delete(entry) => self.sftp_windows.open_delete(tab_id, entry),
             SftpAct::SetMonitor(enabled) => self.set_monitor_enabled(tab_id, enabled),
         }
     }
@@ -3874,6 +3876,11 @@ impl ComtoolApp {
             && !v.trim().is_empty()
         {
             demo.action = Some(SftpDemoAction::Props(v.trim().to_string()));
+        }
+        if let Ok(v) = std::env::var("COMTOOL_RS_SFTP_DELETE")
+            && !v.trim().is_empty()
+        {
+            demo.action = Some(SftpDemoAction::Delete(v.trim().to_string()));
         }
         if let Ok(v) = std::env::var("COMTOOL_RS_SFTP_CHMOD")
             && let Some((p, o)) = v.split_once('|')
@@ -3994,9 +4001,14 @@ impl ComtoolApp {
                 }
                 self.sftp_demo.as_mut().unwrap().action = None;
             }
-            SftpDemoAction::View(_) | SftpDemoAction::Props(_) | SftpDemoAction::Perm(_, _) => {
+            SftpDemoAction::View(_)
+            | SftpDemoAction::Props(_)
+            | SftpDemoAction::Perm(_, _)
+            | SftpDemoAction::Delete(_) => {
                 let target = match &action {
-                    SftpDemoAction::View(p) | SftpDemoAction::Props(p) => p.clone(),
+                    SftpDemoAction::View(p)
+                    | SftpDemoAction::Props(p)
+                    | SftpDemoAction::Delete(p) => p.clone(),
                     SftpDemoAction::Perm(p, _) => p.clone(),
                     _ => unreachable!(),
                 };
@@ -4018,6 +4030,7 @@ impl ComtoolApp {
                             w.octal_text = m.to_octal_text();
                         }
                     }
+                    SftpDemoAction::Delete(_) => self.sftp_windows.open_delete(tab_id, entry),
                     _ => unreachable!(),
                 }
                 self.sftp_demo.as_mut().unwrap().action = None;

@@ -105,6 +105,8 @@ pub enum SftpAct {
     SendPath(String),
     Props(Entry),
     Perm(Entry),
+    /// 请求打开删除确认框（确认后才执行删除）。
+    Delete(Entry),
     /// SFTP 面板底部通栏开关：切换本会话远程监控。
     SetMonitor(bool),
 }
@@ -326,25 +328,18 @@ fn draw_pane_body(
                         text: e.name,
                     });
                 }
-                // 删除：二次确认（armed）时图标转红 #c00000（C# SftpTool.Armed 同）。
-                let del_color: [u8; 3] = if pane.delete_armed {
-                    [0xc0, 0x00, 0x00]
-                } else {
-                    [0xc6, 0x28, 0x28]
-                };
-                if sftp_tool_btn(ui, '\u{f014}', del_color, ready && pane.selected.is_some(), if pane.delete_armed {
-                    "再次点击确认删除（目录含内容一并删除）"
-                } else {
-                    "删除"
-                })
+                // 删除：单击弹 MobaXterm 确认框，确认后执行（目录含内容一并删除）。
+                if sftp_tool_btn(
+                    ui,
+                    '\u{f014}',
+                    [0xc6, 0x28, 0x28],
+                    ready && pane.selected.is_some(),
+                    "删除",
+                )
                 .clicked()
+                    && let Some(e) = pane.selected_entry().cloned()
                 {
-                    if pane.delete_armed {
-                        pane.delete_armed = false;
-                        pane.delete_selected();
-                    } else {
-                        pane.delete_armed = true;
-                    }
+                    acts.push(SftpAct::Delete(e));
                 }
                 if sftp_tool_btn(ui, '\u{f084}', [0xf5, 0x7c, 0x00], ready && pane.selected.is_some(), "修改权限").clicked()
                     && let Some(e) = pane.selected_entry().cloned()
@@ -598,7 +593,6 @@ fn draw_pane_body(
 
     // ── 列表区（含 .. 行；空白处右键 = 目录级菜单）──
     // 列宽按滚动区外的整宽计算：C# 的滚动条覆盖在列表上，不压缩列宽。
-    let prev_selected = pane.selected.clone();
     let list_scope = ui.scope(|ui| {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -695,10 +689,8 @@ fn draw_pane_body(
                         if !is_sel {
                             pane.set_selected(Some(e.path.clone()));
                         }
-                        pane.delete_armed = false;
                     }
                     if resp.double_clicked() {
-                        pane.delete_armed = false;
                         if e.is_dir || e.is_symlink {
                             pane.enter(&e.path);
                         } else {
@@ -710,7 +702,6 @@ fn draw_pane_body(
                     }
                     if resp.clicked() && !is_sel {
                         pane.set_selected(Some(e.path.clone()));
-                        pane.delete_armed = false;
                     }
                 }
             });
@@ -749,8 +740,7 @@ fn draw_pane_body(
             }
             ui.separator();
             if ui.button("删除").clicked() {
-                pane.set_selected(Some(e.path.clone()));
-                pane.delete_selected();
+                acts.push(SftpAct::Delete(e.clone()));
                 ui.close();
             }
             if ui.button("重命名").clicked() {
@@ -816,10 +806,6 @@ fn draw_pane_body(
             }
         }
     });
-    if pane.selected != prev_selected {
-        pane.delete_armed = false;
-    }
-
     acts
 }
 
@@ -1113,6 +1099,7 @@ mod tests {
             modified: None,
             permission: Default::default(),
             owner: String::new(),
+            group: String::new(),
         };
         assert_eq!(entry_icon(&e), (ICON_FOLDER, ICON_FOLDER_RGB));
         assert_eq!(entry_icon(&e), ('\u{f114}', [0xd9, 0x98, 0x20]));

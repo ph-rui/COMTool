@@ -22,7 +22,7 @@ use comtool_sftp::engine::{
 use comtool_sftp::fs::{FileSystem, FsError, FsResult};
 use comtool_sftp::local::LocalFileSystem;
 use comtool_sftp::path::{combine, normalize};
-use comtool_sftp::{Entry, Permission, parse_passwd};
+use comtool_sftp::{Entry, Permission, parse_group, parse_passwd};
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::FileAttributes;
 
@@ -35,6 +35,7 @@ use crate::ssh::connect_authenticated;
 struct RemoteFs<'a> {
     session: &'a SftpSession,
     users: &'a HashMap<u32, String>,
+    groups: &'a HashMap<u32, String>,
     home: String,
 }
 
@@ -47,13 +48,14 @@ fn map_sftp_err(path: &str, error: russh_sftp::client::error::Error) -> FsError 
     }
 }
 
-/// 把服务端属性映射为列表条目；属主优先用服务端给的 user 名，
-/// 其次 `/etc/passwd` 表，再退回数字 uid，最后空串。
+/// 把服务端属性映射为列表条目；属主/属组优先用服务端给的名称，
+/// 其次 `/etc/passwd`、`/etc/group` 表，再退回数字 id，最后空串。
 fn map_attrs(
     parent: &str,
     name: &str,
     attrs: &FileAttributes,
     users: &HashMap<u32, String>,
+    groups: &HashMap<u32, String>,
 ) -> Entry {
     let file_type = attrs.file_type();
     let is_dir = file_type.is_dir();
@@ -63,6 +65,11 @@ fn map_attrs(
         .clone()
         .or_else(|| attrs.uid.and_then(|uid| users.get(&uid).cloned()))
         .unwrap_or_else(|| attrs.uid.map(|uid| uid.to_string()).unwrap_or_default());
+    let group = attrs
+        .group
+        .clone()
+        .or_else(|| attrs.gid.and_then(|gid| groups.get(&gid).cloned()))
+        .unwrap_or_else(|| attrs.gid.map(|gid| gid.to_string()).unwrap_or_default());
     Entry {
         name: name.to_string(),
         path: combine(parent, name),
@@ -72,6 +79,7 @@ fn map_attrs(
         modified: attrs.mtime.map(|m| m as i64),
         permission: Permission::from_octal(attrs.permissions.unwrap_or(0)),
         owner,
+        group,
     }
 }
 
@@ -92,7 +100,7 @@ impl<'a> FileSystem for RemoteFs<'a> {
         for item in dir {
             let name = item.file_name();
             let meta = item.metadata();
-            entries.push(map_attrs(&requested, &name, &meta, self.users));
+            entries.push(map_attrs(&requested, &name, &meta, self.users, self.groups));
         }
         Ok(entries)
     }
@@ -549,18 +557,24 @@ async fn run_sftp(
         .await
         .unwrap_or_else(|_| "/".to_string());
 
-    // /etc/passwd 只读一次；读不到则属主保留数字 uid。
+    // /etc/passwd、/etc/group 各读一次；读不到则属主/属组保留数字 id。
     let users = Arc::new(match session.read("/etc/passwd").await {
         Ok(bytes) => parse_passwd(&String::from_utf8_lossy(&bytes)),
+        Err(_) => HashMap::new(),
+    });
+    let groups = Arc::new(match session.read("/etc/group").await {
+        Ok(bytes) => parse_group(&String::from_utf8_lossy(&bytes)),
         Err(_) => HashMap::new(),
     });
 
     let _ = status_tx.send(Ok(home.clone()));
 
     let users_ref: &HashMap<u32, String> = &users;
+    let groups_ref: &HashMap<u32, String> = &groups;
     let fs = RemoteFs {
         session: &session,
         users: users_ref,
+        groups: groups_ref,
         home,
     };
     let local = LocalFileSystem::new();
@@ -792,14 +806,16 @@ mod tests {
     #[test]
     fn maps_attrs_with_uid_fallbacks() {
         let users: HashMap<u32, String> = [(1000, "zlgmcu".to_string())].into();
+        let groups: HashMap<u32, String> = [(1000, "zlgmcu".to_string())].into();
         let attrs = FileAttributes {
             size: Some(42),
             uid: Some(1000),
+            gid: Some(1000),
             permissions: Some(0o100_644),
             mtime: Some(1_700_000_000),
             ..Default::default()
         };
-        let entry = map_attrs("/home/u", "a.txt", &attrs, &users);
+        let entry = map_attrs("/home/u", "a.txt", &attrs, &users, &groups);
         assert_eq!(entry.name, "a.txt");
         assert_eq!(entry.path, "/home/u/a.txt");
         assert!(!entry.is_dir);
@@ -808,6 +824,7 @@ mod tests {
         assert_eq!(entry.modified, Some(1_700_000_000));
         assert_eq!(entry.permission.to_octal_text(), "644");
         assert_eq!(entry.owner, "zlgmcu");
+        assert_eq!(entry.group, "zlgmcu");
     }
 
     #[test]
@@ -817,23 +834,40 @@ mod tests {
             permissions: Some(0o100_755),
             ..Default::default()
         };
-        let entry = map_attrs("/", "d", &attrs, &HashMap::new());
+        let entry = map_attrs("/", "d", &attrs, &HashMap::new(), &HashMap::new());
         assert_eq!(entry.owner, "");
+        assert_eq!(entry.group, "");
     }
 
     #[test]
     fn maps_symlink_type_and_server_user_name() {
         let users: HashMap<u32, String> = HashMap::new();
+        let groups: HashMap<u32, String> = HashMap::new();
         let attrs = FileAttributes {
             size: Some(0),
             uid: Some(0),
             user: Some("root".to_string()),
+            gid: Some(0),
+            group: Some("wheel".to_string()),
             permissions: Some(0o120_777),
             ..Default::default()
         };
-        let entry = map_attrs("/a", "link", &attrs, &users);
+        let entry = map_attrs("/a", "link", &attrs, &users, &groups);
         assert!(entry.is_symlink);
         assert_eq!(entry.owner, "root");
+        assert_eq!(entry.group, "wheel");
+    }
+
+    #[test]
+    fn maps_unknown_gid_to_number() {
+        let attrs = FileAttributes {
+            size: Some(1),
+            gid: Some(4242),
+            permissions: Some(0o100_644),
+            ..Default::default()
+        };
+        let entry = map_attrs("/", "f", &attrs, &HashMap::new(), &HashMap::new());
+        assert_eq!(entry.group, "4242");
     }
 
     #[test]
@@ -843,7 +877,7 @@ mod tests {
             permissions: Some(0o040_755),
             ..Default::default()
         };
-        let entry = map_attrs("/", "d", &attrs, &HashMap::new());
+        let entry = map_attrs("/", "d", &attrs, &HashMap::new(), &HashMap::new());
         assert!(entry.is_dir);
         assert_eq!(entry.size, 0);
     }

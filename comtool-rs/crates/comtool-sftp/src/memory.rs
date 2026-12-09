@@ -257,6 +257,7 @@ impl FileSystem for MemoryFileSystem {
                 modified,
                 permission,
                 owner: String::new(),
+                group: String::new(),
             });
         }
         Ok(entries)

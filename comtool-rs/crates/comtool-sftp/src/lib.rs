@@ -27,6 +27,6 @@ pub use entry::Entry;
 pub use fs::{FileSystem, FsError, FsResult};
 pub use local::LocalFileSystem;
 pub use memory::MemoryFileSystem;
-pub use passwd::parse_passwd;
+pub use passwd::{parse_group, parse_passwd};
 pub use path::{combine, file_name, is_root, normalize, parent};
 pub use permission::Permission;
