@@ -42,6 +42,8 @@ pub struct Viewer {
 pub struct PropsWindow {
     pub tab_id: u64,
     entry: Entry,
+    /// 首帧按主窗口居中（C# `WindowStartupLocation="CenterOwner"`），之后不抢位置。
+    shown: bool,
 }
 
 pub struct PermWindow {
@@ -107,7 +109,11 @@ impl SftpWindows {
     }
 
     pub fn open_props(&mut self, tab_id: u64, entry: Entry) {
-        self.props = Some(PropsWindow { tab_id, entry });
+        self.props = Some(PropsWindow {
+            tab_id,
+            entry,
+            shown: false,
+        });
     }
 
     pub fn open_perm(&mut self, tab_id: u64, entry: Entry) {
@@ -151,7 +157,7 @@ pub fn draw_sftp_windows(app: &mut ComtoolApp, ctx: &egui::Context) {
 
     // 2) 属性窗口
     if app.sftp_windows.props.is_some() {
-        let closed = draw_props(ctx, app.sftp_windows.props.as_ref().unwrap());
+        let closed = draw_props(ctx, app.sftp_windows.props.as_mut().unwrap());
         if closed {
             app.sftp_windows.props = None;
         }
@@ -331,20 +337,63 @@ fn trim_decimals(x: f64) -> String {
     if s.is_empty() { "0".into() } else { s }
 }
 
-fn draw_props(ctx: &egui::Context, props: &PropsWindow) -> bool {
-    // C# SftpPropertiesWindow：宽 380、高度随内容、不可缩放，标题「文件属性」。
+/// C# `SftpPropertiesWindow`：宽 380、`SizeToContent="Height"`、不可缩放。
+pub const PROPS_WIDTH: f32 = 380.0;
+/// C# `StackPanel Margin="12"`。
+pub const PROPS_MARGIN: f32 = 12.0;
+/// C# `Grid ColumnDefinitions="70,*"`。
+pub const PROPS_LABEL_COL: f32 = 70.0;
+/// C# `StackPanel Spacing="8"`（属性表与按钮之间）。
+pub const PROPS_GAP: f32 = 8.0;
+/// C# Fluent 默认按钮高度（T39 实测填充 28px）。
+pub const PROPS_BUTTON_H: f32 = 28.0;
+/// 系统外框：100% DPI 下左右边框各 8、标题栏加顶边框 39（`GetWindowRect`
+/// 与 `GetClientRect` 实测 396×206 对 380×167）。`with_position` 定位外框。
+const PROPS_FRAME_W: f32 = 16.0;
+const PROPS_FRAME_H: f32 = 39.0;
+
+/// 属性窗口客户区高度：上下边距 + 7 行 + 行后间距 + 按钮。
+///
+/// 对应 C# `SizeToContent="Height"`；行高取 egui 正文字体的实际行高，
+/// 保证窗口底边紧贴「确定」按钮，不留固定 320 的空白。
+pub fn props_client_height(row_h: f32) -> f32 {
+    PROPS_MARGIN * 2.0 + row_h * 7.0 + PROPS_GAP + PROPS_BUTTON_H
+}
+
+fn draw_props(ctx: &egui::Context, props: &mut PropsWindow) -> bool {
+    // C# SftpPropertiesWindow：宽 380、高度随内容、不可缩放，标题「文件属性」；
+    // `WindowStartupLocation="CenterOwner"` 用首帧位置复刻。
     let id = ViewportId::from_hash_of("sftp_props");
-    let builder = ViewportBuilder::default()
+    let style = ctx.style_of(ctx.theme());
+    let body = egui::TextStyle::Body.resolve(&style);
+    let row_h = ctx.fonts_mut(|f| f.row_height(&body));
+    let height = props_client_height(row_h).ceil();
+    let first_frame = !props.shown;
+    let mut builder = ViewportBuilder::default()
         .with_title("文件属性")
-        .with_inner_size([380.0, 320.0])
+        .with_inner_size([PROPS_WIDTH, height])
         .with_resizable(false);
+    if first_frame
+        && let Some(parent) = ctx.input(|i| i.viewport().outer_rect)
+    {
+        // 居中外框（C# CenterOwner），不是居中客户区。
+        let frame = egui::vec2(PROPS_WIDTH + PROPS_FRAME_W, height + PROPS_FRAME_H);
+        let pos = parent.center() - frame * 0.5;
+        builder = builder.with_position([pos.x.round(), pos.y.round()]);
+    }
     let mut close = false;
     ctx.show_viewport_immediate(id, builder, |ui, _class| {
+        props.shown = true;
         if ui.input(|i| i.viewport().close_requested()) {
             close = true;
             return;
         }
-        CentralPanel::default().show(ui, |ui| {
+        let frame = egui::Frame::default()
+            .inner_margin(PROPS_MARGIN)
+            .fill(ui.visuals().panel_fill);
+        CentralPanel::default().frame(frame).show(ui, |ui| {
+            // 垂直 item_spacing 会在属性表与按钮之间再加 3px；C# 只有 Spacing=8。
+            ui.spacing_mut().item_spacing.y = 0.0;
             let e = &props.entry;
             let rows: [(&str, String); 7] = [
                 ("名称", e.name.clone()),
@@ -388,21 +437,27 @@ fn draw_props(ctx: &egui::Context, props: &PropsWindow) -> bool {
                     },
                 ),
             ];
-            for (key, value) in rows {
-                ui.horizontal(|ui| {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(key).strong());
-                    ui.add_space(12.0);
-                    ui.label(&value);
-                });
-            }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("确定").clicked() {
-                        close = true;
+            // C#：标签列固定 70px、值列超出时 CharacterEllipsis；行间不额外留白。
+            // Grid 默认最小行高取 `interact_size.y`（20），会把 12px 文本行
+            // 撑高；C# 的 Auto 行高就是文本行高，这里显式压回 `row_h`。
+            egui::Grid::new("sftp_props_grid")
+                .num_columns(2)
+                .min_col_width(PROPS_LABEL_COL)
+                .min_row_height(row_h)
+                .spacing([0.0, 0.0])
+                .show(ui, |ui| {
+                    for (key, value) in rows {
+                        ui.label(key);
+                        ui.add(egui::Label::new(value).truncate());
+                        ui.end_row();
                     }
                 });
+            ui.add_space(PROPS_GAP);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let button = egui::Button::new("确定").min_size(egui::vec2(0.0, PROPS_BUTTON_H));
+                if ui.add(button).clicked() {
+                    close = true;
+                }
             });
         });
     });
@@ -637,6 +692,15 @@ mod tests {
             windows_start_arg("C:\\cache\\a\"b.png"),
             r#"start "" "C:\cache\a\"b.png""#
         );
+    }
+
+    #[test]
+    fn props_window_height_follows_csharp_content_size() {
+        // C#：Margin 12×2 + 7 行 × 17 + Spacing 8 + Fluent 按钮 28 = 179。
+        assert!((props_client_height(17.0) - 179.0).abs() < f32::EPSILON);
+        // 行高每增加 1px，7 行共增加 7px；不再固定 320。
+        assert!((props_client_height(18.0) - props_client_height(17.0) - 7.0).abs() < f32::EPSILON);
+        assert_eq!(PROPS_LABEL_COL, 70.0);
     }
 
     #[test]
