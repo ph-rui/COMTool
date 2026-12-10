@@ -218,6 +218,18 @@ impl SftpPane {
         }
     }
 
+    /// 是否还有未返回的请求（连接/列目录/操作/存在性预检/读文件）。
+    ///
+    /// 在途期间界面排短周期重绘：结果到达的那一帧就能显示，不必等
+    /// 空闲心跳（1 s）。传输进度另由 `transferring` 驱动。
+    pub fn busy(&self) -> bool {
+        self.status_rx.is_some()
+            || self.list_rx.is_some()
+            || self.op_rx.is_some()
+            || self.exists_rx.is_some()
+            || self.read_rx.is_some()
+    }
+
     /// 每帧轮询全部回复通道。返回是否需要重绘。
     pub fn poll(&mut self) -> bool {
         let mut dirty = false;

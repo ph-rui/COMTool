@@ -378,7 +378,9 @@ async fn run_session(
             Step::Msg(Some(_)) => {}
         }
     }
-    // out_tx 随作用域 drop → UI 侧 rx Disconnected
+    // 连接状态已变化（断线/关闭）：唤醒 UI 立即刷新状态栏；
+    // 随后 out_tx 随作用域 drop → UI 侧 rx Disconnected。
+    wake.notify();
 }
 
 /// 打开 SSH 连接（非阻塞）。返回后立即可用；Open/Closed 状态经 `status()` 轮询。

@@ -192,6 +192,7 @@ fn reader_loop(
                 }
                 set_connecting(status);
                 reconnecting.store(true, Ordering::SeqCst);
+                wake.notify(); // 状态转为「重连中」，立即刷新状态栏
 
                 let mut reconnected = false;
                 while !stop.load(Ordering::SeqCst) {
@@ -209,6 +210,7 @@ fn reader_loop(
                         stream = s;
                         reconnecting.store(false, Ordering::SeqCst);
                         status.store(ST_OPEN, Ordering::SeqCst);
+                        wake.notify();
                         reconnected = true;
                         break;
                     }
@@ -227,6 +229,8 @@ fn reader_loop(
         }
     }
     *write.lock().unwrap() = None;
+    // 连接状态已变化（断线/关闭）：唤醒 UI 立即刷新状态栏。
+    wake.notify();
 }
 
 /// 打开 TCP 客户端：同步建连成功才返回（C# `TcpClientSession.ConnectAsync`）。
@@ -581,6 +585,9 @@ fn client_loop(
     if reg.selected.as_deref() == Some(key.as_str()) {
         reg.selected = None;
     }
+    drop(reg);
+    // 连接状态已变化（客户端断开）：唤醒 UI 立即刷新状态栏。
+    wake.notify();
 }
 
 /// 打开 TCP 服务端：监听 `0.0.0.0:{port}`（`0` 表示临时端口）。

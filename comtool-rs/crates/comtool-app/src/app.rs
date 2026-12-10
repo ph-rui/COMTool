@@ -4666,6 +4666,17 @@ impl ComtoolApp {
             .any(|t| t.sftp.as_ref().is_some_and(|p| p.connecting || p.has_error))
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        } else if self
+            .tabs
+            .iter()
+            .any(|t| t.sftp.as_ref().is_some_and(|p| p.busy()))
+        {
+            // 列表/删除/重命名/chmod/读文件请求在途：结果到达即显示。
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        // 宏回放按帧推进：保持 ~60 fps，步骤间隔才与定义一致。
+        if self.macro_execution.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
 
         // ── 新建/编辑会话对话框（C# ConnectionSettingsWindow：独立 OS 窗口）──
