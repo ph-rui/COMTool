@@ -1,5 +1,5 @@
 //! 终端视口：FrameDraw → egui 直绘（bg 填充 → glyph → 光标条 → 选区高亮）
-//! + 键输入 / 滚轮回滚 / 拖拽选区 / Ctrl+C 复制 / Ctrl+V 粘贴。
+//! + 键输入 / 滚轮回滚 / 拖拽选区 / Ctrl+C 中断 / Ctrl+Shift+C 复制。
 //!
 //! 几何约定与 CPU 光栅（comtool_term::rasterize）完全一致：
 //! - 行高 = ascent + descent + lineGap（C# `FormattedText.Height`），字形按
@@ -277,11 +277,24 @@ fn u32_to_color32(c: u32) -> egui::Color32 {
     )
 }
 
+/// Ctrl+C 的中断路径。egui-winit 把 Ctrl+C（以及 Windows 的 Ctrl+Insert）
+/// 转成 `Event::Copy` 并直接返回，不会产生 `Event::Key`，所以中断键只能在这个
+/// 事件上还原。MobaXterm 里 Ctrl+C 始终是中断，复制走选中即复制、
+/// Ctrl+Shift+C 或右键菜单。只读终端不下发任何输入。
+fn interrupt_from_copy(tab: &mut Tab) {
+    if !tab.read_only {
+        tab.send_key(Key::Ctrl('c'), Modifiers::default());
+    }
+}
+
 fn handle_key(ctx: &egui::Context, tab: &mut Tab, key: egui::Key, modifiers: &egui::Modifiers) {
     let mods = egui_mods(modifiers);
-    // Ctrl+C：复制选区（无选区时复制空串，行为与 C# 一致）
-    if key == egui::Key::C && modifiers.ctrl && !modifiers.shift {
-        ctx.copy_text(tab.selection_text().unwrap_or_default());
+    // Ctrl+Shift+C：复制选区（MobaXterm/PuTTY 的复制键）。MobaXterm 选中文本即
+    // 复制，Ctrl+C 始终是中断，因此这里无选区时也不回落到 ^C。
+    if key == egui::Key::C && modifiers.ctrl && modifiers.shift && !modifiers.alt {
+        if let Some(text) = tab.selection_text() {
+            ctx.copy_text(text);
+        }
         return;
     }
     if key == egui::Key::Escape {
@@ -457,9 +470,7 @@ pub fn draw_term(
                         }
                     }
                 }
-                egui::Event::Copy => {
-                    ctx.copy_text(tab.selection_text().unwrap_or_default());
-                }
+                egui::Event::Copy => interrupt_from_copy(tab),
                 egui::Event::Paste(s) if !tab.read_only => {
                     tab.send_text(&s);
                     // 录制旁路：Ctrl+V 只产生 Paste 事件，不产生 Text；
@@ -806,7 +817,7 @@ pub fn draw_term(
             }
         } else if resp.double_clicked_by(egui::PointerButton::Primary) {
             // 双击选中整段词并直接复制（MobaXterm 习惯）；高亮保留，复制内容走
-            // 与 Ctrl+C 相同的 `selection_text()`。
+            // 与 Ctrl+Shift+C 相同的 `selection_text()`。
             let word = pointer_cell().and_then(|(col, row)| {
                 let lines = tab.term.visible_text();
                 let line = lines.get(row as usize)?;
@@ -1119,8 +1130,8 @@ fn draw_scrollbar(ui: &mut egui::Ui, tab: &mut Tab, rect: egui::Rect, style: Scr
 mod tests {
     use super::{
         Highlights, ScrollHold, ScrollStyle, ScrollZone, SelAnchor, SelMode, cursor_blink_on,
-        draw_term, extend_selection, find_highlight_bg, glyph_origin_y, push_glyph_quad,
-        selection_contains, wheel_lines, word_span,
+        draw_term, extend_selection, find_highlight_bg, glyph_origin_y, handle_key,
+        interrupt_from_copy, push_glyph_quad, selection_contains, wheel_lines, word_span,
     };
     use comtool_term::HighlightScheme;
 
@@ -1227,6 +1238,85 @@ mod tests {
         assert_eq!(word_span("你好ab", 0), Some((0, 5)));
         assert_eq!(word_span("你好ab", 3), Some((0, 5)));
         assert_eq!(word_span("你好 ab", 4), None);
+    }
+
+    /// 造一个带记录连接的 tab，返回 (tab, 回写字节)。
+    fn key_tab() -> (
+        crate::tabs::Tab,
+        std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    ) {
+        let (conn, _rx, sent) = crate::tabs::test_support::loop_conn();
+        let mut tab = crate::tabs::Tab::new(1, "t", 20, 4, 100, HighlightScheme::Default);
+        tab.conn = Some(Box::new(conn));
+        tab.term.write(b"$ sleep 100\r\n");
+        (tab, sent)
+    }
+
+    fn wrote_clipboard(ctx: &egui::Context) -> bool {
+        ctx.output_mut(|o| {
+            o.commands
+                .iter()
+                .any(|c| matches!(c, egui::OutputCommand::CopyText(_)))
+        })
+    }
+
+    #[test]
+    fn copy_event_is_interrupt_even_with_selection() {
+        let (mut tab, sent) = key_tab();
+        tab.sel = Some(crate::tabs::Selection {
+            anchor: (0, 0),
+            end: (8, 0),
+        });
+
+        interrupt_from_copy(&mut tab);
+        assert_eq!(
+            sent.lock().unwrap().as_slice(),
+            [0x03],
+            "有选区时 Ctrl+C 仍发 ^C（MobaXterm 语义）"
+        );
+    }
+
+    #[test]
+    fn copy_event_is_ignored_on_read_only_tab() {
+        let (mut tab, sent) = key_tab();
+        tab.read_only = true;
+
+        interrupt_from_copy(&mut tab);
+        assert!(sent.lock().unwrap().is_empty(), "只读终端不下发输入");
+    }
+
+    #[test]
+    fn ctrl_shift_c_copies_without_sending() {
+        let ctx = egui::Context::default();
+        let (mut tab, sent) = key_tab();
+        tab.sel = Some(crate::tabs::Selection {
+            anchor: (2, 0),
+            end: (8, 0),
+        });
+
+        let mods = egui::Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        };
+        handle_key(&ctx, &mut tab, egui::Key::C, &mods);
+        assert!(sent.lock().unwrap().is_empty(), "复制键不发字节");
+        assert!(wrote_clipboard(&ctx), "有选区时写剪贴板");
+    }
+
+    #[test]
+    fn ctrl_shift_c_without_selection_does_nothing() {
+        let ctx = egui::Context::default();
+        let (mut tab, sent) = key_tab();
+
+        let mods = egui::Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        };
+        handle_key(&ctx, &mut tab, egui::Key::C, &mods);
+        assert!(sent.lock().unwrap().is_empty(), "无选区时也不回落到 ^C");
+        assert!(!wrote_clipboard(&ctx), "无选区时不写剪贴板");
     }
 
     #[test]
