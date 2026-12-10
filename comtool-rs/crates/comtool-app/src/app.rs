@@ -34,7 +34,10 @@ use crate::sftp_pane::{Prompt, PromptMode};
 use crate::sftp_ui::{OpenMode, SftpAct};
 use crate::sftp_windows::{self, SftpWindows};
 use crate::sidebar::{ConnState, SessionKind, SidebarTab};
-use crate::tabs::Tab;
+use crate::tabs::{
+    NoticeKind, ReopenSession, SerialReconnect, StopAction, Tab, serial_retry_allowed,
+    serial_retry_delay,
+};
 use crate::zmodem_dialog::ZmodemSendDialog;
 use crate::zmodem_tab::PendingSend;
 
@@ -307,6 +310,22 @@ pub fn validate_telnet(host: &str, port: &str) -> Option<String> {
         Ok(p) if comtool_core::valid_tcp_port(p) => None,
         _ => Some("Telnet port must be between 1 and 65535.".into()),
     }
+}
+
+/// 打开 Telnet 连接：首建标签与停止屏 R 重连共用同一参数口径。
+fn telnet_conn(s: &TelnetSession) -> Result<Box<dyn Conn>, String> {
+    let password = resolve_passwd_enc(&s.passwd_enc).unwrap_or_default();
+    open_telnet(&TelnetOpenOptions {
+        host: s.host.clone(),
+        port: s.port,
+        user: s.user.clone(),
+        password,
+        columns: 100,
+        rows: 30,
+        timeout: std::time::Duration::ZERO,
+    })
+    .map(|conn| Box::new(conn) as Box<dyn Conn>)
+    .map_err(|e| e.to_string())
 }
 
 /// TCP 表单校验（C# `OpenTcpAsync` 报错文案原文）：server 只校验端口，
@@ -2269,8 +2288,10 @@ impl ComtoolApp {
                 tab.sync_status();
             }
             Err(e) => {
+                let msg = e.to_string();
                 let tab = &mut self.tabs[idx];
-                tab.status = ConnStatus::Closed(e.to_string());
+                tab.status = ConnStatus::Closed(msg.clone());
+                tab.set_notice(format!("连接失败：{msg}"), NoticeKind::Error, None);
             }
         }
         self.active = idx;
@@ -2279,28 +2300,235 @@ impl ComtoolApp {
     /// 标签右键「Reconnect now」：按串口参数快照重新打开（C# `ReconnectSerialNow`）。
     /// 已连接的标签不重连；失败记录在状态里，沿用标签原有内容。
     pub fn reconnect_serial(&mut self, idx: usize) {
+        let Some(tab) = self.tabs.get_mut(idx) else {
+            return;
+        };
+        if tab.serial.is_none() || matches!(tab.status, ConnStatus::Open) {
+            return;
+        }
+        if let Some(mut old) = tab.conn.take() {
+            old.close();
+        }
+        let state = tab
+            .serial_reconnect
+            .get_or_insert_with(SerialReconnect::new);
+        state.retry_now();
+        let title = tab.title.clone();
+        tab.set_notice(
+            format!("正在重连 {title}…"),
+            NoticeKind::Progress,
+            None,
+        );
+        self.begin_serial_open(idx);
+    }
+
+    /// 在后台线程打开串口（驱动卡住时不冻结 UI）；结果由
+    /// [`Self::poll_serial_reconnects`] 收取。
+    fn begin_serial_open(&mut self, idx: usize) {
+        // 释放上一次的句柄：读线程报错后写线程可能仍持有端口，不关掉会让
+        // 重新打开报「端口被占用」。
+        if let Some(mut old) = self.tabs.get_mut(idx).and_then(|tab| tab.conn.take()) {
+            old.close();
+        }
         let Some(params) = self.tabs.get(idx).and_then(|t| t.serial.clone()) else {
             return;
         };
-        if self
-            .tabs
-            .get(idx)
-            .is_some_and(|t| matches!(t.status, ConnStatus::Open))
-        {
+        let Some(state) = self.tabs.get_mut(idx).and_then(|t| t.serial_reconnect.as_mut()) else {
+            return;
+        };
+        if state.pending.is_some() {
             return;
         }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("serial-reconnect".into())
+            .spawn(move || {
+                let result = open_serial(&params).map_err(|e| e.to_string());
+                let _ = tx.send(result);
+            });
+        match spawned {
+            Ok(_) => state.pending = Some(rx),
+            Err(e) => {
+                eprintln!("serial reconnect thread failed: {e}");
+                state.mark_failed(std::time::Instant::now());
+            }
+        }
+    }
+
+    /// 每帧轮询串口自动重连：收后台结果、按退避排下一次，端口不在时不空转。
+    fn poll_serial_reconnects(&mut self, ctx: &egui::Context) {
+        let now = std::time::Instant::now();
+        for idx in 0..self.tabs.len() {
+            if self.tabs[idx].serial_reconnect.is_none() {
+                continue;
+            }
+            let mut outcome: Option<Result<Box<dyn Conn>, String>> = None;
+            if let Some(state) = self.tabs[idx].serial_reconnect.as_mut()
+                && let Some(rx) = state.pending.as_ref()
+            {
+                match rx.try_recv() {
+                    Ok(r) => outcome = Some(r),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        outcome = Some(Err("串口重连线程异常退出".into()));
+                    }
+                }
+            }
+            if let Some(result) = outcome {
+                match result {
+                    Ok(conn) => {
+                        let title = self.tabs[idx].title.clone();
+                        let (cols, rows) = self.tabs[idx].term.size();
+                        conn.resize(cols, rows);
+                        let tab = &mut self.tabs[idx];
+                        if let Some(mut old) = tab.conn.take() {
+                            old.close();
+                        }
+                        tab.conn = Some(conn);
+                        // 新连接视为一次状态变化，让 sync_status 记录「已连接」。
+                        tab.ever_open = true;
+                        tab.status = ConnStatus::Connecting;
+                        // 重连流程结束：置 None，否则 due=None 会让每帧都再开一次。
+                        tab.serial_reconnect = None;
+                        tab.sync_status();
+                        tab.set_notice(
+                            format!("已连接 {title}"),
+                            NoticeKind::Info,
+                            Some(std::time::Duration::from_secs(3)),
+                        );
+                        crate::event_log::log(&format!("串口 {title} 已重新连接"));
+                    }
+                    Err(e) => {
+                        let tab = &mut self.tabs[idx];
+                        if let Some(state) = tab.serial_reconnect.as_mut() {
+                            state.mark_failed(now);
+                        }
+                        let attempts = tab
+                            .serial_reconnect
+                            .as_ref()
+                            .map(|s| s.attempts)
+                            .unwrap_or(0);
+                        let delay = serial_retry_delay(attempts).as_secs();
+                        tab.set_notice(
+                            format!(
+                                "正在重连 {}（第 {attempts} 次，{delay} 秒后重试）…",
+                                tab.title
+                            ),
+                            NoticeKind::Warning,
+                            None,
+                        );
+                        crate::event_log::log(&format!(
+                            "串口 {} 重连失败（第 {attempts} 次）：{e}",
+                            tab.title
+                        ));
+                    }
+                }
+            }
+
+            let due = self.tabs[idx]
+                .serial_reconnect
+                .as_ref()
+                .is_some_and(|state| state.is_due(now));
+            if !due || matches!(self.tabs[idx].status, ConnStatus::Open) {
+                continue;
+            }
+            let Some(port) = self.tabs[idx].serial.as_ref().map(|p| p.port.clone()) else {
+                continue;
+            };
+            let present = self.ports.iter().any(|(name, _)| {
+                comtool_core::normalize_port_name(name)
+                    == comtool_core::normalize_port_name(&port)
+            });
+            if !serial_retry_allowed(self.ports_scan_succeeded, present) {
+                let tab = &mut self.tabs[idx];
+                if tab.serial_reconnect.as_ref().is_some_and(|s| s.attempts > 0) {
+                    tab.set_notice(
+                        format!("连接已断开：{}（等待端口恢复）", tab.title),
+                        NoticeKind::Warning,
+                        None,
+                    );
+                }
+                continue;
+            }
+            self.begin_serial_open(idx);
+        }
+
+        // 在途尝试每 100ms 收一次结果；退避中则在到期时唤醒。
+        let mut wake: Option<std::time::Duration> = None;
+        for tab in &self.tabs {
+            let Some(state) = tab.serial_reconnect.as_ref() else {
+                continue;
+            };
+            let delay = if state.pending.is_some() {
+                Some(std::time::Duration::from_millis(100))
+            } else {
+                state
+                    .due
+                    .map(|due| due.saturating_duration_since(now))
+            };
+            if let Some(delay) = delay {
+                wake = Some(wake.map_or(delay, |cur| cur.min(delay)));
+            }
+        }
+        if let Some(delay) = wake {
+            ctx.request_repaint_after(delay);
+        }
+    }
+
+    /// 停止屏 R：用本次连接的会话副本重新连接（SSH / Telnet）。
+    pub fn restart_stopped(&mut self, idx: usize) {
         let Some(tab) = self.tabs.get_mut(idx) else {
+            return;
+        };
+        if !tab.stop_screen || tab.restart_pending {
+            return;
+        }
+        let Some(reopen) = tab.reopen.clone() else {
+            tab.set_notice("重连失败：没有可用的会话参数", NoticeKind::Error, None);
             return;
         };
         if let Some(mut old) = tab.conn.take() {
             old.close();
         }
-        match open_serial(&params) {
+        let result: Result<Box<dyn Conn>, String> = match &reopen {
+            ReopenSession::Ssh(s) => open_ssh(s).map_err(|e| e.to_string()),
+            ReopenSession::Telnet(s) => telnet_conn(s),
+        };
+        match result {
             Ok(conn) => {
+                let (cols, rows) = tab.term.size();
+                conn.resize(cols, rows);
                 tab.conn = Some(conn);
-                tab.sync_status();
+                tab.restart_pending = true;
+                tab.set_notice("正在重新连接…", NoticeKind::Progress, None);
+                crate::event_log::log(&format!("[{}] 正在重新连接…", tab.title));
             }
-            Err(e) => tab.status = ConnStatus::Closed(e.to_string()),
+            Err(e) => {
+                let text = format!("重连失败：{e}");
+                tab.set_notice(text.clone(), NoticeKind::Error, None);
+                crate::event_log::log(&format!("[{}] {text}", tab.title));
+            }
+        }
+    }
+
+    /// 消费停止屏按键：Enter 关标签、R 重连、S 保存终端输出。
+    ///
+    /// 主窗口与脱离窗口的终端都可能置请求；按索引倒序处理，关闭标签不会
+    /// 影响尚未处理的较小索引。
+    fn handle_stop_actions(&mut self) {
+        let mut actions: Vec<(usize, StopAction)> = self
+            .tabs
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(idx, tab)| tab.stop_action.take().map(|action| (idx, action)))
+            .collect();
+        actions.sort_by_key(|(idx, _)| std::cmp::Reverse(*idx));
+        for (idx, action) in actions {
+            match action {
+                StopAction::Close => self.close_tab(idx),
+                StopAction::Restart => self.restart_stopped(idx),
+                StopAction::Save => self.save_transcript(idx),
+            }
         }
     }
 
@@ -2672,6 +2900,8 @@ impl ComtoolApp {
         if let Some((password, _)) = typed {
             let _ = store_session_password(&mut conn_session, password);
         }
+        // R 重连用本次实际连接的内存副本：手输但未勾「记住密码」的密码只在这里。
+        self.tabs[idx].reopen = Some(ReopenSession::Ssh(conn_session.clone()));
         let has_passwd = resolve_session_password(&conn_session)
             .map(|p| !p.trim().is_empty())
             .unwrap_or(false);
@@ -2700,8 +2930,10 @@ impl ComtoolApp {
                 }
             }
             Err(e) => {
+                let msg = e.to_string();
                 let tab = &mut self.tabs[idx];
-                tab.status = ConnStatus::Closed(e.to_string());
+                tab.status = ConnStatus::Closed(msg.clone());
+                tab.set_notice(format!("连接失败：{msg}"), NoticeKind::Error, None);
             }
         }
         self.active = idx;
@@ -2725,28 +2957,24 @@ impl ComtoolApp {
         self.inherit_line_ending(&mut tab);
         tab.session_id = Some(s.key.clone());
         tab.kind = Some(SessionKind::Telnet);
+        // R 重连用的会话副本（含本次手输、未落盘的密码）。
+        tab.reopen = Some(ReopenSession::Telnet(s.clone()));
         self.tabs.push(tab);
         let has_passwd = !password.trim().is_empty();
-        match open_telnet(&TelnetOpenOptions {
-            host: s.host.clone(),
-            port: s.port,
-            user: s.user.clone(),
-            password,
-            columns: 100,
-            rows: 30,
-            timeout: std::time::Duration::ZERO,
-        }) {
+        match telnet_conn(s) {
             Ok(conn) => {
                 let tab = &mut self.tabs[idx];
-                tab.conn = Some(Box::new(conn));
+                tab.conn = Some(conn);
                 tab.sync_status();
                 if has_passwd {
                     self.pw_cache.insert(s.key.clone());
                 }
             }
             Err(e) => {
+                let msg = e.to_string();
                 let tab = &mut self.tabs[idx];
-                tab.status = ConnStatus::Closed(e.to_string());
+                tab.status = ConnStatus::Closed(msg.clone());
+                tab.set_notice(format!("连接失败：{msg}"), NoticeKind::Error, None);
             }
         }
         self.active = idx;
@@ -3085,9 +3313,38 @@ impl ComtoolApp {
         if let Some(rx) = self.port_scan_rx.as_ref() {
             match rx.try_recv() {
                 Ok(Ok(ports)) => {
+                    // 端口从枚举结果中消失且标签仍显示 Open：按断线处理
+                    // （C# `ApplyPortScan` 的 `missing` + `MarkSerialDisconnected`）。
+                    // 只在「上一次有、这一次没有」时处理，避免枚举抖动误杀。
+                    let previous: Vec<String> = self
+                        .ports
+                        .iter()
+                        .map(|(name, _)| comtool_core::normalize_port_name(name))
+                        .collect();
+                    let current: Vec<String> = ports
+                        .iter()
+                        .map(|(name, _)| comtool_core::normalize_port_name(name))
+                        .collect();
                     self.ports = ports;
                     self.ports_scan_succeeded = true;
                     self.port_scan_rx = None;
+                    for tab in self.tabs.iter_mut() {
+                        let Some(params) = tab.serial.as_ref() else {
+                            continue;
+                        };
+                        let key = comtool_core::normalize_port_name(&params.port);
+                        if previous.contains(&key)
+                            && !current.contains(&key)
+                            && matches!(tab.status, ConnStatus::Open)
+                        {
+                            // 驱动仍占着句柄时先释放，读线程退出后状态才可靠。
+                            if let Some(conn) = tab.conn.as_mut() {
+                                conn.close();
+                            }
+                            tab.sync_status();
+                            crate::event_log::log(&format!("[{}] 串口已从系统中移除", tab.title));
+                        }
+                    }
                 }
                 Ok(Err(_)) => {
                     self.port_scan_rx = None;
@@ -3313,6 +3570,13 @@ impl ComtoolApp {
     pub fn pump_all(&mut self) -> bool {
         let mut budget = MAX_INGEST_PER_FRAME;
         let mut truncated = false;
+        // 先结算上一帧 R 重连的结果：成功时在收新数据前清屏，否则会把新
+        // shell 的首屏提示一并擦掉。
+        for tab in self.tabs.iter_mut() {
+            if tab.restart_pending {
+                tab.poll_restart();
+            }
+        }
         for tab in self.tabs.iter_mut() {
             let (n, more) = tab.pump_rx_budget(budget);
             budget = budget.saturating_sub(n);
@@ -4090,6 +4354,8 @@ impl ComtoolApp {
         if self.pump_all() {
             ctx.request_repaint();
         }
+        // 串口断线自动重连：收后台打开结果、按 2s/5s 退避排下一次。
+        self.poll_serial_reconnects(&ctx);
         // 关键字前缀暂存：15 ms 后补发，避免等下一次输入或低频重绘。
         if self.tabs.iter().any(|tab| tab.zmodem.has_pending_keyword()) {
             ctx.request_repaint_after(std::time::Duration::from_millis(comtool_zmodem::FLUSH_MS));
@@ -4485,15 +4751,21 @@ impl ComtoolApp {
         }
         self.reorder_dragged_tab(&ctx, &tab_rects, now);
 
-        // ── 底部状态条：ZMODEM 传输期间显示进度，否则显示远程监控快照。
-        //    两者都没有时不占高度，终端直接贴底。──
+        // ── 底部状态条：ZMODEM 传输期进度、断线/重连提示，否则远程监控快照。
+        //    都没有时不占高度，终端直接贴底。──
         let zmodem_active = self
             .tabs
             .get(self.active)
             .filter(|tab| !tab.detached)
             .is_some_and(|tab| tab.zmodem.is_active());
+        let notice_active = has_tab
+            && self
+                .tabs
+                .get(self.active)
+                .filter(|tab| !tab.detached)
+                .is_some_and(|tab| tab.notice_active(std::time::Instant::now()));
         let show_monitor_bar = has_tab && self.monitor.snapshot.is_some() && !zmodem_active;
-        let show_status_bar = zmodem_active || show_monitor_bar;
+        let show_status_bar = zmodem_active || notice_active || show_monitor_bar;
         if show_status_bar {
             // 0.37 无 side_bottom_panel 构造器；用无样式 Frame + 自设填充与内边距。
             let status_frame = egui::Frame::default()
@@ -4580,6 +4852,8 @@ impl ComtoolApp {
 
         // ── 双击脱离的标签窗口（独立 viewport；关窗回到标签条）──
         self.draw_detached_tabs(&ctx);
+        // 停止屏上的 Enter/R/S 在终端绘制期间记到标签上，这里统一执行。
+        self.handle_stop_actions();
 
         // ── 关于对话框 ──
         // 关于、宏对话框与非 Windows 保存路径框都按模态处理：先铺一层透明
@@ -4645,6 +4919,11 @@ impl ComtoolApp {
             .any(|t| matches!(t.status, ConnStatus::Open))
         {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        // R 重连进行中：连接线程不保证每次都唤醒 UI，按 100 ms 轮询直到
+        // Open/Closed 落定。
+        if self.tabs.iter().any(|t| t.restart_pending) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         if self.servers.any_running() {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
@@ -5822,6 +6101,26 @@ mod tests {
         assert_eq!(SPLITTER_W, 3.0);
         assert_eq!(SIDEBAR_MIN_W, 260.0);
         assert_eq!(SIDEBAR_MAX_W, 360.0);
+    }
+
+    #[test]
+    fn stop_screen_enter_closes_active_tab() {
+        let (mut app, _p) = test_app();
+        let id = app.next_id;
+        app.next_id += 1;
+        app.tabs.push(Tab::new(
+            id,
+            "stopped",
+            40,
+            10,
+            100,
+            HighlightScheme::Default,
+        ));
+        app.active = 0;
+        assert!(app.tabs[0].stop_action.is_none());
+        app.tabs[0].stop_action = Some(crate::tabs::StopAction::Close);
+        app.handle_stop_actions();
+        assert!(app.tabs.is_empty(), "Enter 关闭停止屏所在标签");
     }
 
     #[test]

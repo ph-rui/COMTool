@@ -282,7 +282,7 @@ fn u32_to_color32(c: u32) -> egui::Color32 {
 /// 事件上还原。MobaXterm 里 Ctrl+C 始终是中断，复制走选中即复制、
 /// Ctrl+Shift+C 或右键菜单。只读终端不下发任何输入。
 fn interrupt_from_copy(tab: &mut Tab) {
-    if !tab.read_only {
+    if !tab.read_only && !tab.stop_screen {
         tab.send_key(Key::Ctrl('c'), Modifiers::default());
     }
 }
@@ -294,6 +294,20 @@ fn handle_key(ctx: &egui::Context, tab: &mut Tab, key: egui::Key, modifiers: &eg
     if key == egui::Key::C && modifiers.ctrl && modifiers.shift && !modifiers.alt {
         if let Some(text) = tab.selection_text() {
             ctx.copy_text(text);
+        }
+        return;
+    }
+    // 停止屏（MobaXterm `SessionStoppedBehavior`）：只认 Enter / R / S，
+    // 允许 Shift（大写），Ctrl/Alt 组合一律丢弃，不再往已断开的连接里写。
+    if tab.stop_screen {
+        if modifiers.ctrl || modifiers.alt {
+            return;
+        }
+        match key {
+            egui::Key::Enter => tab.stop_action = Some(crate::tabs::StopAction::Close),
+            egui::Key::R => tab.stop_action = Some(crate::tabs::StopAction::Restart),
+            egui::Key::S => tab.stop_action = Some(crate::tabs::StopAction::Save),
+            _ => {}
         }
         return;
     }
@@ -445,7 +459,7 @@ pub fn draw_term(
         for ev in events {
             match ev {
                 egui::Event::Text(s) => {
-                    if !tab.read_only && !mods_now.ctrl && !mods_now.alt {
+                    if !tab.read_only && !tab.stop_screen && !mods_now.ctrl && !mods_now.alt {
                         tab.send_text(&s);
                         // 录制旁路：文本事件与按键事件都会送进 recorder，
                         // 过滤规则与 C# FeedText 一致（保留 \t/\r，丢弃 \n 等）。
@@ -497,7 +511,7 @@ pub fn draw_term(
                     }
                 }
                 egui::Event::Copy => interrupt_from_copy(tab),
-                egui::Event::Paste(s) if !tab.read_only => {
+                egui::Event::Paste(s) if !tab.read_only && !tab.stop_screen => {
                     tab.send_text(&s);
                     // 录制旁路：Ctrl+V 只产生 Paste 事件，不产生 Text；
                     // 与 C# `FeedText` 一样按可录制字符过滤后入步骤。
@@ -1378,6 +1392,50 @@ mod tests {
 
         interrupt_from_copy(&mut tab);
         assert!(sent.lock().unwrap().is_empty(), "只读终端不下发输入");
+    }
+
+    #[test]
+    fn copy_event_does_not_interrupt_a_stopped_session() {
+        let (mut tab, sent) = key_tab();
+        tab.stop_screen = true;
+
+        interrupt_from_copy(&mut tab);
+        assert!(sent.lock().unwrap().is_empty(), "停止屏不再向死连接发 ^C");
+    }
+
+    #[test]
+    fn stopped_screen_maps_enter_r_s_and_ignores_other_keys() {
+        use crate::tabs::StopAction;
+        let ctx = egui::Context::default();
+        let (mut tab, sent) = key_tab();
+        tab.stop_screen = true;
+
+        handle_key(&ctx, &mut tab, egui::Key::Enter, &egui::Modifiers::default());
+        assert_eq!(tab.stop_action, Some(StopAction::Close));
+
+        tab.stop_action = None;
+        let shift = egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        handle_key(&ctx, &mut tab, egui::Key::R, &shift);
+        assert_eq!(tab.stop_action, Some(StopAction::Restart), "Shift+R 同样重连");
+
+        tab.stop_action = None;
+        handle_key(&ctx, &mut tab, egui::Key::S, &egui::Modifiers::default());
+        assert_eq!(tab.stop_action, Some(StopAction::Save));
+
+        tab.stop_action = None;
+        handle_key(&ctx, &mut tab, egui::Key::A, &egui::Modifiers::default());
+        assert_eq!(tab.stop_action, None, "停止屏不发送普通按键");
+
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        handle_key(&ctx, &mut tab, egui::Key::Enter, &ctrl);
+        assert_eq!(tab.stop_action, None, "Ctrl+Enter 不触发关闭");
+        assert!(sent.lock().unwrap().is_empty(), "停止屏不向连接写字节");
     }
 
     #[test]

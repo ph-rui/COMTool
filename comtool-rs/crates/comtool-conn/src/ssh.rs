@@ -167,7 +167,17 @@ pub(crate) async fn connect_authenticated(
     passwd: &str,
     key_path: &str,
 ) -> Result<client::Handle<SshHandler>, String> {
-    let config = Arc::new(client::Config::default());
+    // keepalive：C# 版 `SshConnection.KeepAliveInterval = 15s`。russh 默认
+    // `keepalive_interval: None`，网络静默中断（掉线、NAT 超时、对端断电）时
+    // 读循环收不到 EOF，标签会一直停在「已连接」且按键被静默丢弃。
+    // 每 15 s 无任何数据发一次 keepalive；连续 4 次（`> keepalive_max`）无应答
+    // 关闭连接，即静默断网最迟约 60 s 被检测到。
+    let config = client::Config {
+        keepalive_interval: Some(Duration::from_secs(15)),
+        keepalive_max: 3,
+        ..client::Config::default()
+    };
+    let config = Arc::new(config);
 
     let mut handle = client::connect(config, (host, port), SshHandler)
         .await

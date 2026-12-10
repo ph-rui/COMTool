@@ -203,6 +203,20 @@ impl SftpPane {
         self.start_connect();
     }
 
+    /// SSH 会话重启后重连：只在面板此前已发起过连接时重建句柄，
+    /// 保留当前目录、排序与过滤状态（C# 重启后替换 `RemoteFactory`）。
+    pub fn reconnect_after_ssh_restart(&mut self) {
+        if self.handle.is_none() && !self.connecting && !self.has_error {
+            return;
+        }
+        self.handle = None;
+        self.status_rx = None;
+        self.connecting = false;
+        self.has_error = false;
+        self.status_text.clear();
+        self.start_connect();
+    }
+
     fn start_connect(&mut self) {
         match open_sftp(&self.session) {
             Ok(open) => {

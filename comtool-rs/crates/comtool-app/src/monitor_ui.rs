@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use comtool_conn::ConnStatus;
 use comtool_conn::remote_monitor::{
@@ -13,7 +13,7 @@ use comtool_core::RemoteMonitorConfig;
 
 use crate::app::ComtoolApp;
 use crate::sidebar::SidebarTab;
-use crate::tabs::Tab;
+use crate::tabs::{NoticeKind, Tab};
 
 /// 状态栏采样条列数（C# `CpuBarColumnCount`）。
 pub const CPU_BAR_COLUMNS: usize = 28;
@@ -262,10 +262,52 @@ pub fn draw_monitor_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     });
 }
 
-/// 底部状态条：ZMODEM 传输期间显示进度，否则显示远程监控分段。
+/// 连接状态提示行：断开 / 重连中 / 重连成功 / 重连失败。
+///
+/// 只在活动标签有未过期提示时绘制并返回 true；否则返回 false，由调用方
+/// 回落到远程监控条。颜色取自 C# `MainWindow.axaml.cs` 的四个状态画刷
+/// （`#008200` / `#e65100` / `#c62828` / `#1565c0`）。
+pub fn draw_notice_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) -> bool {
+    let now = Instant::now();
+    let Some(tab) = app.tabs.get(app.active).filter(|tab| !tab.detached) else {
+        return false;
+    };
+    let Some(notice) = tab.notice.as_ref() else {
+        return false;
+    };
+    if !tab.notice_active(now) {
+        return false;
+    }
+    let color = match notice.kind {
+        NoticeKind::Info => egui::Color32::from_rgb(0x00, 0x82, 0x00),
+        NoticeKind::Warning => egui::Color32::from_rgb(0xe6, 0x51, 0x00),
+        NoticeKind::Error => egui::Color32::from_rgb(0xc6, 0x28, 0x28),
+        NoticeKind::Progress => egui::Color32::from_rgb(0x15, 0x65, 0xc0),
+    };
+    let text = notice.text.clone();
+    let until = notice.until;
+    let width = ui.available_width();
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, crate::app::STATUS_H),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.add(
+                egui::Label::new(egui::RichText::new(text).size(12.0).color(color))
+                    .selectable(false),
+            );
+        },
+    );
+    if let Some(until) = until {
+        ui.ctx()
+            .request_repaint_after(until.saturating_duration_since(now));
+    }
+    true
+}
+
+/// 底部状态条：ZMODEM 传输期间显示进度，否则显示连接提示或远程监控分段。
 ///
 /// 传输进度占满整条 34px 区（终端正文不被遮挡），结束后自动收起；
-/// 监控快照在传输期间暂时让位，避免 1024 宽度下两段内容互相挤压。
+/// 断线/重连提示优先于监控快照，提示到期后回落到监控。
 pub fn draw_status_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
     let progress = app
         .tabs
@@ -282,6 +324,9 @@ pub fn draw_status_bar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
             })
         });
     let Some(bar) = progress else {
+        if draw_notice_bar(app, ui) {
+            return;
+        }
         draw_monitor_bar(app, ui);
         return;
     };

@@ -11,6 +11,7 @@ use comtool_term::{CjkOffset, HighlightScheme, Key, Modifiers, Term, key_to_byte
 use comtool_zmodem::TransferResult;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::sidebar::SessionKind;
 use crate::sftp_pane::SftpPane;
@@ -260,6 +261,117 @@ pub fn status_text(status: &ConnStatus) -> String {
     }
 }
 
+/// 状态条提示的语义色（C# `StatusInfoBrush` / `StatusWarningBrush` /
+/// `StatusErrorBrush` / `StatusProgressBrush`：绿 / 橙 / 红 / 蓝）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeKind {
+    Info,
+    Warning,
+    Error,
+    Progress,
+}
+
+/// 底部状态条的一行提示；`until` 为 None 时一直显示，直到被替换或清除。
+#[derive(Clone, Debug)]
+pub struct StatusNotice {
+    pub text: String,
+    pub kind: NoticeKind,
+    pub until: Option<Instant>,
+}
+
+/// SSH/Telnet 停止屏上三个按键请求（由 app 消费）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopAction {
+    Close,
+    Restart,
+    Save,
+}
+
+/// 停止屏文案（MobaXterm `SessionStoppedBehavior.PromptText` 的中文版）。
+///
+/// 前三行与 MobaXterm 的 `Session stopped` / `Press <return>…` / `Press R…` /
+/// `Press S…` 一一对应；`R`/`S` 接受大小写（见 `term_view::handle_key`）。
+pub const STOP_SCREEN_TEXT: &str =
+    "\r\n会话已停止\r\n按 Enter 关闭标签\r\n按 R 重新连接\r\n按 S 保存终端输出\r\n";
+
+/// 断线后「按 R 重新连接」所需的会话副本。
+///
+/// 存的是创建标签时实际用于连接的副本：本次手输、未勾选「记住密码」的密码
+/// 只存在于这份内存副本（`passwd_enc` 为进程内加密值），不会写回配置文件。
+#[derive(Clone)]
+pub enum ReopenSession {
+    Ssh(comtool_core::SshSession),
+    Telnet(comtool_core::TelnetSession),
+}
+
+/// 串口断线后的自动重连退避（C# `SerialTabState.ReconnectAttempts` /
+/// `NextReconnectAt` 的等价状态）。
+pub struct SerialReconnect {
+    /// 已失败的尝试次数；成功或手动重连时清零。
+    pub attempts: u32,
+    /// 下一次允许尝试的时刻；None = 立即可试。
+    pub due: Option<Instant>,
+    /// 后台打开串口的返回值通道；None = 没有在途尝试。
+    pub pending: Option<std::sync::mpsc::Receiver<Result<Box<dyn Conn>, String>>>,
+}
+
+impl Default for SerialReconnect {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SerialReconnect {
+    pub fn new() -> Self {
+        Self {
+            attempts: 0,
+            due: None,
+            pending: None,
+        }
+    }
+
+    /// 一次打开失败：累计次数并按 C# 规则排下一次（前 5 次 2 s，之后 5 s）。
+    pub fn mark_failed(&mut self, now: Instant) {
+        self.attempts = self.attempts.saturating_add(1);
+        self.due = Some(now + serial_retry_delay(self.attempts));
+        self.pending = None;
+    }
+
+    /// 已经到点且没有在途尝试。
+    pub fn is_due(&self, now: Instant) -> bool {
+        self.pending.is_none() && self.due.is_none_or(|at| now >= at)
+    }
+
+    /// 手动立即重试：清零退避。
+    pub fn retry_now(&mut self) {
+        self.attempts = 0;
+        self.due = None;
+        self.pending = None;
+    }
+
+    /// 连接恢复：结束重连流程并清零计数。
+    pub fn finish_success(&mut self) {
+        self.attempts = 0;
+        self.due = None;
+        self.pending = None;
+    }
+}
+
+/// 串口重连退避：前 5 次每 2 s，之后每 5 s（C# `TryReconnectSerial`）。
+pub fn serial_retry_delay(attempts: u32) -> Duration {
+    if attempts <= 5 {
+        Duration::from_secs(2)
+    } else {
+        Duration::from_secs(5)
+    }
+}
+
+/// 是否允许发起下一次串口重连：端口枚举失败时按「未知」放行，
+/// 枚举成功时端口必须仍在列表中（C# `ApplyPortScan` 的 `current.Contains`）。
+pub fn serial_retry_allowed(scan_succeeded: bool, port_present: bool) -> bool {
+    !scan_succeeded || port_present
+}
+
 pub struct Tab {
     pub id: u64,
     pub title: String,
@@ -280,6 +392,20 @@ pub struct Tab {
     pub conn: Option<Box<dyn Conn>>,
     /// 连接状态。
     pub status: ConnStatus,
+    /// 曾成功进入 Open：区分「首次连接失败」（不显示停止屏）与「连上后断开」。
+    pub ever_open: bool,
+    /// SSH/Telnet 停止屏已显示：期间只接受 Enter / R / S。
+    pub stop_screen: bool,
+    /// 停止屏按键请求，由 app 每帧消费。
+    pub stop_action: Option<StopAction>,
+    /// 本次连接使用的会话副本（含本次手输、未落盘的密码），供 R 重连。
+    pub reopen: Option<ReopenSession>,
+    /// 正在按 R 重连：连接 Open 后结束停止屏，Closed 后显示失败原因。
+    pub restart_pending: bool,
+    /// 串口断线自动重连状态；None = 不在重连流程。
+    pub serial_reconnect: Option<SerialReconnect>,
+    /// 底部状态条临时提示（断开、重连中、重连成功等）。
+    pub notice: Option<StatusNotice>,
     /// 行尾仿真（每连接一份，跨读块保留待决 CR）。
     pub line_ending: LineEndingFilter,
     /// Zmodem 检测/会话状态（每 tab 独立）。
@@ -328,6 +454,13 @@ impl Tab {
             sel_anchor: None,
             conn: None,
             status: ConnStatus::Closed(String::new()),
+            ever_open: false,
+            stop_screen: false,
+            stop_action: None,
+            reopen: None,
+            restart_pending: false,
+            serial_reconnect: None,
+            notice: None,
             line_ending: LineEndingFilter::default(),
             zmodem: TabZmodem::new(),
             zmodem_results: Vec::new(),
@@ -486,29 +619,127 @@ impl Tab {
 
     /// 同步连接状态（UI 每帧调用，状态变化时返回 true）。
     pub fn sync_status(&mut self) -> bool {
-        if let Some(conn) = self.conn.as_ref() {
-            let s = conn.status();
-            let changed = self.status != s;
-            let closed = matches!(s, ConnStatus::Closed(_));
-            self.status = s;
-            // 连接结束：结算行尾仿真扣留的裸 CR（C# `LineEndingStream` 的 EOF 分支）。
-            if changed && closed {
-                let mut out = Vec::new();
-                self.line_ending.finish(&mut out);
-                if !out.is_empty() {
-                    self.term.write(&out);
-                }
-            }
-            if changed {
-                crate::event_log::log(&format!(
-                    "[{}] 连接状态：{}",
-                    self.title,
-                    status_text(&self.status)
-                ));
-            }
-            return changed;
+        let Some(s) = self.conn.as_ref().map(|conn| conn.status()) else {
+            return false;
+        };
+        let changed = self.status != s;
+        self.status = s;
+        let open = matches!(self.status, ConnStatus::Open);
+        let closed = matches!(self.status, ConnStatus::Closed(_));
+        if open {
+            self.ever_open = true;
         }
-        false
+        // 连接结束：结算行尾仿真扣留的裸 CR（C# `LineEndingStream` 的 EOF 分支）。
+        if changed && closed {
+            let mut out = Vec::new();
+            self.line_ending.finish(&mut out);
+            if !out.is_empty() {
+                self.term.write(&out);
+            }
+        }
+        if changed {
+            crate::event_log::log(&format!(
+                "[{}] 连接状态：{}",
+                self.title,
+                status_text(&self.status)
+            ));
+            if closed {
+                self.on_disconnected();
+            }
+        }
+        changed
+    }
+
+    /// 连接断开后的会话态：SSH/Telnet 写停止屏，串口进入自动重连。
+    fn on_disconnected(&mut self) {
+        let reason = match &self.status {
+            ConnStatus::Closed(m) => m.clone(),
+            _ => String::new(),
+        };
+        if !self.ever_open {
+            // 首次连接就没成功：没有可停止的会话，只在状态条给出原因。
+            let text = if reason.is_empty() {
+                "连接失败".to_string()
+            } else {
+                format!("连接失败：{reason}")
+            };
+            self.set_notice(text, NoticeKind::Error, None);
+            return;
+        }
+        match self.kind {
+            Some(SessionKind::Ssh | SessionKind::Telnet) => {
+                if !self.stop_screen {
+                    self.stop_screen = true;
+                    self.term.write(STOP_SCREEN_TEXT.as_bytes());
+                    self.term.scroll_to_offset(0);
+                }
+                self.set_notice("会话已停止", NoticeKind::Warning, None);
+            }
+            Some(SessionKind::Serial) => {
+                self.serial_reconnect
+                    .get_or_insert_with(SerialReconnect::new);
+                self.set_notice(
+                    format!("连接已断开：{}", self.title),
+                    NoticeKind::Warning,
+                    None,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// 设置底部状态条提示；`ttl` 到期后自动收起。
+    pub fn set_notice(&mut self, text: impl Into<String>, kind: NoticeKind, ttl: Option<Duration>) {
+        self.notice = Some(StatusNotice {
+            text: text.into(),
+            kind,
+            until: ttl.map(|d| Instant::now() + d),
+        });
+    }
+
+    /// 状态条提示是否仍在显示期内（None/过期 = 不占高度）。
+    pub fn notice_active(&self, now: Instant) -> bool {
+        self.notice
+            .as_ref()
+            .is_some_and(|n| n.until.is_none_or(|until| now < until))
+    }
+
+    /// 轮询 R 重连结果：`Some(true)` 已恢复，`Some(false)` 失败，`None` 进行中。
+    pub fn poll_restart(&mut self) -> Option<bool> {
+        if !self.restart_pending {
+            return None;
+        }
+        let status = self
+            .conn
+            .as_ref()
+            .map(|conn| conn.status())
+            .unwrap_or_else(|| ConnStatus::Closed("连接已关闭".into()));
+        match status {
+            ConnStatus::Open => {
+                self.restart_pending = false;
+                self.stop_screen = false;
+                self.stop_action = None;
+                // 对应 C# `terminal.ClearScreen()`：清可见屏，回滚保留。
+                self.term.write(b"\x1b[2J\x1b[H");
+                // SFTP 抽屉跟着新连接重新握手；未打开过时不做事。
+                if let Some(pane) = self.sftp.as_mut() {
+                    pane.reconnect_after_ssh_restart();
+                }
+                self.set_notice("已连接", NoticeKind::Info, Some(Duration::from_secs(3)));
+                Some(true)
+            }
+            ConnStatus::Closed(m) => {
+                self.restart_pending = false;
+                let text = if m.is_empty() {
+                    "重连失败".to_string()
+                } else {
+                    format!("重连失败：{m}")
+                };
+                self.set_notice(text, NoticeKind::Error, None);
+                Some(false)
+            }
+            ConnStatus::Connecting => None,
+        }
     }
 
     /// 选区文本（行首尾空白不去除，保留列对齐）。
@@ -572,6 +803,10 @@ impl Tab {
         if self.zmodem.is_active() {
             return;
         }
+        // 串口断线重连中：连接已释放，不能本地回显（那是「没连上也能打字」的假象）。
+        if self.serial_reconnect.is_some() {
+            return;
+        }
         let bytes = key_to_bytes(key, mods);
         if !bytes.is_empty() {
             if let Some(conn) = self.conn.as_ref() {
@@ -586,7 +821,7 @@ impl Tab {
 
     /// 任意文本（可打印输入/粘贴）→ 字节。
     pub fn send_text(&mut self, s: &str) {
-        if self.zmodem.is_active() {
+        if self.zmodem.is_active() || self.serial_reconnect.is_some() {
             return;
         }
         let bytes = s.as_bytes();
@@ -673,6 +908,31 @@ pub(crate) mod test_support {
             tx,
             sent,
         )
+    }
+
+    /// 状态固定的连接：测试断线/重连状态机时替代真实传输。
+    pub(crate) struct StaticConn {
+        rx: mpsc::Receiver<Vec<u8>>,
+        status: ConnStatus,
+    }
+
+    impl Conn for StaticConn {
+        fn kind(&self) -> &'static str {
+            "static"
+        }
+        fn rx(&self) -> &mpsc::Receiver<Vec<u8>> {
+            &self.rx
+        }
+        fn tx(&self, _bytes: &[u8]) {}
+        fn status(&self) -> ConnStatus {
+            self.status.clone()
+        }
+        fn close(&mut self) {}
+    }
+
+    pub(crate) fn static_conn(status: ConnStatus) -> StaticConn {
+        let (_tx, rx) = mpsc::channel();
+        StaticConn { rx, status }
     }
 }
 
@@ -1195,5 +1455,143 @@ mod tests {
         let mut empty = Tab::new(2, "e", 20, 5, 100, HighlightScheme::Default);
         empty.term.write(b"\r\n\r\n");
         assert_eq!(empty.transcript_for_save(), "");
+    }
+
+    fn connected_tab(kind: SessionKind, status: ConnStatus) -> Tab {
+        use crate::tabs::test_support::static_conn;
+        let mut tab = Tab::new(1, "s", 20, 5, 1000, HighlightScheme::Default);
+        tab.kind = Some(kind);
+        tab.status = ConnStatus::Open;
+        tab.ever_open = true;
+        tab.conn = Some(Box::new(static_conn(status)));
+        tab
+    }
+
+    #[test]
+    fn ssh_disconnect_writes_stop_screen_once() {
+        let mut tab = connected_tab(SessionKind::Ssh, ConnStatus::Closed("ssh: EOF".into()));
+        assert!(tab.sync_status());
+        assert!(tab.stop_screen);
+        let shown = tab.term.transcript();
+        assert!(shown.contains("会话已停止"));
+        assert_eq!(shown.matches("会话已停止").count(), 1);
+        assert_eq!(
+            tab.notice.as_ref().map(|n| n.kind),
+            Some(NoticeKind::Warning)
+        );
+
+        // 状态未再变化时重复 sync 不应重复写停止屏。
+        tab.sync_status();
+        assert_eq!(
+            tab.term.transcript().matches("会话已停止").count(),
+            1,
+            "停止屏只写一次"
+        );
+    }
+
+    #[test]
+    fn telnet_disconnect_also_shows_stop_screen() {
+        let mut tab = connected_tab(SessionKind::Telnet, ConnStatus::Closed("EOF".into()));
+        tab.sync_status();
+        assert!(tab.stop_screen);
+        assert!(tab.term.transcript().contains("按 R 重新连接"));
+    }
+
+    #[test]
+    fn serial_disconnect_starts_retry_without_stop_screen() {
+        let mut tab = connected_tab(SessionKind::Serial, ConnStatus::Closed("read error".into()));
+        assert!(tab.sync_status());
+        assert!(!tab.stop_screen, "串口不显示停止屏，终端内容保留");
+        assert!(tab.serial_reconnect.is_some());
+        let notice = tab.notice.as_ref().unwrap();
+        assert_eq!(notice.kind, NoticeKind::Warning);
+        assert!(notice.text.contains("连接已断开"));
+    }
+
+    #[test]
+    fn first_connect_failure_has_no_stop_screen() {
+        use crate::tabs::test_support::static_conn;
+        let mut tab = Tab::new(1, "s", 20, 5, 1000, HighlightScheme::Default);
+        tab.kind = Some(SessionKind::Ssh);
+        tab.status = ConnStatus::Connecting;
+        tab.conn = Some(Box::new(static_conn(ConnStatus::Closed(
+            "ssh: authentication failed".into(),
+        ))));
+        assert!(tab.sync_status());
+        assert!(!tab.stop_screen, "从未连上时不显示停止屏");
+        let notice = tab.notice.as_ref().unwrap();
+        assert_eq!(notice.kind, NoticeKind::Error);
+        assert!(notice.text.starts_with("连接失败："));
+    }
+
+    #[test]
+    fn restart_success_clears_stop_screen() {
+        let mut tab = connected_tab(SessionKind::Ssh, ConnStatus::Open);
+        tab.stop_screen = true;
+        tab.restart_pending = true;
+        tab.status = ConnStatus::Closed("ssh: EOF".into());
+        assert_eq!(tab.poll_restart(), Some(true));
+        assert!(!tab.stop_screen);
+        assert!(!tab.restart_pending);
+        let notice = tab.notice.as_ref().unwrap();
+        assert_eq!(notice.kind, NoticeKind::Info);
+        assert!(notice.until.is_some(), "成功提示自动收起");
+    }
+
+    #[test]
+    fn restart_failure_keeps_stop_screen() {
+        let mut tab = connected_tab(SessionKind::Ssh, ConnStatus::Closed("auth failed".into()));
+        tab.stop_screen = true;
+        tab.restart_pending = true;
+        assert_eq!(tab.poll_restart(), Some(false));
+        assert!(tab.stop_screen, "重连失败时保留停止屏，可再按 R");
+        let notice = tab.notice.as_ref().unwrap();
+        assert_eq!(notice.kind, NoticeKind::Error);
+        assert!(notice.text.contains("重连失败"));
+    }
+
+    #[test]
+    fn serial_retry_backoff_matches_csharp() {
+        assert_eq!(serial_retry_delay(1), Duration::from_secs(2));
+        assert_eq!(serial_retry_delay(5), Duration::from_secs(2));
+        assert_eq!(serial_retry_delay(6), Duration::from_secs(5));
+        assert_eq!(serial_retry_delay(100), Duration::from_secs(5));
+    }
+
+    #[test]
+    fn serial_retry_waits_for_due_and_present_port() {
+        let now = Instant::now();
+        let mut state = SerialReconnect::new();
+        assert!(state.is_due(now), "首次断开立即尝试");
+        state.mark_failed(now);
+        assert_eq!(state.attempts, 1);
+        assert!(!state.is_due(now), "失败后按退避等待");
+        assert!(state.is_due(now + Duration::from_secs(2)));
+        state.finish_success();
+        assert_eq!(state.attempts, 0);
+        assert!(state.is_due(now), "成功后清零退避");
+
+        assert!(serial_retry_allowed(false, false), "扫描失败时按未知放行");
+        assert!(!serial_retry_allowed(true, false), "端口不在时不空转");
+        assert!(serial_retry_allowed(true, true));
+    }
+
+    #[test]
+    fn notice_expires_and_status_bar_hides() {
+        let now = Instant::now();
+        let mut tab = Tab::new(1, "t", 20, 4, 100, HighlightScheme::Default);
+        tab.notice = Some(StatusNotice {
+            text: "已连接".into(),
+            kind: NoticeKind::Info,
+            until: Some(now + Duration::from_secs(3)),
+        });
+        assert!(tab.notice_active(now));
+        assert!(!tab.notice_active(now + Duration::from_secs(3)));
+        tab.notice = Some(StatusNotice {
+            text: "会话已停止".into(),
+            kind: NoticeKind::Warning,
+            until: None,
+        });
+        assert!(tab.notice_active(now + Duration::from_secs(3600)));
     }
 }
