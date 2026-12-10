@@ -992,6 +992,45 @@ impl ScrollZone {
 struct ScrollState {
     hold: ScrollHold,
     dragging: bool,
+    /// 轨道按下的 y（窗口坐标）。滑块追上这个点就停止连续滚动。
+    press_y: f32,
+}
+
+/// 滑块矩形：高度按可见行占「可见行 + 历史行」的比例，位置按回滚偏移
+/// （0 = 底部、`history` = 顶部）线性映射到轨道。
+fn scrollbar_thumb(
+    rect: egui::Rect,
+    track: egui::Rect,
+    rows: f32,
+    history: f32,
+    offset: f32,
+) -> egui::Rect {
+    let total = (rows + history).max(1.0);
+    let thumb_h = (track.height() * rows / total)
+        .max(16.0)
+        .min(track.height().max(1.0));
+    let frac = if history > 0.0 {
+        ((history - offset) / history).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let thumb_top = track.top() + (track.height() - thumb_h) * frac;
+    egui::Rect::from_min_size(
+        egui::pos2(rect.left() + 4.0, thumb_top),
+        egui::vec2((rect.width() - 8.0).max(1.0), thumb_h),
+    )
+}
+
+/// 轨道按住滚动的停止条件：滑块已经到达或越过按下点。Windows/MobaXterm 的
+/// 滚动条在滑块跟上指针后就停住，不会把滑块推过鼠标位置。
+fn reached_press_point(thumb: egui::Rect, press_y: f32, dir: i8) -> bool {
+    if dir > 0 {
+        thumb.top() <= press_y
+    } else if dir < 0 {
+        thumb.bottom() >= press_y
+    } else {
+        false
+    }
 }
 
 fn scroll_state_id(ui: &egui::Ui, tab_id: u64) -> egui::Id {
@@ -1008,26 +1047,12 @@ fn draw_scrollbar(ui: &mut egui::Ui, tab: &mut Tab, rect: egui::Rect, style: Scr
     p.rect_filled(rect, 0.0, style.track);
     let rows = tab.term.size().1 as f32;
     let history = tab.term.history_size() as f32;
-    let total = (rows + history).max(1.0);
     let btn = 16.0_f32.min(rect.height() / 3.0);
     let track = egui::Rect::from_min_max(
         egui::pos2(rect.left(), rect.top() + btn),
         egui::pos2(rect.right(), rect.bottom() - btn),
     );
-    let thumb_h = (track.height() * rows / total)
-        .max(16.0)
-        .min(track.height().max(1.0));
-    let offset = tab.term.display_offset() as f32;
-    let frac = if history > 0.0 {
-        (history - offset) / history
-    } else {
-        0.0
-    };
-    let thumb_top = track.top() + (track.height() - thumb_h) * frac;
-    let thumb = egui::Rect::from_min_size(
-        egui::pos2(rect.left() + 4.0, thumb_top),
-        egui::vec2((rect.width() - 8.0).max(1.0), thumb_h),
-    );
+    let thumb = scrollbar_thumb(rect, track, rows, history, tab.term.display_offset() as f32);
     p.rect_filled(thumb, 3.0, style.thumb);
 
     let cx = rect.center().x;
@@ -1079,6 +1104,7 @@ fn draw_scrollbar(ui: &mut egui::Ui, tab: &mut Tab, rect: egui::Rect, style: Scr
                 state.dragging = false;
                 let dir: i8 = if pos.y < thumb.top() { 1 } else { -1 };
                 state.hold.press(dir);
+                state.press_y = pos.y;
                 // C# 按下立即翻一屏，之后才进入连续逐行。
                 tab.term.scroll(dir as i32 * (rows as i32).max(1));
             }
@@ -1096,12 +1122,26 @@ fn draw_scrollbar(ui: &mut egui::Ui, tab: &mut Tab, rect: egui::Rect, style: Scr
 
     // 连续翻页：满 350ms 后每 16ms 一行，方向在按下时固定。按下那一帧
     // 只翻一屏，不把「距上一帧」的空闲时间算进按住时长（C# 定时器在
-    // Press 之后才起第一拍）。
+    // Press 之后才起第一拍）。滑块追上按下点（向上：顶边、向下：底边）
+    // 即停——Windows/MobaXterm 语义，滑块不会越过鼠标位置。
     if state.hold.dir != 0 && !pressed {
-        ui.ctx().request_repaint();
-        let lines = state.hold.advance(dt_ms);
-        if lines != 0 {
-            tab.term.scroll(lines);
+        let dir = state.hold.dir;
+        let press_y = state.press_y;
+        let thumb_now =
+            scrollbar_thumb(rect, track, rows, history, tab.term.display_offset() as f32);
+        if reached_press_point(thumb_now, press_y, dir) {
+            state.hold.release();
+        } else {
+            ui.ctx().request_repaint();
+            let lines = state.hold.advance(dt_ms);
+            if lines != 0 {
+                tab.term.scroll(lines);
+                let thumb_after =
+                    scrollbar_thumb(rect, track, rows, history, tab.term.display_offset() as f32);
+                if reached_press_point(thumb_after, press_y, dir) {
+                    state.hold.release();
+                }
+            }
         }
     }
 
@@ -1109,8 +1149,8 @@ fn draw_scrollbar(ui: &mut egui::Ui, tab: &mut Tab, rect: egui::Rect, style: Scr
         && (resp.dragged_by(egui::PointerButton::Primary) || resp.drag_started())
         && let Some(pos) = pointer
     {
-        let span = (track.height() - thumb_h).max(1.0);
-        let f = ((pos.y - track.top() - thumb_h * 0.5) / span).clamp(0.0, 1.0);
+        let span = (track.height() - thumb.height()).max(1.0);
+        let f = ((pos.y - track.top() - thumb.height() * 0.5) / span).clamp(0.0, 1.0);
         tab.term
             .scroll_to_offset(((1.0 - f) * history).round() as usize);
     } else if resp.clicked_by(egui::PointerButton::Primary)
@@ -1131,7 +1171,8 @@ mod tests {
     use super::{
         Highlights, ScrollHold, ScrollStyle, ScrollZone, SelAnchor, SelMode, cursor_blink_on,
         draw_term, extend_selection, find_highlight_bg, glyph_origin_y, handle_key,
-        interrupt_from_copy, push_glyph_quad, selection_contains, wheel_lines, word_span,
+        interrupt_from_copy, push_glyph_quad, reached_press_point, scrollbar_thumb,
+        selection_contains, wheel_lines, word_span,
     };
     use comtool_term::HighlightScheme;
 
@@ -1572,6 +1613,40 @@ mod tests {
         assert_eq!(hit(108.0, 320.0), ScrollZone::Thumb);
         assert_eq!(hit(50.0, 320.0), ScrollZone::None);
         assert_eq!(hit(108.0, 600.0), ScrollZone::None);
+    }
+
+    /// 轨道按住滚动的停止条件：向上时滑块顶边、向下时滑块底边到达按下点即停，
+    /// 越过同样的位置也停（Windows/MobaXterm 语义）。
+    #[test]
+    fn hold_stops_when_thumb_reaches_press_point() {
+        let thumb =
+            |top: f32| egui::Rect::from_min_size(egui::pos2(104.0, top), egui::vec2(8.0, 40.0));
+        // 向上：按下点在滑块上方 100，滑块顶边从 140 升到 100 以下。
+        assert!(!reached_press_point(thumb(140.0), 100.0, 1), "滑块还在按下点下方");
+        assert!(reached_press_point(thumb(100.0), 100.0, 1), "顶边与按下点重合");
+        assert!(reached_press_point(thumb(80.0), 100.0, 1), "顶边已越过按下点");
+        // 向下：按下点在滑块下方 240，滑块底边从 200 降到 240 以下。
+        assert!(!reached_press_point(thumb(160.0), 240.0, -1), "底边 200 未到按下点");
+        assert!(reached_press_point(thumb(200.0), 240.0, -1), "底边与按下点重合");
+        assert!(reached_press_point(thumb(240.0), 240.0, -1), "底边已越过按下点");
+        assert!(!reached_press_point(thumb(140.0), 240.0, 0), "无方向不判停");
+    }
+
+    /// 滑块几何：到底部贴轨道底、到顶部贴轨道顶、偏移一半时居中，高度按
+    /// 「可见行 /（可见行 + 历史行）」缩放。
+    #[test]
+    fn scrollbar_thumb_tracks_offset_and_size() {
+        let rect = egui::Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(116.0, 500.0));
+        let track = egui::Rect::from_min_max(egui::pos2(100.0, 116.0), egui::pos2(116.0, 484.0));
+        let bottom = scrollbar_thumb(rect, track, 10.0, 10.0, 0.0);
+        assert!((bottom.height() - track.height() / 2.0).abs() < 0.01, "10 行可见 + 10 行历史 → 半高");
+        assert!((bottom.bottom() - track.bottom()).abs() < 0.01, "到底部时滑块贴轨道底");
+        let middle = scrollbar_thumb(rect, track, 10.0, 10.0, 5.0);
+        assert!((middle.center().y - track.center().y).abs() < 0.01, "偏移一半时滑块居中");
+        let top = scrollbar_thumb(rect, track, 10.0, 10.0, 10.0);
+        assert!((top.top() - track.top()).abs() < 0.01, "到顶部时滑块贴轨道顶");
+        let full = scrollbar_thumb(rect, track, 10.0, 0.0, 0.0);
+        assert!((full.height() - track.height()).abs() < 0.01, "无历史时滑块占满轨道");
     }
 
     /// 卡顿帧不补发积压：500 ms 的慢帧最多补 4 行，丢掉的节拍不在下一帧继续消费
