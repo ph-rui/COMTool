@@ -743,9 +743,9 @@ fn draw_perm(ctx: &egui::Context, perm: &mut PermWindow) -> (bool, bool) {
     ctx.show_viewport_immediate(id, builder, |ui, _class| {
         perm.shown = true;
         if ui.input(|i| i.viewport().close_requested()) {
-            // 关窗 = 取消，不写回（C# `OnCancelClick` 同）。
+            // 关窗 = 取消，不写回（C# `OnCancelClick` 同）。这里不提前返回：关窗当帧
+            // 继续画内容，否则该帧客户区为空，关闭瞬间会闪一帧黑。
             (apply, close) = perm_close_action();
-            return;
         }
         let frame = egui::Frame::NONE.fill(Color32::WHITE);
         CentralPanel::default().frame(frame).show(ui, |ui| {
