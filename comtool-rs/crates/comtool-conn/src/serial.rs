@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 use comtool_core::{AppError, SerialParams};
 use serialport::{DataBits, FlowControl, Parity, SerialPort, StopBits};
 
-use crate::conn::{Conn, ConnStatus};
+use crate::conn::{Conn, ConnStatus, Waker};
 
 const ST_CONNECTING: u8 = 0;
 const ST_OPEN: u8 = 1;
@@ -131,6 +131,7 @@ pub struct SerialConn {
     /// 写队列：`tx` 只入队，`serial-tx` 线程负责真正写端口。
     write_tx: Option<mpsc::Sender<Outbound>>,
     rx: mpsc::Receiver<Vec<u8>>,
+    wake: Waker,
 }
 
 impl Conn for SerialConn {
@@ -140,6 +141,10 @@ impl Conn for SerialConn {
 
     fn rx(&self) -> &mpsc::Receiver<Vec<u8>> {
         &self.rx
+    }
+
+    fn waker(&self) -> Option<&Waker> {
+        Some(&self.wake)
     }
 
     /// 只入队，不做 I/O —— 保证在 egui 帧循环里恒定微秒级返回。
@@ -302,6 +307,7 @@ impl PortHandle {
 fn reader_loop(
     mut port: PortHandle,
     tx: mpsc::Sender<Vec<u8>>,
+    wake: &Waker,
     stop: &AtomicBool,
     status: &AtomicU8,
     msg: &Mutex<String>,
@@ -347,6 +353,7 @@ fn reader_loop(
         if tx.send(buf[..n].to_vec()).is_err() {
             break; // 接收端已销毁（app 退出）
         }
+        wake.notify();
     }
 }
 
@@ -435,6 +442,7 @@ pub fn open_serial(p: &SerialParams) -> Result<Box<dyn Conn>, AppError> {
     let stop = Arc::new(AtomicBool::new(false));
     let status = Arc::new(AtomicU8::new(ST_CONNECTING));
     let msg = Arc::new(Mutex::new(String::new()));
+    let wake = Waker::new();
     let (reader_port, writer_port) = match port.try_clone() {
         Ok(clone) => (PortHandle::Owned(clone), PortHandle::Owned(port)),
         Err(e) => {
@@ -452,7 +460,8 @@ pub fn open_serial(p: &SerialParams) -> Result<Box<dyn Conn>, AppError> {
             let stop = Arc::clone(&stop);
             let status = Arc::clone(&status);
             let msg = Arc::clone(&msg);
-            move || reader_loop(reader_port, tx, &stop, &status, &msg)
+            let wake = wake.clone();
+            move || reader_loop(reader_port, tx, &wake, &stop, &status, &msg)
         })
         .map_err(|e| AppError::Other(format!("spawn serial-rx thread failed: {e}")))?;
     thread::Builder::new()
@@ -471,6 +480,7 @@ pub fn open_serial(p: &SerialParams) -> Result<Box<dyn Conn>, AppError> {
         stop,
         write_tx: Some(write_tx),
         rx,
+        wake,
     }))
 }
 
@@ -555,6 +565,7 @@ mod tests {
                 stop: Arc::new(AtomicBool::new(false)),
                 write_tx: Some(write_tx),
                 rx,
+                wake: Waker::new(),
             },
             write_rx,
         )

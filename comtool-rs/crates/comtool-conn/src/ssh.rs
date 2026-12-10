@@ -3,7 +3,8 @@
 //! 架构与串口（T5）同构：
 //! - 独立线程持有 tokio runtime：connect → 认证（密码优先，失败试私钥）
 //!   → channel_open_session → request_pty(xterm-256color) → request_shell；
-//! - 读循环：命令队列（20ms 轮询）+ `channel.wait()` → `ChannelMsg::Data` → mpsc → UI；
+//! - 读循环：`select!` 同时等命令队列与 `channel.wait()` → `ChannelMsg::Data`
+//!   → mpsc → UI（数据落队列后唤醒 UI 重绘）；
 //! - 写：`tx()` 经命令队列 → `channel.data_bytes`；
 //! - 尺寸：`resize()` 经命令队列 → `channel.window_change`；
 //! - 断连：`Eof`/`Close`/`wait()=None` 或写失败 → status=Closed("ssh: …")，
@@ -19,11 +20,13 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use tokio::sync::mpsc as async_mpsc;
+
 use comtool_core::{AppError, SshSession, resolve_session_password};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate, load_secret_key};
 use russh::{ChannelMsg, Sig, client};
 
-use crate::conn::{Conn, ConnStatus};
+use crate::conn::{Conn, ConnStatus, Waker};
 
 const ST_CONNECTING: u8 = 0;
 const ST_OPEN: u8 = 1;
@@ -33,8 +36,6 @@ const ST_CLOSED: u8 = 2;
 const DEFAULT_COLS: u32 = 119;
 const DEFAULT_ROWS: u32 = 37;
 const TERM: &str = "xterm-256color";
-/// 命令轮询间隔：命令队列空时用 timeout 唤醒，保证按键低延迟（人类速度足够）。
-const CMD_POLL_MS: u64 = 20;
 
 enum Cmd {
     Data(Vec<u8>),
@@ -50,10 +51,11 @@ enum Cmd {
 }
 
 pub struct SshConn {
-    cmd_tx: Option<mpsc::Sender<Cmd>>,
+    cmd_tx: Option<async_mpsc::UnboundedSender<Cmd>>,
     status: Arc<AtomicU8>,
     close_msg: Arc<Mutex<String>>,
     rx: mpsc::Receiver<Vec<u8>>,
+    wake: Waker,
 }
 
 impl SshConn {
@@ -77,6 +79,10 @@ impl Conn for SshConn {
 
     fn rx(&self) -> &mpsc::Receiver<Vec<u8>> {
         &self.rx
+    }
+
+    fn waker(&self) -> Option<&Waker> {
+        Some(&self.wake)
     }
 
     fn tx(&self, bytes: &[u8]) {
@@ -216,7 +222,7 @@ fn close_if_open(status: &Arc<AtomicU8>, msg: &Arc<Mutex<String>>, m: &str) {
 
 /// 构造一个经命令队列转发的一次性 exec 源；连接非 Open 或超时返回错误。
 fn exec_source_with_timeout(
-    tx: mpsc::Sender<Cmd>,
+    tx: async_mpsc::UnboundedSender<Cmd>,
     status: Arc<AtomicU8>,
     timeout: Duration,
 ) -> crate::conn::ExecSource {
@@ -271,8 +277,9 @@ async fn run_session(
     user: String,
     passwd: String,
     key_path: String,
-    channel_cmd: mpsc::Receiver<Cmd>,
+    mut channel_cmd: async_mpsc::UnboundedReceiver<Cmd>,
     out_tx: mpsc::Sender<Vec<u8>>,
+    wake: &Waker,
     status: &Arc<AtomicU8>,
     msg: &Arc<Mutex<String>>,
 ) {
@@ -306,68 +313,69 @@ async fn run_session(
 
     status.store(ST_OPEN, Ordering::SeqCst);
 
-    // 读循环：轮询命令队列（发送/resize/停止）+ 等通道数据
-    loop {
-        let mut keep_going = true;
-        while let Ok(cmd) = channel_cmd.try_recv() {
-            match cmd {
-                Cmd::Data(b) => {
-                    if channel.data_bytes(b).await.is_err() {
-                        close_if_open(status, msg, "ssh: write failed (channel closed)");
-                        keep_going = false;
-                        break;
-                    }
-                }
-                Cmd::Resize(cols, rows) => {
-                    if let Err(e) = channel.window_change(cols as u32, rows as u32, 0, 0).await {
-                        eprintln!("ssh window_change failed: {e}");
-                    }
-                }
-                Cmd::Signal(name) => {
-                    if let Err(e) = channel.signal(Sig::Custom(name.clone())).await {
-                        eprintln!("ssh signal {name} failed: {e}");
-                    }
-                }
-                Cmd::Exec { script, reply } => {
-                    // 独立 channel 执行，交给 runtime 并发驱动，读循环继续。
-                    let handle = Arc::clone(&handle);
-                    tokio::spawn(async move {
-                        let result = exec_once(&handle, script).await;
-                        let _ = reply.send(result);
-                    });
-                }
-                Cmd::Stop => {
-                    keep_going = false;
-                    break;
-                }
-            }
-        }
-        if !keep_going {
-            break;
-        }
+    /// 读循环本轮的结果：命令或通道消息。
+    enum Step {
+        Cmd(Option<Cmd>),
+        Msg(Option<ChannelMsg>),
+    }
 
-        match tokio::time::timeout(Duration::from_millis(CMD_POLL_MS), channel.wait()).await {
-            Err(_) => continue, // 超时：回到循环检查命令/stop
-            Ok(None) => {
-                close_if_open(status, msg, "ssh: connection closed by peer");
+    // 读循环：命令（发送/resize/停止）与通道数据同时等待。
+    // 不用固定超时轮询：按键写入由 `Cmd` 唤醒，通道数据由 russh 推送唤醒，
+    // 两者都不会多等一个轮询周期（原 20 ms 轮询会给每次按键叠加延迟）。
+    loop {
+        let step = tokio::select! {
+            cmd = channel_cmd.recv() => Step::Cmd(cmd),
+            msg = channel.wait() => Step::Msg(msg),
+        };
+        match step {
+            Step::Cmd(None) | Step::Msg(None) => {
+                // 命令端全部断开（UI 已关闭）或连接被对端关闭。
+                close_if_open(status, msg, "ssh: connection closed");
                 break;
             }
-            Ok(Some(m)) => match m {
-                ChannelMsg::Data { data } => {
-                    if out_tx.send(data.to_vec()).is_err() {
-                        break; // UI 已关闭
-                    }
-                }
-                ChannelMsg::Eof => {
-                    close_if_open(status, msg, "ssh: EOF from remote");
+            Step::Cmd(Some(Cmd::Stop)) => break,
+            Step::Cmd(Some(Cmd::Data(b))) => {
+                if channel.data_bytes(b).await.is_err() {
+                    close_if_open(status, msg, "ssh: write failed (channel closed)");
                     break;
                 }
-                ChannelMsg::Close => {
-                    close_if_open(status, msg, "ssh: channel closed");
-                    break;
+            }
+            Step::Cmd(Some(Cmd::Resize(cols, rows))) => {
+                if let Err(e) = channel
+                    .window_change(cols as u32, rows as u32, 0, 0)
+                    .await
+                {
+                    eprintln!("ssh window_change failed: {e}");
                 }
-                _ => {}
-            },
+            }
+            Step::Cmd(Some(Cmd::Signal(name))) => {
+                if let Err(e) = channel.signal(Sig::Custom(name.clone())).await {
+                    eprintln!("ssh signal {name} failed: {e}");
+                }
+            }
+            Step::Cmd(Some(Cmd::Exec { script, reply })) => {
+                // 独立 channel 执行，交给 runtime 并发驱动，读循环继续。
+                let handle = Arc::clone(&handle);
+                tokio::spawn(async move {
+                    let result = exec_once(&handle, script).await;
+                    let _ = reply.send(result);
+                });
+            }
+            Step::Msg(Some(ChannelMsg::Data { data })) => {
+                if out_tx.send(data.to_vec()).is_err() {
+                    break; // UI 已关闭
+                }
+                wake.notify();
+            }
+            Step::Msg(Some(ChannelMsg::Eof)) => {
+                close_if_open(status, msg, "ssh: EOF from remote");
+                break;
+            }
+            Step::Msg(Some(ChannelMsg::Close)) => {
+                close_if_open(status, msg, "ssh: channel closed");
+                break;
+            }
+            Step::Msg(Some(_)) => {}
         }
     }
     // out_tx 随作用域 drop → UI 侧 rx Disconnected
@@ -392,7 +400,9 @@ pub fn open_ssh(s: &SshSession) -> Result<Box<dyn Conn>, AppError> {
     };
 
     let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>();
-    let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>();
+    let (cmd_tx, cmd_rx) = async_mpsc::unbounded_channel::<Cmd>();
+    let wake = Waker::new();
+    let wake_thread = wake.clone();
     let status = Arc::new(AtomicU8::new(ST_CONNECTING));
     let msg = Arc::new(Mutex::new(String::new()));
 
@@ -413,7 +423,7 @@ pub fn open_ssh(s: &SshSession) -> Result<Box<dyn Conn>, AppError> {
             match rt {
                 Ok(rt) => {
                     rt.block_on(run_session(
-                        host, port, user, p2, key_path, cmd_rx, out_tx, &st, &msg2,
+                        host, port, user, p2, key_path, cmd_rx, out_tx, &wake_thread, &st, &msg2,
                     ));
                 }
                 Err(e) => {
@@ -430,6 +440,7 @@ pub fn open_ssh(s: &SshSession) -> Result<Box<dyn Conn>, AppError> {
         status,
         close_msg: msg,
         rx: out_rx,
+        wake,
     }))
 }
 
@@ -446,7 +457,7 @@ mod tests {
 
     #[test]
     fn exec_source_returns_reply_and_times_out() {
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, mut rx) = async_mpsc::unbounded_channel();
         let status = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(ST_OPEN));
 
         let source = super::exec_source_with_timeout(
@@ -455,13 +466,13 @@ mod tests {
             std::time::Duration::from_millis(50),
         );
         std::thread::spawn(move || {
-            if let Ok(Cmd::Exec { reply, .. }) = rx.recv() {
+            if let Some(Cmd::Exec { reply, .. }) = rx.blocking_recv() {
                 let _ = reply.send(Ok("out".into()));
             }
         });
         assert_eq!(source("echo hi").unwrap(), "out");
 
-        let (tx2, _rx2) = std::sync::mpsc::channel();
+        let (tx2, _rx2) = async_mpsc::unbounded_channel();
         let source2 = super::exec_source_with_timeout(
             tx2,
             status,

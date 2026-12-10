@@ -518,6 +518,8 @@ pub struct ComtoolApp {
     glyph_atlas: Option<crate::glyph_atlas::GlyphAtlas>,
     /// 终端子像素抗锯齿开关（`COMTOOL_RS_LCD=0` 关闭）。
     lcd_enabled: bool,
+    /// 数据到达唤醒钩子；首次拿到 `egui::Context` 后创建，分发给各连接的读线程。
+    data_wake: Option<comtool_conn::WakeFn>,
     /// 网络扫描仪窗口是否打开。
     pub net_scan_open: bool,
     /// 端口扫描仪窗口是否打开。
@@ -677,6 +679,7 @@ impl ComtoolApp {
             lcd_enabled: std::env::var("COMTOOL_RS_LCD")
                 .map(|v| v != "0")
                 .unwrap_or(true),
+            data_wake: None,
             net_scan_open: false,
             port_scan_open: false,
             net_scan,
@@ -3278,30 +3281,46 @@ impl ComtoolApp {
         }
     }
 
-    /// 每帧：pump 所有 tab 的 rx、同步状态；返回是否有内容变化（需重绘）。
+    /// 把「数据到达 → 立即重绘」回调分发给当前所有连接的读线程。
+    ///
+    /// 回调只在首次注入（`Waker::set_once`），之后每帧只做一次指针克隆；
+    /// 重连产生的新连接在下一帧自动接上。
+    fn wire_data_wake(&mut self, ctx: &egui::Context) {
+        let wake = match self.data_wake.clone() {
+            Some(wake) => wake,
+            None => {
+                let ctx = ctx.clone();
+                let wake: comtool_conn::WakeFn = std::sync::Arc::new(move || ctx.request_repaint());
+                self.data_wake = Some(wake.clone());
+                wake
+            }
+        };
+        for tab in &mut self.tabs {
+            if let Some(waker) = tab.conn.as_ref().and_then(|conn| conn.waker()) {
+                waker.set_once(wake.clone());
+            }
+        }
+    }
+
+    /// 每帧：pump 所有 tab 的 rx、同步状态、轮询 SFTP 面板。
     ///
     /// 摄取总量按 [`MAX_INGEST_PER_FRAME`] 在分页间共享，超出的数据留在连接通道，
     /// 由下一帧继续：单帧 `term.write` 不再随积压线性变长（8 MB 突发实测单帧
     /// 100 ms+，见 `docs/superpowers/plans/2026-12-08-comtool-term-responsiveness.md`）。
+    ///
+    /// 返回 `true` 表示本帧摄取预算已用尽、通道里仍有积压，调用方应立刻
+    /// 排下一帧继续；否则本帧已全部入终端，等待读线程唤醒即可。
     pub fn pump_all(&mut self) -> bool {
-        let mut any = false;
         let mut budget = MAX_INGEST_PER_FRAME;
         let mut truncated = false;
         for tab in self.tabs.iter_mut() {
             let (n, more) = tab.pump_rx_budget(budget);
             budget = budget.saturating_sub(n);
             truncated |= more;
-            if n > 0 {
-                any = true;
-            }
-            if tab.sync_status() {
-                any = true;
-            }
+            tab.sync_status();
             // SFTP 面板：非阻塞收连接/列表/操作/进度/冲突回复。
-            if let Some(pane) = tab.sftp.as_mut()
-                && pane.poll()
-            {
-                any = true;
+            if let Some(pane) = tab.sftp.as_mut() {
+                pane.poll();
             }
         }
 
@@ -3317,9 +3336,7 @@ impl ComtoolApp {
         for (idx, req) in requests {
             self.handle_zmodem_send_request(idx, req);
         }
-        if self.poll_zmodem_picker() {
-            any = true;
-        }
+        self.poll_zmodem_picker();
         let finished: Vec<usize> = (0..self.tabs.len())
             .filter(|&idx| !self.tabs[idx].zmodem_results.is_empty())
             .collect();
@@ -3327,8 +3344,7 @@ impl ComtoolApp {
             self.handle_zmodem_results(idx);
         }
         self.handle_zmodem_auto_cancel();
-        // 预算耗尽表示通道里仍有积压：请求立即重绘，下一帧接着摄取。
-        any || truncated
+        truncated
     }
 
     /// `ZRINIT` 之后选文件：钩子 → Windows 原生对话框 → 其他平台文本弹窗。
@@ -4040,6 +4056,8 @@ impl ComtoolApp {
 
     fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        // 数据到达由读线程唤醒重绘：连接建立/重连后在本帧补齐回调。
+        self.wire_data_wake(&ctx);
         // 窗口几何：每帧记录，最大化状态变化时写回（C# `PersistWindowSize`）。
         self.observe_window_geometry(&ctx);
         // F11：全屏终端切换（C# `OnWindowKeyDown` 无条件处理，先于终端输入消费）。
@@ -4065,12 +4083,12 @@ impl ComtoolApp {
         // 服务器日志入行与运行时限（窗口关闭时也要计时/停止）。
         self.servers.pump_logs();
         self.servers.tick(std::time::Instant::now());
-        let dirty = self.pump_all();
-        if dirty {
-            // 有数据到达时按 ~60 fps 重绘：立即重绘在无 vsync 的环境会把
-            // 帧循环跑满，挤占输入事件处理；16 ms 上限与显示器刷新同量级，
-            // 视觉上仍是连续刷新。键鼠事件由 egui 直接唤醒，不受此限。
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        // 本帧摄取的字节已经画出来了；只有预算耗尽（通道里还有积压）才需要
+        // 立刻排下一帧。数据到达本身由读线程唤醒（`Waker`），不再按 16 ms
+        // 定时重绘——软件渲染环境里每帧代价以几十毫秒计，省下的帧直接变成
+        // 输入响应余量。
+        if self.pump_all() {
+            ctx.request_repaint();
         }
         // 关键字前缀暂存：15 ms 后补发，避免等下一次输入或低频重绘。
         if self.tabs.iter().any(|tab| tab.zmodem.has_pending_keyword()) {
@@ -4619,13 +4637,14 @@ impl ComtoolApp {
         crate::term_dialogs::draw_event_log_dialog(self, &ctx);
         crate::term_dialogs::draw_error_dialog(self, &ctx);
 
-        // 有活动连接时保持低频重绘（光标/状态栏刷新）
+        // 有活动连接时保留 1s 心跳：连接状态轮询与状态栏刷新。数据到达由
+        // 读线程唤醒（`Waker`），不再用 10 Hz 轮询驱动画面。
         if self
             .tabs
             .iter()
             .any(|t| matches!(t.status, ConnStatus::Open))
         {
-            ctx.request_repaint_after_secs(0.1);
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
         if self.servers.any_running() {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));

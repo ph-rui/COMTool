@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use comtool_core::AppError;
 
-use crate::conn::{Conn, ConnStatus};
+use crate::conn::{Conn, ConnStatus, Waker};
 
 const ST_CONNECTING: u8 = 0;
 const ST_OPEN: u8 = 1;
@@ -92,6 +92,7 @@ pub struct TcpClientConn {
     stop: Arc<AtomicBool>,
     reconnecting: Arc<AtomicBool>,
     rx: mpsc::Receiver<Vec<u8>>,
+    wake: Waker,
 }
 
 impl TcpClientConn {
@@ -108,6 +109,10 @@ impl Conn for TcpClientConn {
 
     fn rx(&self) -> &mpsc::Receiver<Vec<u8>> {
         &self.rx
+    }
+
+    fn waker(&self) -> Option<&Waker> {
+        Some(&self.wake)
     }
 
     fn tx(&self, bytes: &[u8]) {
@@ -167,6 +172,7 @@ fn reader_loop(
     mut stream: TcpStream,
     write: Arc<Mutex<Option<TcpStream>>>,
     tx: mpsc::Sender<Vec<u8>>,
+    wake: &Waker,
     stop: &AtomicBool,
     status: &AtomicU8,
     msg: &Mutex<String>,
@@ -216,6 +222,7 @@ fn reader_loop(
                 if tx.send(buf[..n].to_vec()).is_err() {
                     break;
                 }
+                wake.notify();
             }
         }
     }
@@ -256,6 +263,7 @@ pub fn open_tcp_client(opts: &TcpClientOptions) -> Result<TcpClientConn, AppErro
     let status = Arc::new(AtomicU8::new(ST_OPEN));
     let msg = Arc::new(Mutex::new(String::new()));
     let reconnecting = Arc::new(AtomicBool::new(false));
+    let wake = Waker::new();
     let port = opts.port;
     let auto_reconnect = opts.auto_reconnect;
 
@@ -268,6 +276,7 @@ pub fn open_tcp_client(opts: &TcpClientOptions) -> Result<TcpClientConn, AppErro
             let status = Arc::clone(&status);
             let msg = Arc::clone(&msg);
             let reconnecting = Arc::clone(&reconnecting);
+            let wake = wake.clone();
             move || {
                 reader_loop(
                     host,
@@ -278,6 +287,7 @@ pub fn open_tcp_client(opts: &TcpClientOptions) -> Result<TcpClientConn, AppErro
                     read_stream,
                     write,
                     tx,
+                    &wake,
                     &stop,
                     &status,
                     &msg,
@@ -296,6 +306,7 @@ pub fn open_tcp_client(opts: &TcpClientOptions) -> Result<TcpClientConn, AppErro
         stop,
         reconnecting,
         rx,
+        wake,
     })
 }
 
@@ -317,6 +328,7 @@ pub struct TcpServerConn {
     close_msg: Arc<Mutex<String>>,
     stop: Arc<AtomicBool>,
     rx: mpsc::Receiver<Vec<u8>>,
+    wake: Waker,
 }
 
 impl TcpServerConn {
@@ -333,6 +345,10 @@ impl Conn for TcpServerConn {
 
     fn rx(&self) -> &mpsc::Receiver<Vec<u8>> {
         &self.rx
+    }
+
+    fn waker(&self) -> Option<&Waker> {
+        Some(&self.wake)
     }
 
     fn tx(&self, bytes: &[u8]) {
@@ -466,7 +482,12 @@ impl Conn for TcpServerConn {
     }
 }
 
-fn accept_loop(reg: Arc<Mutex<Reg>>, tx: mpsc::Sender<Vec<u8>>, stop: Arc<AtomicBool>) {
+fn accept_loop(
+    reg: Arc<Mutex<Reg>>,
+    tx: mpsc::Sender<Vec<u8>>,
+    stop: Arc<AtomicBool>,
+    wake: Waker,
+) {
     loop {
         if stop.load(Ordering::SeqCst) {
             break;
@@ -506,10 +527,11 @@ fn accept_loop(reg: Arc<Mutex<Reg>>, tx: mpsc::Sender<Vec<u8>>, stop: Arc<Atomic
             }
             let reg2 = Arc::clone(&reg);
             let tx2 = tx.clone();
+            let wake2 = wake.clone();
             let stop2 = Arc::clone(&stop);
             let _ = thread::Builder::new()
                 .name("tcp-server-rx".into())
-                .spawn(move || client_loop(key, read_stream, reg2, tx2, &stop2));
+                .spawn(move || client_loop(key, read_stream, reg2, tx2, &wake2, &stop2));
         }
         thread::sleep(SERVER_POLL);
     }
@@ -520,6 +542,7 @@ fn client_loop(
     mut stream: TcpStream,
     reg: Arc<Mutex<Reg>>,
     tx: mpsc::Sender<Vec<u8>>,
+    wake: &Waker,
     stop: &AtomicBool,
 ) {
     let mut buf = [0u8; READ_CHUNK];
@@ -542,8 +565,11 @@ fn client_loop(
                         Some(sel) => sel == key,
                     }
                 };
-                if deliver && tx.send(buf[..n].to_vec()).is_err() {
-                    break;
+                if deliver {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                    wake.notify();
                 }
             }
         }
@@ -584,13 +610,15 @@ pub fn open_tcp_server(port: i32) -> Result<TcpServerConn, AppError> {
     let stop = Arc::new(AtomicBool::new(false));
     let status = Arc::new(AtomicU8::new(ST_OPEN));
     let msg = Arc::new(Mutex::new(String::new()));
+    let wake = Waker::new();
 
     thread::Builder::new()
         .name("tcp-server-accept".into())
         .spawn({
             let reg = Arc::clone(&reg);
             let stop = Arc::clone(&stop);
-            move || accept_loop(reg, tx, stop)
+            let wake = wake.clone();
+            move || accept_loop(reg, tx, stop, wake)
         })
         .map_err(|e| AppError::Other(format!("spawn tcp-server thread failed: {e}")))?;
 
@@ -601,5 +629,6 @@ pub fn open_tcp_server(port: i32) -> Result<TcpServerConn, AppError> {
         close_msg: msg,
         stop,
         rx,
+        wake,
     })
 }

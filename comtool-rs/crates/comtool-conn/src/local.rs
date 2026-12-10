@@ -11,7 +11,7 @@ use std::thread;
 use comtool_core::AppError;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
-use crate::conn::{Conn, ConnStatus};
+use crate::conn::{Conn, ConnStatus, Waker};
 
 const ST_OPEN: u8 = 1;
 const ST_CLOSED: u8 = 2;
@@ -36,6 +36,7 @@ pub struct LocalConn {
     close_msg: Arc<Mutex<String>>,
     stop: Arc<AtomicBool>,
     rx: mpsc::Receiver<Vec<u8>>,
+    wake: Waker,
 }
 
 impl Conn for LocalConn {
@@ -45,6 +46,10 @@ impl Conn for LocalConn {
 
     fn rx(&self) -> &mpsc::Receiver<Vec<u8>> {
         &self.rx
+    }
+
+    fn waker(&self) -> Option<&Waker> {
+        Some(&self.wake)
     }
 
     fn tx(&self, bytes: &[u8]) {
@@ -113,6 +118,7 @@ impl Conn for LocalConn {
 fn reader_loop(
     mut reader: Box<dyn Read + Send>,
     tx: mpsc::Sender<Vec<u8>>,
+    wake: &Waker,
     stop: &AtomicBool,
     status: &AtomicU8,
     msg: &Mutex<String>,
@@ -131,6 +137,7 @@ fn reader_loop(
                 if tx.send(buf[..n].to_vec()).is_err() {
                     break;
                 }
+                wake.notify();
             }
         }
     }
@@ -191,6 +198,7 @@ pub fn open_local_command(
     let stop = Arc::new(AtomicBool::new(false));
     let status = Arc::new(AtomicU8::new(ST_OPEN));
     let msg = Arc::new(Mutex::new(String::new()));
+    let wake = Waker::new();
 
     thread::Builder::new()
         .name("local-rx".into())
@@ -198,7 +206,8 @@ pub fn open_local_command(
             let stop = Arc::clone(&stop);
             let status = Arc::clone(&status);
             let msg = Arc::clone(&msg);
-            move || reader_loop(reader, tx, &stop, &status, &msg)
+            let wake = wake.clone();
+            move || reader_loop(reader, tx, &wake, &stop, &status, &msg)
         })
         .map_err(|e| AppError::Other(format!("spawn local-rx thread failed: {e}")))?;
 
@@ -210,5 +219,6 @@ pub fn open_local_command(
         close_msg: msg,
         stop,
         rx,
+        wake,
     })
 }

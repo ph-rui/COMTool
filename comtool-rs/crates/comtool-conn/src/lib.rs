@@ -13,7 +13,7 @@ pub mod telnet;
 pub mod telnet_auto_login;
 pub mod telnet_codec;
 
-pub use conn::{Conn, ConnError, ConnStatus};
+pub use conn::{Conn, ConnError, ConnStatus, WakeFn, Waker};
 pub use line_ending::{LineEndingFilter, LineEndingOptions};
 pub use local::{LocalConn, open_local, open_local_command};
 pub use serial::{list_serial_ports, open_serial, try_list_serial_ports};

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use comtool_core::AppError;
 
-use crate::conn::{Conn, ConnStatus};
+use crate::conn::{Conn, ConnStatus, Waker};
 use crate::tcp::connect_host;
 use crate::telnet_auto_login::TelnetAutoLogin;
 use crate::telnet_codec::TelnetCodec;
@@ -55,6 +55,7 @@ pub struct TelnetConn {
     close_msg: Arc<Mutex<String>>,
     stop: Arc<AtomicBool>,
     rx: mpsc::Receiver<Vec<u8>>,
+    wake: Waker,
 }
 
 impl Conn for TelnetConn {
@@ -64,6 +65,10 @@ impl Conn for TelnetConn {
 
     fn rx(&self) -> &mpsc::Receiver<Vec<u8>> {
         &self.rx
+    }
+
+    fn waker(&self) -> Option<&Waker> {
+        Some(&self.wake)
     }
 
     fn tx(&self, bytes: &[u8]) {
@@ -127,6 +132,7 @@ fn reader_loop(
     mut stream: TcpStream,
     io: Arc<Mutex<TelnetIo>>,
     tx: mpsc::Sender<Vec<u8>>,
+    wake: &Waker,
     stop: &AtomicBool,
     status: &AtomicU8,
     msg: &Mutex<String>,
@@ -162,8 +168,11 @@ fn reader_loop(
                     close_if_open(status, msg, "Telnet 连接已断开");
                     break;
                 }
-                if !decoded.data.is_empty() && tx.send(decoded.data).is_err() {
-                    break;
+                if !decoded.data.is_empty() {
+                    if tx.send(decoded.data).is_err() {
+                        break;
+                    }
+                    wake.notify();
                 }
             }
         }
@@ -207,6 +216,7 @@ pub fn open_telnet(opts: &TelnetOpenOptions) -> Result<TelnetConn, AppError> {
     let stop = Arc::new(AtomicBool::new(false));
     let status = Arc::new(AtomicU8::new(ST_OPEN));
     let msg = Arc::new(Mutex::new(String::new()));
+    let wake = Waker::new();
 
     thread::Builder::new()
         .name("telnet-rx".into())
@@ -215,7 +225,8 @@ pub fn open_telnet(opts: &TelnetOpenOptions) -> Result<TelnetConn, AppError> {
             let stop = Arc::clone(&stop);
             let status = Arc::clone(&status);
             let msg = Arc::clone(&msg);
-            move || reader_loop(read_stream, io, tx, &stop, &status, &msg)
+            let wake = wake.clone();
+            move || reader_loop(read_stream, io, tx, &wake, &stop, &status, &msg)
         })
         .map_err(|e| AppError::Other(format!("spawn telnet-rx thread failed: {e}")))?;
 
@@ -228,5 +239,6 @@ pub fn open_telnet(opts: &TelnetOpenOptions) -> Result<TelnetConn, AppError> {
         close_msg: msg,
         stop,
         rx,
+        wake,
     })
 }
