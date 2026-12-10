@@ -190,6 +190,19 @@ pub fn port_display_text(device: &str, description: &str) -> String {
     }
 }
 
+/// 2s 端口扫描的结果是否需要唤醒 UI 重绘。
+///
+/// 只在枚举成功且端口表（含描述文本）与上一轮不同时唤醒：拔插、改口都会
+/// 体现在表里，需要立刻刷新侧栏与断线提示；表没变时由 2s 定时器的下一帧
+/// 顺带收取结果即可，避免空闲界面被每轮扫描唤醒后整窗重绘。
+/// 枚举失败保留旧表、界面无变化，同样不需要唤醒。
+fn port_scan_needs_repaint(previous: &[(String, String)], result: &PortScanResult) -> bool {
+    match result {
+        Ok(ports) => ports != previous,
+        Err(_) => false,
+    }
+}
+
 /// 标签类型图标（C# `MainViewModel.cs:137-166` KindIconGlyph，选中态不变色）。
 pub fn tab_kind_icon(kind: Option<SessionKind>) -> (char, egui::Color32) {
     match kind {
@@ -3364,9 +3377,16 @@ impl ComtoolApp {
             self.last_port_scan = std::time::Instant::now();
             let (tx, rx) = std::sync::mpsc::channel();
             let ctx = ctx.clone();
+            let previous = self.ports.clone();
             std::thread::spawn(move || {
-                let _ = tx.send(try_list_serial_ports());
-                ctx.request_repaint();
+                let result = try_list_serial_ports();
+                let wake = port_scan_needs_repaint(&previous, &result);
+                let _ = tx.send(result);
+                // 端口表没变时由 2s 定时器在下一帧收取结果即可；每轮都唤醒
+                // 会让空闲界面持续整窗重绘（软件渲染下每秒数帧 CPU）。
+                if wake {
+                    ctx.request_repaint();
+                }
             });
             self.port_scan_rx = Some(rx);
         }
@@ -6521,6 +6541,40 @@ mod tests {
         );
         assert_eq!(super::port_display_text("COM9", ""), "COM9");
         assert_eq!(super::port_display_text("COM9", "usb"), "COM9  usb");
+    }
+
+    #[test]
+    fn port_scan_wakes_only_when_list_changes() {
+        // 2s 扫描：表不变或枚举失败都不唤醒 UI；拔插（增删）与描述变化
+        // （驱动重装后同口换名）必须唤醒，侧栏与断线提示才跟得上。
+        let previous = vec![(
+            "COM209".to_string(),
+            "USB-Enhanced-SERIAL-D CH344 (COM209)".to_string(),
+        )];
+        assert!(!super::port_scan_needs_repaint(
+            &previous,
+            &Ok(previous.clone())
+        ));
+        assert!(!super::port_scan_needs_repaint(&[], &Ok(Vec::new())));
+        assert!(super::port_scan_needs_repaint(&previous, &Ok(Vec::new())));
+        assert!(super::port_scan_needs_repaint(
+            &previous,
+            &Ok(vec![
+                ("COM209".to_string(), "USB-Enhanced-SERIAL-D CH344 (COM209)".to_string()),
+                ("COM210".to_string(), "USB-Enhanced-SERIAL-A CH344 (COM210)".to_string()),
+            ])
+        ));
+        assert!(super::port_scan_needs_repaint(
+            &previous,
+            &Ok(vec![(
+                "COM209".to_string(),
+                "USB-SERIAL CH344 (COM209)".to_string()
+            )])
+        ));
+        assert!(!super::port_scan_needs_repaint(
+            &previous,
+            &Err("enumeration failed".to_string())
+        ));
     }
 
     #[test]
