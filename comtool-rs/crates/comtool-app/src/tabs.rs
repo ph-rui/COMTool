@@ -342,6 +342,11 @@ impl SerialReconnect {
         self.pending.is_none() && self.due.is_none_or(|at| now >= at)
     }
 
+    /// 端口暂不在系统中：延后下一次检查，避免 `due` 已过导致每帧空转。
+    pub fn defer(&mut self, now: Instant, delay: Duration) {
+        self.due = Some(now + delay);
+    }
+
     /// 手动立即重试：清零退避。
     pub fn retry_now(&mut self) {
         self.attempts = 0;
@@ -1586,6 +1591,10 @@ mod tests {
         state.finish_success();
         assert_eq!(state.attempts, 0);
         assert!(state.is_due(now), "成功后清零退避");
+
+        state.defer(now, Duration::from_secs(2));
+        assert!(!state.is_due(now), "端口缺失时延后检查，不空转");
+        assert!(state.is_due(now + Duration::from_secs(2)));
 
         assert!(serial_retry_allowed(false, false), "扫描失败时按未知放行");
         assert!(!serial_retry_allowed(true, false), "端口不在时不空转");

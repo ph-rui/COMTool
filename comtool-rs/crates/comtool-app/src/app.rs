@@ -2441,12 +2441,14 @@ impl ComtoolApp {
             });
             if !serial_retry_allowed(self.ports_scan_succeeded, present) {
                 let tab = &mut self.tabs[idx];
-                if tab.serial_reconnect.as_ref().is_some_and(|s| s.attempts > 0) {
-                    tab.set_notice(
-                        format!("连接已断开：{}（等待端口恢复）", tab.title),
-                        NoticeKind::Warning,
-                        None,
-                    );
+                tab.set_notice(
+                    format!("连接已断开：{}（等待端口恢复）", tab.title),
+                    NoticeKind::Warning,
+                    None,
+                );
+                // 端口不在时下一次扫描（2 s 周期）再看，避免 due 已过每帧空转。
+                if let Some(state) = tab.serial_reconnect.as_mut() {
+                    state.defer(now, std::time::Duration::from_secs(2));
                 }
                 continue;
             }
@@ -6121,6 +6123,62 @@ mod tests {
         app.tabs[0].stop_action = Some(crate::tabs::StopAction::Close);
         app.handle_stop_actions();
         assert!(app.tabs.is_empty(), "Enter 关闭停止屏所在标签");
+    }
+
+    fn serial_tab_with_params(app: &mut ComtoolApp, port: &str) -> usize {
+        let mut tab = Tab::new(1, "SER", 40, 10, 100, HighlightScheme::Default);
+        tab.kind = Some(SessionKind::Serial);
+        tab.serial = Some(comtool_core::SerialParams {
+            port: port.to_string(),
+            baudrate: 115200,
+            ..Default::default()
+        });
+        tab.status = ConnStatus::Closed("gone".into());
+        tab.ever_open = true;
+        app.tabs.push(tab);
+        app.tabs.len() - 1
+    }
+
+    #[test]
+    fn serial_retry_defers_while_port_absent() {
+        let (mut app, _p) = test_app();
+        app.ports_scan_succeeded = true;
+        app.ports = Vec::new();
+        let idx = serial_tab_with_params(&mut app, "COM9");
+        app.tabs[idx].serial_reconnect = Some(SerialReconnect::new());
+        app.poll_serial_reconnects(&egui::Context::default());
+        let tab = &app.tabs[idx];
+        let notice = tab.notice.as_ref().expect("应提示等待端口恢复");
+        assert!(notice.text.contains("等待端口恢复"));
+        let state = tab.serial_reconnect.as_ref().unwrap();
+        assert!(state.pending.is_none(), "端口不在时不发起打开线程");
+        assert!(
+            !state.is_due(std::time::Instant::now()),
+            "检查时刻应向后顺延，避免每帧空转"
+        );
+    }
+
+    #[test]
+    fn serial_reconnect_result_replaces_conn() {
+        let (mut app, _p) = test_app();
+        let idx = serial_tab_with_params(&mut app, "COM9");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut state = SerialReconnect::new();
+        state.attempts = 2;
+        state.pending = Some(rx);
+        app.tabs[idx].serial_reconnect = Some(state);
+        tx.send(Ok(Box::new(crate::tabs::test_support::static_conn(
+            ConnStatus::Open,
+        ))))
+        .unwrap();
+        app.poll_serial_reconnects(&egui::Context::default());
+        let tab = &app.tabs[idx];
+        assert!(tab.serial_reconnect.is_none(), "成功后结束重连流程");
+        assert!(tab.conn.is_some());
+        assert!(matches!(tab.status, ConnStatus::Open));
+        let notice = tab.notice.as_ref().unwrap();
+        assert_eq!(notice.kind, NoticeKind::Info);
+        assert!(notice.text.contains("已连接"));
     }
 
     #[test]
