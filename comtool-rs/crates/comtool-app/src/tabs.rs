@@ -719,8 +719,10 @@ impl Tab {
                 self.restart_pending = false;
                 self.stop_screen = false;
                 self.stop_action = None;
-                // 对应 C# `terminal.ClearScreen()`：清可见屏，回滚保留。
-                self.term.write(b"\x1b[2J\x1b[H");
+                // 对应 C# `TerminalView.ClearScreen()`（`ESC[H ESC[2J ESC[3J`）：
+                // 3J 连回滚一起清。只清可见屏时，旧停止屏仍留在回滚里，底部状态条
+                // 收起后终端长高 2 行会把它们拉回顶部，看起来像重连后残留。
+                self.term.write(b"\x1b[H\x1b[2J\x1b[3J");
                 // SFTP 抽屉跟着新连接重新握手；未打开过时不做事。
                 if let Some(pane) = self.sftp.as_mut() {
                     pane.reconnect_after_ssh_restart();
@@ -1548,6 +1550,20 @@ mod tests {
         let notice = tab.notice.as_ref().unwrap();
         assert_eq!(notice.kind, NoticeKind::Error);
         assert!(notice.text.contains("重连失败"));
+    }
+
+    #[test]
+    fn restart_clear_drops_old_stop_screen_from_scrollback() {
+        let mut tab = connected_tab(SessionKind::Ssh, ConnStatus::Open);
+        tab.term.write(b"old output\r\n");
+        tab.term.write(STOP_SCREEN_TEXT.as_bytes());
+        tab.stop_screen = true;
+        tab.restart_pending = true;
+        assert_eq!(tab.poll_restart(), Some(true));
+        // C# `ClearScreen()` 带 3J：回滚一并清掉。否则状态条收起、终端长高时
+        // 旧的停止屏末尾两行会被拉回顶部。
+        assert_eq!(tab.term.history_size(), 0);
+        assert!(!tab.term.transcript().contains("会话已停止"));
     }
 
     #[test]
