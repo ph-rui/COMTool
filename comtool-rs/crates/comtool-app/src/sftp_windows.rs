@@ -707,6 +707,15 @@ fn perm_button(
     enabled && resp.clicked()
 }
 
+/// 权限窗口收到关窗请求（标题栏 X）时应执行的动作，返回 `(apply, close)`。
+///
+/// 与「取消」等价：丢弃窗口、不写回。必须把 `close` 交回调用方，不能只从绘制
+/// 回调里 `return`：`show_viewport_immediate` 的窗口由调用方每帧重新展示，不置
+/// `close` 时窗口不会关闭，而该帧没有任何绘制内容，客户区会整块闪黑。
+fn perm_close_action() -> (bool, bool) {
+    (false, true)
+}
+
 fn draw_perm(ctx: &egui::Context, perm: &mut PermWindow) -> (bool, bool) {
     let id = ViewportId::from_hash_of("sftp_perm");
     let title = if perm.applying {
@@ -734,7 +743,9 @@ fn draw_perm(ctx: &egui::Context, perm: &mut PermWindow) -> (bool, bool) {
     ctx.show_viewport_immediate(id, builder, |ui, _class| {
         perm.shown = true;
         if ui.input(|i| i.viewport().close_requested()) {
-            return; // 关窗 = 取消，不写回（C# OnCancelClick 同）
+            // 关窗 = 取消，不写回（C# `OnCancelClick` 同）。
+            (apply, close) = perm_close_action();
+            return;
         }
         let frame = egui::Frame::NONE.fill(Color32::WHITE);
         CentralPanel::default().frame(frame).show(ui, |ui| {
@@ -1163,6 +1174,12 @@ mod tests {
             Rect::from_min_size(pos2(208.0, 282.0), vec2(80.0, 29.0))
         );
         assert_eq!(PERM_ROW_Y, [115.0, 147.0, 179.0]);
+    }
+
+    #[test]
+    fn closing_perm_window_cancels_without_applying() {
+        // 标题栏 X 与「取消」等价：不写回，且必须置 `close`（只 return 会留下黑窗）。
+        assert_eq!(perm_close_action(), (false, true));
     }
 
     #[test]
