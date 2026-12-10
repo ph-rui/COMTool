@@ -28,6 +28,16 @@ pub const WINDOW_BUTTON: f32 = 35.0;
 /// 可拖拽缩放的热区宽度。
 const RESIZE_EDGE: f32 = 5.0;
 
+/// 标题栏按钮（pin/最小化/最大化/关闭）的指针感应：只认鼠标，不进键盘焦点序列。
+///
+/// `Sense::click()` 同时带 `FOCUSABLE`。一旦按钮持焦，egui 会把 Space/Enter
+/// 当成点击（`Flags::FAKE_PRIMARY_CLICKED`），终端里按 Tab 补全后敲空格或回车
+/// 就会误触 pin、最小化甚至关闭窗口。标题栏属于窗口装饰，不作为 Tab 停靠点。
+pub(crate) const TITLEBAR_BUTTON_SENSE: Sense = Sense::CLICK;
+
+/// 标题栏空白区（拖动移动/双击最大化）的指针感应：同样不进键盘焦点序列。
+pub(crate) const TITLEBAR_BAR_SENSE: Sense = Sense::CLICK.union(Sense::DRAG);
+
 const GLYPH_PIN: char = '\u{f670}';
 const GLYPH_PIN_ACTIVE: char = '\u{f9f7}';
 const GLYPH_MINIMIZE: char = '\u{f1639}';
@@ -70,7 +80,7 @@ pub fn draw_titlebar(app: &mut ComtoolApp, ui: &mut egui::Ui) {
             let bar = ui.interact(
                 rect,
                 ui.scope_id().with("titlebar_drag_area"),
-                Sense::click_and_drag(),
+                TITLEBAR_BAR_SENSE,
             );
             if bar.drag_started() {
                 ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
@@ -280,7 +290,7 @@ fn paint_button(
     hover_fg: Color32,
     nudge_y: f32,
 ) -> egui::Response {
-    let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
+    let resp = ui.interact(rect, ui.scope_id().with(id), TITLEBAR_BUTTON_SENSE);
     if resp.hovered() {
         ui.painter().rect_filled(rect, 0.0, hover_fill);
     }
@@ -326,5 +336,16 @@ mod tests {
         assert_eq!(TITLE_TEXT_LEFT, 30.0);
         assert_eq!((PIN_LEFT, PIN_WIDTH), (144.0, 40.0));
         assert_eq!(WINDOW_BUTTON, 35.0);
+    }
+
+    /// 标题栏按钮与拖拽区不能进键盘焦点序列：持焦后 egui 会把 Space/Enter
+    /// 当成点击，终端里 Tab 补全后敲空格会误触 pin、最小化或关闭窗口。
+    #[test]
+    fn titlebar_widgets_never_take_keyboard_focus() {
+        assert!(TITLEBAR_BUTTON_SENSE.senses_click());
+        assert!(!TITLEBAR_BUTTON_SENSE.is_focusable());
+        assert!(TITLEBAR_BAR_SENSE.senses_click());
+        assert!(TITLEBAR_BAR_SENSE.senses_drag());
+        assert!(!TITLEBAR_BAR_SENSE.is_focusable());
     }
 }

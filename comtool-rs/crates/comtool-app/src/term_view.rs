@@ -366,6 +366,17 @@ pub const CURSOR_COLOR: egui::Color32 = egui::Color32::from_rgb(0xb4, 0xb4, 0xc0
 /// 光标闪烁半周期（C# `TerminalView.CursorBlinkRate` 默认 530ms）。
 pub const CURSOR_BLINK_MS: i64 = 530;
 
+/// 终端持焦时独占的按键：Tab、方向键、Esc 不再驱动 egui 焦点导航。
+///
+/// 终端里这些都是远端输入（Tab 补全、方向键、Esc），不能用来在控件间移动焦点；
+/// 焦点一旦移出终端，后续 Space/Enter 会被 egui 当作按钮点击。
+const TERM_FOCUS_FILTER: egui::EventFilter = egui::EventFilter {
+    tab: true,
+    horizontal_arrows: true,
+    vertical_arrows: true,
+    escape: true,
+};
+
 /// 光标在 `time_ms` 时刻是否可见。
 ///
 /// C# `TerminalView` 用 `DispatcherTimer` 每 `CursorBlinkRate` 翻转一次
@@ -373,6 +384,21 @@ pub const CURSOR_BLINK_MS: i64 = 530;
 /// 因此失焦（以及对话框占用键盘）时保持常亮。`blinking` 即“有焦点且可输入”。
 fn cursor_blink_on(time_ms: i64, blinking: bool) -> bool {
     !blinking || (time_ms / CURSOR_BLINK_MS) % 2 == 0
+}
+
+/// 终端取焦策略：点击文字区取焦；没有任何控件持焦时也默认取焦；持焦期间
+/// 装上 [`TERM_FOCUS_FILTER`]，让 Tab、方向键与 Esc 留在终端里。
+///
+/// 若不这么做，终端里按 Tab 补全会触发 egui 的焦点导航（终端自身从不取焦），
+/// 焦点依次落到标题栏拖拽区、pin、最小化、关闭；随后的空格或回车会被当成
+/// 按钮点击，表现为“打字误触 pin / 窗口最小化甚至关闭”。
+fn take_terminal_focus(ui: &egui::Ui, resp: &egui::Response) {
+    if resp.clicked() || ui.memory(|m| m.focused()).is_none() {
+        resp.request_focus();
+    }
+    if ui.memory(|m| m.has_focus(resp.id)) {
+        ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, TERM_FOCUS_FILTER));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -495,6 +521,17 @@ pub fn draw_term(
     let h = ((tr as f32) * m.char_h).round();
     let area = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click_and_drag());
     let (area_rect, resp) = area;
+
+    // 3.1) 键盘焦点：终端是主输入目标（C# 选中标签即 `TerminalView.Focus()`）。
+    //      点击文字区取焦；没有其他控件持焦时也默认取焦。持焦期间锁住 Tab、
+    //      方向键与 Esc，阻止 egui 的焦点导航——终端里按 Tab 补全时若把焦点
+    //      送到标题栏，随后的空格或回车会被当成按钮点击（pin、最小化、关闭）。
+    //      有对话框或树内编辑框持焦时不抢：它们在 `keyboard_captured` 或
+    //      `request_focus` 里自行管理焦点。
+    if input_enabled {
+        take_terminal_focus(ui, &resp);
+    }
+
     let painter = ui.painter();
     let ox = area_rect.min.x + PAD_X;
     let oy = area_rect.min.y;
@@ -1178,7 +1215,15 @@ mod tests {
 
     fn run_draw(
         ctx: &egui::Context,
+        atlas: Option<&mut crate::glyph_atlas::GlyphAtlas>,
+    ) -> egui::FullOutput {
+        run_draw_events(ctx, atlas, Vec::new())
+    }
+
+    fn run_draw_events(
+        ctx: &egui::Context,
         mut atlas: Option<&mut crate::glyph_atlas::GlyphAtlas>,
+        events: Vec<egui::Event>,
     ) -> egui::FullOutput {
         use crate::tabs::Tab;
         use egui::{Pos2, RawInput, Rect, vec2};
@@ -1195,6 +1240,7 @@ mod tests {
         tab.term.write(b"ABC");
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))),
+            events,
             ..Default::default()
         };
         let highlights = Highlights {
@@ -1236,6 +1282,14 @@ mod tests {
                 &mut actions,
                 atlas.as_deref_mut(),
                 style,
+            );
+            // 桩：标题栏上的可点控件（按旧实现的 `Sense::click()`，可被 Tab 聚焦）。
+            // 终端若丢失焦点，egui 的 Tab 导航会把它交给这个控件，随后的
+            // Space/Enter 就变成点击——即“打字误触 pin/最小化”的根因。
+            let _ = ui.interact(
+                egui::Rect::from_min_size(egui::pos2(700.0, 0.0), egui::vec2(40.0, 35.0)),
+                ui.scope_id().with("stub_titlebar_button"),
+                egui::Sense::click(),
             );
         });
         output.textures_delta.clear();
@@ -1913,6 +1967,38 @@ mod tests {
         // 失焦：定时器停止，光标不再闪烁。
         assert!(cursor_blink_on(530, false));
         assert!(cursor_blink_on(1059, false));
+    }
+
+    /// 回归：终端里按 Tab（shell 补全）不得把键盘焦点交给标题栏控件。
+    ///
+    /// 旧实现中终端从不取焦，Tab 触发 egui 的焦点导航，焦点依次落到标题栏
+    /// 拖拽区、pin、最小化、关闭；随后敲空格或回车就被当成按钮点击——表现为
+    /// “打字误触置顶按钮”，重则窗口最小化或关闭。
+    #[test]
+    fn tab_keeps_keyboard_focus_in_terminal() {
+        let ctx = egui::Context::default();
+        // 第一帧取焦，第二帧装上焦点锁过滤器。
+        run_draw(&ctx, None);
+        run_draw(&ctx, None);
+        let term_focus = ctx.memory(|m| m.focused());
+        assert!(term_focus.is_some(), "终端应持有键盘焦点");
+
+        run_draw_events(
+            &ctx,
+            None,
+            vec![egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+        );
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            term_focus,
+            "Tab 不得把焦点移到标题栏控件"
+        );
     }
 
 }
