@@ -13,10 +13,11 @@ use comtool_core::{
 
 use crate::sidebar::SessionKind;
 
-/// 确认框标题（C# `SessionRemovalPrompt.DefaultTitle`）。
-pub const DIALOG_TITLE: &str = "Remove session";
-/// 会话带内存密码时的备注（C# `SessionRemovalPrompt.PasswordNote`）。
-pub const PASSWORD_NOTE: &str = "The saved password will also be deleted.";
+/// 确认框标题（C# `SessionRemovalPrompt.DefaultTitle` 为 "Remove session"，按用户
+/// 要求改为中文，与侧栏右键菜单「移除会话」一致）。
+pub const DIALOG_TITLE: &str = "移除会话";
+/// 会话带内存密码时的备注（C# `SessionRemovalPrompt.PasswordNote` 为英文，同步改为中文）。
+pub const PASSWORD_NOTE: &str = "已保存的密码也会一并删除。";
 
 /// 窗口宽度（C# `ConfirmDialog` `Width="436"`）。
 pub const WIDTH: f32 = 436.0;
@@ -62,7 +63,7 @@ pub fn remove_prompt(
     id: &str,
 ) -> RemoveConfirm {
     let (kind_label, name, detail) = match kind {
-        SessionKind::Serial => ("serial", id.to_string(), String::new()),
+        SessionKind::Serial => ("串口", id.to_string(), String::new()),
         SessionKind::Ssh => match cfg.ssh_sessions.iter().find(|s| s.key == id) {
             Some(s) => ("SSH", ssh_display_name(s), ssh_detail(s)),
             None => ("SSH", id.to_string(), String::new()),
@@ -89,7 +90,12 @@ pub fn remove_prompt(
         kind,
         id: id.to_string(),
         title: DIALOG_TITLE.to_string(),
-        question: format!("Remove this {kind_label} session?"),
+        // 拉丁标签两侧留空格（「该 SSH 会话」），中文标签不留（「该串口会话」）。
+        question: if kind_label.is_ascii() {
+            format!("确定要移除该 {kind_label} 会话吗？")
+        } else {
+            format!("确定要移除该{kind_label}会话吗？")
+        },
         name,
         detail,
         note,
@@ -278,12 +284,12 @@ pub fn draw(app: &mut crate::app::ComtoolApp, ctx: &egui::Context) -> bool {
             // 按钮行：右对齐，Remove 为危险色（C# 顺序 Cancel、Remove）。
             let button_y = y + BUTTON_TOP_GAP;
             let buttons = [
-                crate::dialog::Btn::text("confirm_cancel", "Cancel")
+                crate::dialog::Btn::text("confirm_cancel", "取消")
                     .width(BUTTON_W)
                     .height(BUTTON_H),
                 crate::dialog::Btn::danger_text(
                     "confirm_remove",
-                    "Remove",
+                    "移除",
                     BUTTON_W,
                     BUTTON_H,
                 ),
@@ -377,8 +383,8 @@ mod tests {
         let mut c = cfg();
         c.ssh_sessions.push(ssh("u@h:22", "h", "u"));
         let p = remove_prompt(&c, &HashSet::new(), SessionKind::Ssh, "u@h:22");
-        assert_eq!(p.title, "Remove session");
-        assert_eq!(p.question, "Remove this SSH session?");
+        assert_eq!(p.title, "移除会话");
+        assert_eq!(p.question, "确定要移除该 SSH 会话吗？");
         assert_eq!(p.name, "h");
         assert_eq!(p.detail, "u@h:22");
         assert_eq!(p.note, "");
@@ -404,11 +410,12 @@ mod tests {
         cache.insert("COM9".to_string());
         cache.insert("tcp:client:1.2.3.4:2409".to_string());
         let serial = remove_prompt(&c, &cache, SessionKind::Serial, "COM9");
+        assert_eq!(serial.question, "确定要移除该串口会话吗？");
         assert_eq!(serial.name, "COM9");
         assert!(serial.detail.is_empty());
         assert_eq!(serial.note, "");
         let tcp = remove_prompt(&c, &cache, SessionKind::Tcp, "tcp:client:1.2.3.4:2409");
-        assert_eq!(tcp.question, "Remove this TCP session?");
+        assert_eq!(tcp.question, "确定要移除该 TCP 会话吗？");
         assert_eq!(tcp.detail, "TCP client");
         assert_eq!(tcp.note, "");
     }
@@ -418,7 +425,7 @@ mod tests {
         let mut c = cfg();
         c.telnet_sessions.push(telnet("u@h:23", "h", "u"));
         let p = remove_prompt(&c, &HashSet::new(), SessionKind::Telnet, "u@h:23");
-        assert_eq!(p.question, "Remove this Telnet session?");
+        assert_eq!(p.question, "确定要移除该 Telnet 会话吗？");
         assert_eq!(p.name, "h");
         assert_eq!(p.detail, "u@h:23");
     }
